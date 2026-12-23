@@ -373,7 +373,7 @@ def _get_page_map(doc: pymupdf.Document, state: State) -> tuple[PageMap, dict]:
     return page_map, profile
 
 
-def _resolve_section_routes(schedule_kinds, notes_kinds, reflect_kinds, kinds):
+def _resolve_section_routes(schedule_kinds, notes_kinds, reflect_kinds, kinds, force_work=False):
     """(routes, section_routes, work_kinds, reason) for one day.
 
     Schedule margin glyph routes the event; notes page glyph routes
@@ -386,6 +386,12 @@ def _resolve_section_routes(schedule_kinds, notes_kinds, reflect_kinds, kinds):
     schedule = resolve_routes(schedule_kinds, ["day"])
     schedule_routes = schedule["routes"]
     notes_routes = explicit_glyph_routes(notes_kinds) or list(schedule_routes)
+    if force_work:
+        # Dedicated (e.g. customer) planner: schedule+notes are work
+        # without needing a circled-X. Reflect keeps its guardrail:
+        # personal unless circled-X on the reflect page itself.
+        schedule_routes = ["work"]
+        notes_routes = ["work"]
     reflect_routes = explicit_glyph_routes(reflect_kinds) or ["personal"]
     wanted = set(schedule_routes) | set(notes_routes)
     if "work" in reflect_routes:
@@ -399,7 +405,7 @@ def _resolve_section_routes(schedule_kinds, notes_kinds, reflect_kinds, kinds):
             work_kinds.append(kind)
         elif kind in ("reflect", "journal") and "work" in reflect_routes:
             work_kinds.append(kind)
-    reason = schedule["reason"]
+    reason = "planner route override: all -> work" if force_work else schedule["reason"]
     if explicit_glyph_routes(notes_kinds):
         reason += f"; notes glyph -> {'+'.join(notes_routes)}"
     if "work" in reflect_routes:
@@ -432,7 +438,7 @@ def _page_routing_kinds(doc, day_pages, kind: str) -> list[str]:
     return []
 
 
-def _baseline_day_info(base_doc, page_map, baseline_sigs, actions_map) -> dict:
+def _baseline_day_info(base_doc, page_map, baseline_sigs, actions_map, force_work=False) -> dict:
     """Previous route/events/tasks per date from an explicit baseline PDF.
 
     Only used when state has no record for a day (e.g. process called
@@ -461,6 +467,7 @@ def _baseline_day_info(base_doc, page_map, baseline_sigs, actions_map) -> dict:
             _page_routing_kinds(base_doc, day_pages, "notes"),
             _page_routing_kinds(base_doc, day_pages, "reflect"),
             kinds,
+            force_work=force_work,
         )
         _apply_task_routes(tasks, section_routes["schedule"])
         events = [_all_day_event(d)]
@@ -512,6 +519,7 @@ def process(
     imap_config: ImapConfig | None = None,
     imap_factory=None,
     today: date | None = None,
+    force_work: bool = False,
 ) -> RunResult:
     """Process *new_pdf* against the stored baseline (or *baseline_pdf*).
 
@@ -592,7 +600,7 @@ def process(
                 baseline_fingerprint = planner_fingerprint(base_doc)
                 if baseline_fingerprint == page_map.fingerprint:
                     baseline_day_info = _baseline_day_info(
-                        base_doc, page_map, baseline_sigs, actions_map
+                        base_doc, page_map, baseline_sigs, actions_map, force_work=force_work
                     )
         if baseline_sigs is None:
             # First run: adopt current file as baseline, emit nothing.
@@ -799,6 +807,7 @@ def process(
                 _page_routing_kinds(doc, day_pages, "notes"),
                 _page_routing_kinds(doc, day_pages, "reflect"),
                 kinds,
+                force_work=force_work,
             )
             _apply_task_routes(tasks, section_routes["schedule"])
             section_routes["tasks"] = sorted(

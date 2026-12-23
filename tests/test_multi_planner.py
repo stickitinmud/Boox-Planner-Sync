@@ -5,8 +5,9 @@ from pathlib import Path
 
 import pytest
 
+from boox_planner_sync.email_delivery import SmtpConfig
 from boox_planner_sync.state import State
-from boox_planner_sync.webdav import Config, Poller
+from boox_planner_sync.webdav import Config, Poller, parse_planner_routes
 from conftest import scribble
 
 JAN2 = date(2027, 1, 2)
@@ -33,14 +34,20 @@ class FakeDavMulti:
     def delete(self, path):
         self.uploads.pop(path, None)
 
+    def list_dir(self, path):
+        prefix = path.strip("/") + "/"
+        return sorted(p for p in self.files if p.startswith(prefix) and "/" not in p[len(prefix) :])
 
-def make_poller(tmp_path, fake, planner_path):
+
+def make_poller(tmp_path, fake, planner_path, **config_kw):
+    smtp_factory = config_kw.pop("smtp_factory", None)
     config = Config(
         webdav_url="https://example.invalid/dav",
         username="u",
         password="p",
         planner_path=planner_path,
         stability_wait=0,
+        **config_kw,
     )
     return Poller(
         config,
@@ -48,6 +55,7 @@ def make_poller(tmp_path, fake, planner_path):
         tmp_path / "work",
         client=fake,
         sleep=lambda _: None,
+        smtp_factory=smtp_factory,
     )
 
 
@@ -161,3 +169,112 @@ def test_single_to_multi_inherits_baseline(variant_a, variant_b, tmp_path):
     assert planners["Planner/2027.pdf"]["webdav_etag"] == '"a1"'
     assert planners["Planner/2028.pdf"]["webdav_etag"] == '"b1"'
     assert poller2.poll_once() is None
+
+
+def test_folder_discovery_and_deletion(variant_a, variant_b, tmp_path):
+    base_a, idx_a = variant_a
+    base_b, _idx_b = variant_b
+    fake = FakeDavMulti()
+    fake.files["Planners/2026.pdf"] = (base_a, '"a1"')
+    fake.files["Planners/2027.PDF"] = (base_b, '"b1"')
+    fake.files["Planners/notes.txt"] = (base_a, '"t1"')
+    fake.files["Planners/sub/2028.pdf"] = (base_b, '"c1"')
+    poller = make_poller(tmp_path, fake, "Planners/")
+    result = poller.poll_once()
+    assert result is not None and result.initialized
+    assert set(poller.state.data["planners"]) == {"Planners/2026.pdf", "Planners/2027.PDF"}
+    assert poller.poll_once() is None
+
+    # Deleting a planner stops polling it; state/delivered stay.
+    del fake.files["Planners/2027.PDF"]
+    new_a = tmp_path / "na.pdf"
+    scribble(base_a, new_a, [idx_a["day"][JAN2]])
+    fake.files["Planners/2026.pdf"] = (new_a, '"a2"')
+    result = poller.poll_once()
+    assert [d.date for d in result.days] == [JAN2]
+    assert "Planners/2027.PDF" in poller.state.data["planners"]
+
+    # A newly dropped-in planner initializes on the next poll.
+    fake.files["Planners/2028.pdf"] = (base_b, '"c1"')
+    result = poller.poll_once()
+    assert result is not None and result.initialized
+
+
+def test_planner_dir_env(variant_a, tmp_path):
+    base_a, _idx = variant_a
+    fake = FakeDavMulti()
+    fake.files["Planners/2027.pdf"] = (base_a, '"a1"')
+    poller = make_poller(tmp_path, fake, "", planner_dir="Planners")
+    assert poller.poll_once().initialized
+    env = {
+        "BPS_WEBDAV_URL": "https://example.invalid/dav",
+        "BPS_WEBDAV_USER": "u",
+        "BPS_WEBDAV_PASSWORD": "p",
+        "BPS_PLANNER_DIR": "Planners",
+    }
+    assert Config.from_env(env).planner_folders == ["Planners"]
+
+
+def test_parse_planner_routes():
+    routes = parse_planner_routes(
+        "customer.pdf:all:me@customer.example; Planner/2027.pdf:me@work.example"
+    )
+    assert routes["customer.pdf"] == ("all", "me@customer.example")
+    assert routes["Planner/2027.pdf"] == ("work", "me@work.example")
+    with pytest.raises(ValueError):
+        parse_planner_routes("customer.pdf:all:not-an-address")
+    with pytest.raises(ValueError):
+        parse_planner_routes("customer.pdf:bogus:me@customer.example")
+
+
+class FakeSmtp:
+    def __init__(self, host, port, log):
+        self.log = log
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def ehlo(self):
+        pass
+
+    def starttls(self, context=None):
+        pass
+
+    def login(self, user, password):
+        pass
+
+    def send_message(self, msg):
+        self.log.append(msg)
+
+
+def test_all_route_override_emails_customer(variant_a, tmp_path):
+    base_a, idx_a = variant_a
+    fake = FakeDavMulti()
+    fake.files["Planners/customer.pdf"] = (base_a, '"a1"')
+    sent = []
+    email = SmtpConfig(
+        host="smtp.example",
+        port=465,
+        username="me@example.com",
+        password="p",
+        email_to="me@example.com",
+        email_to_work="me@work.example",
+    )
+    poller = make_poller(
+        tmp_path,
+        fake,
+        "Planners/",
+        email=email,
+        planner_routes="customer.pdf:all:me@customer.example",
+        smtp_factory=lambda host, port: FakeSmtp(host, port, sent),
+    )
+    poller.poll_once()
+    new_a = tmp_path / "na.pdf"
+    scribble(base_a, new_a, [idx_a["day"][JAN2]])
+    fake.files["Planners/customer.pdf"] = (new_a, '"a2"')
+    result = poller.poll_once()
+    assert result.days[0].routes == ["work"]
+    assert [msg["To"] for msg in sent] == ["me@customer.example"]

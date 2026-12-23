@@ -9,6 +9,15 @@
   shared so outputs merge by date/UID. Single path unchanged;
   adding a second planner inherits the existing baseline for the
   first. One planner failing does not block the others.
+- Folder discovery: a `BPS_PLANNER_PATH` entry ending in `/`, or
+  `BPS_PLANNER_DIR`, auto-discovers every PDF directly in that
+  folder each poll (own baseline each); deleting a file stops
+  polling it, delivered objects/baseline untouched.
+- Per-planner route override `BPS_PLANNER_ROUTES`
+  (`name:address` = circled-X recipient override;
+  `name:all:address` = dedicated planner, schedule/notes/tasks
+  work-routed without a glyph, reflect guardrail kept). Override
+  recipient survives pending-delivery retries.
 
 ## 0.4.0
 

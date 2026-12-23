@@ -491,7 +491,7 @@ def deliver_day(
     return True
 
 
-def _pending_record(day: DayResult, extract_base_url=None, route="personal") -> dict:
+def _pending_record(day: DayResult, extract_base_url=None, route="personal", config=None) -> dict:
     return {
         "date": day.date.isoformat(),
         "kinds": list(day.kinds),
@@ -510,6 +510,8 @@ def _pending_record(day: DayResult, extract_base_url=None, route="personal") -> 
         "removed_routes": list(getattr(day, "removed_routes", []) or []),
         "timed_ics_paths": [str(t) for t in getattr(day, "timed_ics_paths", []) or []],
         "section_routes": dict(getattr(day, "section_routes", {}) or {}),
+        # Per-planner work-recipient override must survive retries.
+        "email_to_work": getattr(config, "email_to_work", None),
         "attempts": 0,
     }
 
@@ -581,9 +583,14 @@ def retry_pending_deliveries(
     sent = 0
     for record in pending:
         day = _day_from_record(record)
+        retry_config = config
+        if record.get("email_to_work"):
+            from dataclasses import replace as _replace
+
+            retry_config = _replace(config, email_to_work=record["email_to_work"])
         try:
             if deliver_day(
-                config,
+                retry_config,
                 day,
                 smtp_factory=smtp_factory,
                 extract_base_url=record.get("extract_base_url"),
@@ -656,7 +663,7 @@ def _deliver_days(
                     file=sys.stderr,
                 )
                 detail.setdefault(day.date.isoformat(), {})[detail_key] = False
-                record = _pending_record(day, extract_base_url, route)
+                record = _pending_record(day, extract_base_url, route, config=config)
                 record["cancellation"] = cancellation
                 _queue_pending(state, record)
     return sent, detail

@@ -88,12 +88,47 @@ def status_line(message: str, log_format: str = "text", level: str = "info", **f
     return message
 
 
+def parse_planner_routes(raw: str | None) -> dict[str, tuple[str, str]]:
+    """BPS_PLANNER_ROUTES: per-planner work-email override.
+
+    Entries separated by ";", each ``name:address``,
+    ``name:work:address`` or ``name:all:address`` where *name* is a
+    planner basename or full path. ``work`` (default): that planner's
+    circled-X (work-route) email goes to *address* instead of
+    BPS_EMAIL_TO_WORK. ``all``: dedicated planner -- schedule/notes/
+    tasks are work-routed without a circled-X and emailed to
+    *address*; reflect stays personal unless circled-X is drawn on
+    the reflect page itself. Google/Graph delivery is unchanged.
+    """
+    routes: dict[str, tuple[str, str]] = {}
+    for entry in (raw or "").split(";"):
+        entry = entry.strip()
+        if not entry:
+            continue
+        parts = [part.strip() for part in entry.split(":")]
+        if len(parts) == 2:
+            name, mode, address = parts[0], "work", parts[1]
+        elif len(parts) == 3 and parts[1] in ("work", "all"):
+            name, mode, address = parts
+        else:
+            raise ValueError(
+                "BPS_PLANNER_ROUTES entry must be name:address, "
+                "name:work:address or name:all:address"
+            )
+        if not name or "@" not in address or any(c.isspace() for c in address):
+            raise ValueError("BPS_PLANNER_ROUTES entry has a bad name or address")
+        routes[name.strip("/")] = (mode, address)
+    return routes
+
+
 @dataclass
 class Config:
     webdav_url: str  # e.g. https://cloud.example.com/remote.php/dav/files/USER
     username: str
     password: str  # WebDAV app password
-    planner_path: str  # path(s) under webdav_url, comma-separated for several
+    planner_path: str = ""  # path(s)/folder(s), comma-separated; folder = trailing /
+    planner_dir: str | None = None  # BPS_PLANNER_DIR: auto-discover PDFs in folder
+    planner_routes: str | None = None  # BPS_PLANNER_ROUTES, see parse_planner_routes
     output_path: str = "Planner/Extracts"  # upload target under webdav_url
     extract_base_url: str | None = None
     poll_interval: int = 120
@@ -114,13 +149,33 @@ class Config:
 
     @property
     def planner_paths(self) -> list[str]:
-        """Planner paths: BPS_PLANNER_PATH split on commas, deduped."""
+        """Explicit BPS_PLANNER_PATH entries, deduped.
+
+        An entry ending in "/" is a folder: every PDF directly in it
+        is auto-discovered each poll (see Poller._discover)."""
         seen: dict[str, None] = {}
         for part in self.planner_path.split(","):
-            part = part.strip().strip("/")
-            if part:
+            part = part.strip().lstrip("/")
+            if part.strip("/"):
                 seen.setdefault(part)
         return list(seen)
+
+    @property
+    def planner_folders(self) -> list[str]:
+        folders = [p.rstrip("/") for p in self.planner_paths if p.endswith("/")]
+        if self.planner_dir and self.planner_dir.strip("/"):
+            folders.append(self.planner_dir.strip().strip("/"))
+        return list(dict.fromkeys(folders))
+
+    @property
+    def planner_files(self) -> list[str]:
+        return [p for p in self.planner_paths if not p.endswith("/")]
+
+    def planner_route_for(self, path: str) -> tuple[str, str] | None:
+        """(mode, address) override for *path*, matched by full path
+        or basename; mode is "work" or "all"."""
+        routes = parse_planner_routes(self.planner_routes)
+        return routes.get(path) or routes.get(path.rsplit("/", 1)[-1])
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Config:
@@ -137,8 +192,15 @@ class Config:
             "BPS_WEBDAV_URL",
             "BPS_WEBDAV_USER",
             "BPS_WEBDAV_PASSWORD",
-            "BPS_PLANNER_PATH",
         )
+        if (
+            not (env.get("BPS_PLANNER_PATH") or "").strip()
+            and not (env.get("BPS_PLANNER_DIR") or "").strip()
+        ):
+            errors.append(
+                "missing required env var(s): BPS_PLANNER_PATH or BPS_PLANNER_DIR "
+                "(see .env.example)"
+            )
         missing = [name for name in required if not (env.get(name) or "").strip()]
         if missing:
             errors.append(
@@ -198,6 +260,11 @@ class Config:
                 "(comma-separated planner paths, e.g. Planner/2026.pdf,Planner/2027.pdf)"
             )
 
+        try:
+            parse_planner_routes(env.get("BPS_PLANNER_ROUTES"))
+        except ValueError as exc:
+            errors.append(str(exc))
+
         webdav_url = check_url("BPS_WEBDAV_URL", env.get("BPS_WEBDAV_URL"))
         extract_base_url = check_url("BPS_EXTRACT_BASE_URL", env.get("BPS_EXTRACT_BASE_URL"))
         poll_interval = parse_int("BPS_POLL_INTERVAL", 120, minimum=1)
@@ -223,7 +290,9 @@ class Config:
             username=env["BPS_WEBDAV_USER"].strip(),
             # Password kept exactly as provided (no stripping).
             password=env["BPS_WEBDAV_PASSWORD"],
-            planner_path=env["BPS_PLANNER_PATH"].strip(),
+            planner_path=(env.get("BPS_PLANNER_PATH") or "").strip(),
+            planner_dir=(env.get("BPS_PLANNER_DIR") or "").strip() or None,
+            planner_routes=(env.get("BPS_PLANNER_ROUTES") or "").strip() or None,
             output_path=(env.get("BPS_OUTPUT_PATH") or "").strip() or "Planner/Extracts",
             extract_base_url=extract_base_url,
             poll_interval=poll_interval,
@@ -314,6 +383,7 @@ class DavClient(Protocol):
     def upload(self, src: Path, path: str) -> None: ...
     def delete(self, path: str) -> None: ...
     def list_recursive(self, path: str) -> list[dict]: ...
+    def list_dir(self, path: str) -> list[str]: ...
 
 
 class HttpDavClient:
@@ -381,6 +451,21 @@ class HttpDavClient:
 
     def delete(self, path: str) -> None:
         self._request("DELETE", path)
+
+    def list_dir(self, path: str) -> list[str]:
+        """Direct-child file paths under folder *path* (PROPFIND depth 1)."""
+        folder = path.strip("/")
+        _, body = self._propfind(folder, "1")
+        names = []
+        for entry in parse_propfind(body):
+            if entry.get("is_dir"):
+                continue
+            href = urllib.parse.unquote(entry["href"]).strip("/")
+            marker = folder + "/"
+            rel = href.split(marker, 1)[1] if marker in href else href.rsplit("/", 1)[-1]
+            if rel and "/" not in rel:
+                names.append(f"{folder}/{rel}")
+        return sorted(names)
 
     def list_recursive(self, path: str) -> list[dict]:
         # Depth: infinity PROPFIND; some servers refuse it, then walk.
@@ -512,17 +597,32 @@ class Poller:
             self.state.save()
         except Exception as exc:
             print(f"pending-delivery retry failed: {exc}", file=sys.stderr)
-        paths = self.config.planner_paths
+        paths = list(self.config.planner_files)
         results: list[RunResult] = []
         errors: list[Exception] = []
+        for folder in self.config.planner_folders:
+            # Auto-discovery: every PDF directly in the folder, each
+            # with its own scoped baseline. A deleted file simply
+            # stops being polled; its state and delivered objects are
+            # left untouched (re-adding it resumes its baseline).
+            try:
+                discovered = self.client.list_dir(folder)
+            except Exception as exc:
+                errors.append(exc)
+                print(f"planner folder listing failed for {folder}: {exc}", file=sys.stderr)
+                continue
+            for path in discovered:
+                if path.lower().endswith(".pdf") and path not in paths:
+                    paths.append(path)
         for path in paths:
             # Single planner keeps the historical top-level state;
             # several planners each get a scoped baseline/profile/etag.
-            pstate = self.state if len(paths) == 1 else self.state.for_planner(path)
+            single = len(paths) == 1 and not self.config.planner_folders
+            pstate = self.state if single else self.state.for_planner(path)
             try:
-                result = self._poll_planner(path, pstate, multi=len(paths) > 1)
+                result = self._poll_planner(path, pstate, multi=not single)
             except Exception as exc:
-                if len(paths) == 1:
+                if single:
                     raise
                 errors.append(exc)
                 print(f"poll failed for {path}, will retry: {exc}", file=sys.stderr)
@@ -564,6 +664,7 @@ class Poller:
             staging = self.work_dir / "staging" / "planner.pdf"
         self.client.download(planner_path, staging)
         out_dir = self.work_dir / "out"
+        override = self.config.planner_route_for(planner_path)
         result = process(
             staging,
             out_dir,
@@ -572,10 +673,20 @@ class Poller:
             ocr_cmd=self.config.ocr_cmd,
             ocr_enabled=self.config.ocr_enabled,
             glyph_ocr=self.config.glyph_ocr,
+            force_work=bool(override and override[0] == "all"),
         )
+        email_config = self.config.email
+        if override and email_config is not None:
+            from dataclasses import replace as _replace
+
+            email_config = _replace(email_config, email_to_work=override[1])
         # Upload to the outbox, ledger every object, then deliver.
         uploaded: set = set()
         configured = self._configured_adapters()
+        if override:
+            configured["email_work"] = bool(
+                email_config and email_config.enabled and email_config.recipients_for("work")
+            )
 
         def upload(local):
             if local is None or local in uploaded:
@@ -635,7 +746,7 @@ class Poller:
         # Delivery after upload; failures queue and objects stay.
         try:
             detail = deliver_days_detailed(
-                self.config.email,
+                email_config,
                 result.days,
                 smtp_factory=self.smtp_factory,
                 extract_base_url=self.config.extract_base_url,

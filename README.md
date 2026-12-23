@@ -187,6 +187,13 @@ current file and emits nothing.
    # e.g. BPS_PLANNER_PATH=Planner/2026.pdf,Planner/2027.pdf - each
    # is polled/diffed with its own baseline/profile, outputs merge
    # by date/UID. Adding one later does not re-baseline the first.
+   # A folder entry (trailing /, or BPS_PLANNER_DIR=Planners)
+   # auto-discovers every PDF directly in it each poll; deleting a
+   # file stops polling it without touching delivered objects.
+   # BPS_PLANNER_ROUTES=customer.pdf:all:me@customer.example gives a
+   # dedicated planner its own work recipient (all = no circled-X
+   # needed, reflect still guarded; plain name:address overrides
+   # only the circled-X recipient).
    export BPS_OUTPUT_PATH=Planner/Extracts
    ```
 

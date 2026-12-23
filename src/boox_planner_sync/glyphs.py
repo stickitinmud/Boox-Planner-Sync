@@ -37,6 +37,44 @@ from dataclasses import dataclass, field
 import pymupdf
 
 GLYPH_KINDS = ("plus", "minus", "triangle", "square", "bracket", "envelope")
+
+
+@dataclass(frozen=True)
+class GlyphDetector:
+    """One registered glyph kind: identity, default action, claim order.
+
+    The framework is generic: a glyph is just an identifier drawn in
+    the margin. Detectors claim strokes in priority order (lower
+    first) so composite glyphs (bracket, envelope, triangle) win over
+    the simple strokes they contain (minus, square, plus parts).
+    Pipeline logic keys off the mapped *action*, never the kind, so
+    any glyph can be remapped or a new kind added without touching
+    session/block handling. See GLYPHS.md.
+    """
+
+    kind: str
+    default_action: str
+    priority: int
+    description: str = ""
+
+
+DETECTORS: dict[str, GlyphDetector] = {}
+
+
+def register_detector(detector: GlyphDetector) -> GlyphDetector:
+    DETECTORS[detector.kind] = detector
+    return detector
+
+
+for _d in [
+    GlyphDetector("bracket", "block-time", 10, "vertical spanning hours, optional caps"),
+    GlyphDetector("envelope", "email-draft", 20, "rectangle with descending flap"),
+    GlyphDetector("triangle", "flag-followup", 30, "three-stroke triangle"),
+    GlyphDetector("plus", "ocr-create", 40, "vertical crossing horizontal"),
+    GlyphDetector("minus", "attach-existing", 50, "single horizontal"),
+    GlyphDetector("square", "none", 60, "compact square stroke"),
+]:
+    register_detector(_d)
 DEFAULT_GLYPH_OCR = "plus"
 
 GLYPH_ACTIONS = (
@@ -47,14 +85,7 @@ GLYPH_ACTIONS = (
     "email-draft",
     "none",
 )
-DEFAULT_GLYPH_ACTIONS = {
-    "plus": "ocr-create",
-    "minus": "attach-existing",
-    "triangle": "flag-followup",
-    "square": "none",
-    "bracket": "block-time",
-    "envelope": "email-draft",
-}
+DEFAULT_GLYPH_ACTIONS = {k: d.default_action for k, d in DETECTORS.items()}
 
 # "8 AM", "12 PM" (spans may split number and AM/PM; lines are rejoined
 # before matching) or 24h "13:00". A bare number never matches, so mini
@@ -556,10 +587,28 @@ def _find_brackets(
     unlimited per end, so shared or double-drawn caps cannot split
     or duplicate a bracket.
     """
+
+    # Tall verticals (>= 1.5 row spacings, i.e. 2+ hours) are brackets
+    # on their own. A single-hour bracket spans only ~1 spacing, the
+    # size of a tall plus vertical, so it additionally requires
+    # horizontal caps at BOTH ends touching the vertical -- that is
+    # what the eye uses to tell a bracket from a stray mark.
+    def _has_cap(v: pymupdf.Rect, y: float) -> bool:
+        for j in margin:
+            cap = rects[j]
+            if not _is_horizontal(cap):
+                continue
+            gap = max(v.x0 - cap.x1, cap.x0 - v.x1, 0.0)
+            if gap <= 8 and abs((cap.y0 + cap.y1) / 2 - y) <= 8:
+                return True
+        return False
+
     candidates: list[_BracketCandidate] = []
     for i in margin:
         r = rects[i]
-        if not (_is_vertical(r) and r.height >= 1.5 * spacing):
+        if not (_is_vertical(r) and r.height >= 0.8 * spacing):
+            continue
+        if r.height < 1.5 * spacing and not (_has_cap(r, r.y0) and _has_cap(r, r.y1)):
             continue
         start = _nearest_row(rows, r.y0)
         end = _nearest_row(rows, r.y1)

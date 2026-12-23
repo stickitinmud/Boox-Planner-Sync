@@ -77,6 +77,8 @@ glyph in the margin strip left of a time label:
 
 A bracket is also a session boundary: notes/reflect pages touched in the same sync are attached to a per-bracket session extract (`extracts/YYYY/MM/YYYY-MM-DD-HHMM.pdf`). Multiple brackets per day each get a timed event and session extract; identical spans dedupe, overlapping/nested spans are all recorded.
 
+See [GLYPHS.md](GLYPHS.md) for the generic glyph framework and how to add new glyphs.
+
 Glyph detection is stroke geometry, no OCR involved in telling glyphs
 apart. Every glyph found on a day page is recorded per day in
 `manifest.json` and the state file as

@@ -2,6 +2,11 @@
 
 ## Unreleased (0.2.0 sprint)
 
+- Generic glyph framework: detectors registry with claim priority,
+  pipeline/session logic keyed on mapped action not glyph kind,
+  GLYPHS.md explains adding new glyphs. Single-hour brackets
+  (12-1 PM) recognized when caps present at both ends.
+
 - Wave 2 glyphs: multiple brackets per day (identical spans dedupe,
   overlapping/nested recorded, caps assigned per bracket); bracket
   session grouping (notes/reflect touched in the same sync attach to

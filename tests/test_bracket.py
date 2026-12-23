@@ -126,3 +126,45 @@ def test_pipeline_bracket_ocr_failure_generic_summary(variant_a, tmp_path):
     )
     text = result.days[0].timed_ics_paths[0].read_text().replace("\r\n ", "")
     assert "SUMMARY:Planner block - 2027-01-02 10:00 AM-11:00 AM" in text
+
+
+ROWS_LUNCH = [
+    HourRow(
+        hour=h,
+        minute=0,
+        label_rect=pymupdf.Rect(39.8, y - 6, 65.2, y + 6),
+        center_y=y,
+        spacing=28.3,
+    )
+    for h, y in [(12, 166.6), (13, 195.0), (14, 223.3), (16, 280.0), (18, 336.6)]
+]
+
+
+def test_single_hour_bracket_12_to_1_lunch():
+    rects = [
+        pymupdf.Rect(14, 166.6, 16.5, 195.0),  # vertical 12 PM -> 1 PM, ~1 spacing
+        pymupdf.Rect(14, 165.6, 30, 167.6),  # top cap
+        pymupdf.Rect(14, 194.0, 30, 196.0),  # bottom cap
+    ]
+    glyphs = detect_glyphs(rects, ROWS_LUNCH)
+    assert [(g.kind, g.row.display, g.end_row.display) for g in glyphs] == [
+        ("bracket", "12:00 PM", "1:00 PM")
+    ]
+
+
+def test_single_hour_vertical_without_both_caps_not_bracket():
+    vertical = pymupdf.Rect(14, 166.6, 16.5, 195.0)
+    top_only = [vertical, pymupdf.Rect(14, 165.6, 30, 167.6)]
+    assert all(g.kind != "bracket" for g in detect_glyphs(top_only, ROWS_LUNCH))
+    assert all(g.kind != "bracket" for g in detect_glyphs([vertical], ROWS_LUNCH))
+
+
+def test_plus_and_minus_not_single_hour_bracket():
+    plus = [pymupdf.Rect(19, 188, 21, 202), pymupdf.Rect(12, 194, 28, 196)]
+    assert [(g.kind, g.row.display) for g in detect_glyphs(plus, ROWS_LUNCH)] == [
+        ("plus", "1:00 PM")
+    ]
+    minus = [pymupdf.Rect(14, 165.7, 30, 167.7)]
+    assert [(g.kind, g.row.display) for g in detect_glyphs(minus, ROWS_LUNCH)] == [
+        ("minus", "12:00 PM")
+    ]

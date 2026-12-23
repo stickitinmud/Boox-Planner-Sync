@@ -1,0 +1,52 @@
+# Glyph framework
+
+Position = time. Glyph = action. Handwriting = content.
+
+A glyph is just an identifier drawn in the margin strip left of the
+time labels. The bracket is one glyph among several; nothing in the
+pipeline, session grouping, or calendar output is bracket-specific.
+Logic keys off the **action** a glyph is mapped to, never its kind:
+
+| Action | Meaning | Output |
+|---|---|---|
+| `ocr-create` | OCR that hour's block | per-day OCR txt + ICS description |
+| `block-time` | block start-end hours (glyph must carry an end row) | timed ICS appointment + session extract |
+| `attach-existing` | attach ink to existing meeting at that hour | attach-intent timed ICS stub |
+| `email-draft` | OCR block into an email draft | IMAP APPEND to Drafts, never sent |
+| `flag-followup` | flag for follow-up | manifest/state record |
+| `none` | ignore | record only |
+
+Default mapping: plus=`ocr-create`, minus=`attach-existing`,
+triangle=`flag-followup`, square=`none`, bracket=`block-time`,
+envelope=`email-draft`. Remap any of them with
+`BPS_GLYPH_ACTIONS=kind=action,...` - e.g. `square=attach-existing`
+makes a square behave exactly like a minus.
+
+## Detectors registry
+
+`glyphs.DETECTORS` maps kind -> `GlyphDetector(kind, default_action,
+priority, description)`. Detectors claim margin strokes in priority
+order (lower first) so composite glyphs (bracket, envelope,
+triangle) win over the simple strokes they contain. A detector
+returns `Glyph(kind, row, rects, end_row=None)`; set `end_row` for
+span glyphs that can carry `block-time`.
+
+## Adding a new glyph
+
+1. Write a detector: margin stroke rects + hour rows in, glyphs out.
+   Pure geometry, unit-testable with rect coordinates from a real
+   page. Reject near-misses (the strokes of other glyphs) in tests.
+2. Register it: `register_detector(GlyphDetector("star",
+   "flag-followup", 35, "five-point star"))` and add the kind to
+   `GLYPH_KINDS` (or accept it via config parsing).
+3. Claim strokes before simpler detectors that would misread its
+   parts; give it a priority between composite and simple glyphs.
+4. Pick an existing action and it works end to end with no pipeline
+   changes. A genuinely new action means one new branch in
+   `pipeline.process()` keyed on the action string, plus docs here.
+5. Tests: detection at the right row, false positives from every
+   existing glyph, and one pipeline test for the action output.
+
+Session grouping is action-based too: any `block-time` glyph bounds
+a session, and notes/reflect pages touched in the same sync attach
+to its session extract, whatever shape the glyph was.

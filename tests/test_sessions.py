@@ -198,3 +198,33 @@ def test_bracket_from_earlier_sync_bounds_later_notes(variant_a, tmp_path):
     assert day.sessions[0].pages == [idx["day"][JAN2], idx["notes"][JAN2]]
     state = json.loads(state_path.read_text())
     assert state["days"]["2027-01-02"]["sessions"][0]["start"] == "10:00"
+
+
+def test_bracket_ics_sequence_bumps_and_session_updates_on_later_poll(variant_a, tmp_path):
+    base, idx = variant_a
+    first = tmp_path / "first.pdf"
+    _bracket_and_touch(base, first, idx, aux_kinds=("notes",))
+    day1 = _run(tmp_path, base, first).days[0]
+    ics1 = day1.timed_ics_paths[0].read_text()
+    session_bytes1 = day1.session_extract_paths[0].read_bytes()
+
+    # Later poll: more annotations inside the session (notes page).
+    second = tmp_path / "second.pdf"
+    doc = pymupdf.open(first)
+    page = doc[idx["notes"][JAN2]]
+    page.add_ink_annot([[(85, 200), (160, 205), (240, 198)]])
+    doc.save(second)
+    doc.close()
+    day2 = process(second, tmp_path / "out", State(tmp_path / "state" / "state.json")).days[0]
+    ics2 = day2.timed_ics_paths[0].read_text()
+
+    uid = "UID:planner-2027-01-02-1000@boox-planner-sync"
+    assert uid in ics1 and uid in ics2  # same event identity
+
+    def seq(text):
+        return int(next(x.split(":")[1] for x in text.splitlines() if x.startswith("SEQUENCE")))
+
+    seq1, seq2 = seq(ics1), seq(ics2)
+    assert seq2 == seq1 + 1
+    assert day2.session_extract_paths == day1.session_extract_paths
+    assert day2.session_extract_paths[0].read_bytes() != session_bytes1

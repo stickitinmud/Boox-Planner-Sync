@@ -240,9 +240,9 @@ def process(
             ocr_lines: list[str] = []
             ocr_path: Path | None = None
             glyph_records: list[dict] = []
-            brackets = []  # (glyph, ocr_lines) per bracket
-            minus_glyphs = []
-            envelope_glyphs = []
+            blocks = []  # (glyph, ocr_lines) per block-time glyph, any kind
+            attach_glyphs = []
+            draft_glyphs = []
             day_page = next((p for p in day_pages if p.kind == "day"), None)
             if day_page is not None:
                 page = doc[day_page.page]
@@ -250,29 +250,23 @@ def process(
                 glyphs = page_glyphs(page, rows)
                 # Envelopes claim their strokes first: their outline/flap
                 # strokes would otherwise read as minus/square/triangle.
-                envelope_glyphs = page_envelopes(page, rows)
-                if envelope_glyphs:
-                    claimed = [r for g in envelope_glyphs for r in g.rects]
+                draft_glyphs = page_envelopes(page, rows)
+                if draft_glyphs:
+                    claimed = [r for g in draft_glyphs for r in g.rects]
                     glyphs = [
                         g
                         for g in glyphs
                         if not any(r.intersects(c) for r in g.rects for c in claimed)
-                    ] + envelope_glyphs
+                    ] + draft_glyphs
                 glyph_records = glyph_action_records(glyphs, actions_map)
-                minus_glyphs = [
-                    g
+                # Action-keyed, kind-agnostic: any glyph mapped to
+                # attach-existing / email-draft behaves the same.
+                attach_glyphs = [g for g in glyphs if actions_map.get(g.kind) == "attach-existing"]
+                draft_glyphs = [g for g in glyphs if actions_map.get(g.kind) == "email-draft"]
+                blocks = [
+                    (g, ocr_bracket_rows(page, rows, g.row, g.end_row, ocr_fn=ocr_fn))
                     for g in glyphs
-                    if g.kind == "minus" and actions_map.get("minus") == "attach-existing"
-                ]
-                brackets = [
-                    (
-                        g,
-                        ocr_bracket_rows(page, rows, g.row, g.end_row, ocr_fn=ocr_fn),
-                    )
-                    for g in glyphs
-                    if g.kind == "bracket"
-                    and g.end_row is not None
-                    and actions_map.get("bracket") == "block-time"
+                    if g.end_row is not None and actions_map.get(g.kind) == "block-time"
                 ]
                 if ocr_glyph is not None:
                     entries = ocr_page(
@@ -301,7 +295,7 @@ def process(
             ics_path.parent.mkdir(parents=True, exist_ok=True)
             ics_path.write_text(ics_text)
             timed_ics_paths = []
-            for g, bracket_lines in brackets:
+            for g, bracket_lines in blocks:
                 tp = out_dir / "ics" / f"{d}-{g.row.hour:02d}{g.row.minute:02d}.ics"
                 tp.write_text(
                     build_block_ics(
@@ -316,7 +310,7 @@ def process(
                     )
                 )
                 timed_ics_paths.append(tp)
-            for g in minus_glyphs:
+            for g in attach_glyphs:
                 tp = out_dir / "ics" / f"{d}-{g.row.hour:02d}{g.row.minute:02d}-attach.ics"
                 tp.write_text(
                     build_attach_ics(
@@ -331,11 +325,11 @@ def process(
             # Envelope glyph: OCR that hour's block into an email DRAFT
             # (IMAP APPEND, off unless BPS_IMAP_* configured, never sent).
             email_drafts_appended = 0
-            if envelope_glyphs and actions_map.get("envelope") == "email-draft":
+            if draft_glyphs:
                 cfg = imap_config if imap_config is not None else ImapConfig.from_env()
                 if cfg.enabled:
                     page = doc[day_page.page]
-                    for g in envelope_glyphs:
+                    for g in draft_glyphs:
                         try:
                             text = ocr_row(page, g.row, ocr_fn)
                         except Exception:
@@ -364,9 +358,9 @@ def process(
                 and p.page in by_date[d]
                 and new_sigs[p.page].ink_points > 0
             ]
-            if brackets and touched_aux and day_page is not None:
+            if blocks and touched_aux and day_page is not None:
                 session_pages = [day_page.page, *touched_aux]
-                for g, _bracket_lines in brackets:
+                for g, _bracket_lines in blocks:
                     start = f"{g.row.hour:02d}:{g.row.minute:02d}"
                     session_rel = (
                         Path("extracts")

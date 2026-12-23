@@ -324,6 +324,35 @@ Failures queue and retry next poll. Reset after testing with
 `boox-planner-sync google-cleanup --dry-run`, then `--yes`: it deletes
 only tagged events on that calendar. `google-status` shows the target.
 
+### Microsoft Graph / Exchange (optional, work route)
+
+No SMTP AUTH needed: work mail can send via Graph `sendMail` as you.
+One-time setup:
+
+1. Azure portal > **App registrations > New registration** (any name,
+   accounts in your organization). Note the **Application (client) ID**.
+2. **Authentication**: set **Allow public client flows** to **Yes**
+   (device-code flow, no secret, no redirect URI).
+3. **API permissions > Microsoft Graph > Delegated**: add `Mail.Send`,
+   `Calendars.ReadWrite`, `Tasks.ReadWrite`, `Notes.Create`
+   (`offline_access` is requested at sign-in). Admin consent may be
+   required by your tenant -- if consent is blocked, that is
+   tenant-side and SMTP remains the fallback.
+4. On the poller box:
+
+   ```
+   boox-planner-sync graph-auth --client-id <client-id>
+   ```
+
+   It prints a URL + code; approve on any browser/phone. It writes
+   the token file (chmod 600) and prints the `BPS_GRAPH_TOKEN_FILE=...`
+   line for `.env`. Verify with `boox-planner-sync graph-status`
+   (resolves the named calendar + To Do list).
+5. With `BPS_GRAPH_TOKEN_FILE` + `BPS_EMAIL_TO_WORK` set, work-route
+   email (invite + cancellation, ICS/PDF attached) sends via Graph
+   instead of `BPS_SMTP_WORK_*`; calendar/To Do/OneNote sync uses the
+   same token. Personal mail stays SMTP.
+
 ### Outbox, mapping, notes backends
 
 The output folder is an **outbox**: after successful delivery

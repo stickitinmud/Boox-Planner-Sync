@@ -31,6 +31,11 @@ mail sends work->work while personal stays on BPS_SMTP_* (e.g. Gmail);
 unset work values fall back to the personal server. Timed bracket /
 attach ICS files are attached alongside the all-day ICS.
 
+When BPS_GRAPH_TOKEN_FILE is set, work-route mail (invite and
+cancellation) is sent via Microsoft Graph sendMail as the signed-in
+work user instead of Exchange SMTP -- no SMTP AUTH / app password
+needed (see graph-auth). Personal mail always stays SMTP.
+
 Route moves email a METHOD:CANCEL for the all-day UID to the old
 route's recipient (same UID/SEQUENCE, no extract attached -- the new
 route's extract must not leak back to the old mailbox) and the normal
@@ -109,6 +114,10 @@ class SmtpConfig:
     work_port: int | None = None
     work_username: str | None = None
     work_password: str | None = None
+    # Graph sendMail for the work route (BPS_GRAPH_TOKEN_FILE); when
+    # set it replaces Exchange SMTP for work mail.
+    graph_token_file: str | None = None
+    graph_tenant: str | None = None
 
     @property
     def implicit_ssl(self) -> bool:
@@ -131,12 +140,14 @@ class SmtpConfig:
     def sender_for(self, route: str) -> str:
         if route == "work" and self.work_username:
             return self.work_username
+        if route == "work" and self.graph_token_file and self.email_to_work:
+            return self.email_to_work.split(",")[0].strip()
         return self.sender
 
     @property
     def enabled(self) -> bool:
         personal = bool(self.host and self.email_to)
-        work = bool((self.work_host or self.host) and self.email_to_work)
+        work = bool(((self.work_host or self.host) or self.graph_token_file) and self.email_to_work)
         return personal or work
 
     def recipients_for(self, route: str) -> list[str]:
@@ -193,6 +204,8 @@ class SmtpConfig:
             work_port=work_port,
             work_username=get("BPS_SMTP_WORK_USER"),
             work_password=get("BPS_SMTP_WORK_PASSWORD"),
+            graph_token_file=get("BPS_GRAPH_TOKEN_FILE"),
+            graph_tenant=get("BPS_GRAPH_TENANT") or get("BPS_GRAPH_TENANT_ID"),
         )
 
 
@@ -473,6 +486,7 @@ def deliver_day(
     imap_factory=None,
     route: str = "personal",
     cancellation: bool = False,
+    graph_sender=None,
 ) -> bool:
     """Email one day on one route. False when disabled/no recipient.
 
@@ -488,7 +502,17 @@ def deliver_day(
         if cancellation
         else build_message(config, day, extract_base_url=extract_base_url, route=route)
     )
-    send_message(config, msg, smtp_factory=smtp_factory, route=route)
+    if route == "work" and config.graph_token_file:
+        if graph_sender is not None:
+            graph_sender(msg)
+        else:
+            from .graph_adapter import GraphClient, GraphConfig
+
+            GraphClient(
+                GraphConfig(token_file=config.graph_token_file, tenant=config.graph_tenant)
+            ).send_mail(msg)
+    else:
+        send_message(config, msg, smtp_factory=smtp_factory, route=route)
     if route == "personal":
         _append_folder_copy(config, msg, imap_factory)
     return True
@@ -575,6 +599,7 @@ def retry_pending_deliveries(
     state,
     smtp_factory: SmtpFactory | None = None,
     imap_factory=None,
+    graph_sender=None,
 ) -> int:
     """Retry queued email deliveries; successes leave the queue."""
     if config is None or not config.enabled or state is None:
@@ -600,6 +625,7 @@ def retry_pending_deliveries(
                 imap_factory=imap_factory,
                 route=record.get("route", "personal"),
                 cancellation=bool(record.get("cancellation")),
+                graph_sender=graph_sender,
             ):
                 sent += 1
         except Exception as exc:
@@ -619,13 +645,22 @@ def deliver_days_detailed(
     extract_base_url: str | None = None,
     imap_factory=None,
     state=None,
+    graph_sender=None,
 ) -> dict:
     """Email every touched day; returns {date: {route: sent_bool}}."""
-    return _deliver_days(config, days, smtp_factory, extract_base_url, imap_factory, state)[1]
+    return _deliver_days(
+        config, days, smtp_factory, extract_base_url, imap_factory, state, graph_sender
+    )[1]
 
 
 def _deliver_days(
-    config, days, smtp_factory=None, extract_base_url=None, imap_factory=None, state=None
+    config,
+    days,
+    smtp_factory=None,
+    extract_base_url=None,
+    imap_factory=None,
+    state=None,
+    graph_sender=None,
 ):
     """Email every touched day, best-effort. Returns how many were sent.
 
@@ -657,6 +692,7 @@ def _deliver_days(
                     imap_factory=imap_factory,
                     route=route,
                     cancellation=cancellation,
+                    graph_sender=graph_sender,
                 ):
                     sent += 1
                     detail.setdefault(day.date.isoformat(), {})[detail_key] = True
@@ -673,6 +709,14 @@ def _deliver_days(
 
 
 def deliver_days(
-    config, days, smtp_factory=None, extract_base_url=None, imap_factory=None, state=None
+    config,
+    days,
+    smtp_factory=None,
+    extract_base_url=None,
+    imap_factory=None,
+    state=None,
+    graph_sender=None,
 ) -> int:
-    return _deliver_days(config, days, smtp_factory, extract_base_url, imap_factory, state)[0]
+    return _deliver_days(
+        config, days, smtp_factory, extract_base_url, imap_factory, state, graph_sender
+    )[0]

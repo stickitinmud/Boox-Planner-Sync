@@ -8,7 +8,10 @@ when present). An expired/missing access token - or a 401 from Graph -
 is refreshed against
 https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token and the
 rotated tokens are written back. Delegated scopes needed:
-Calendars.ReadWrite, Tasks.ReadWrite, Notes.Create, offline_access.
+Mail.Send, Calendars.ReadWrite, Tasks.ReadWrite, Notes.Create,
+offline_access. Create the token with `boox-planner-sync graph-auth`
+(device-code flow, see graph_auth.py). Work-route email is then sent
+via Graph sendMail instead of Exchange SMTP (email_delivery.py).
 No Microsoft SDK dependency: plain HTTPS via urllib, transport
 injectable for tests, same shape as google_adapter:
 transport(method, url, headers, body) -> (status, parsed_json), where
@@ -55,6 +58,7 @@ state["pending_graph"] and retry_pending_graph replays it.
 
 from __future__ import annotations
 
+import base64
 import html
 import json
 import os
@@ -436,6 +440,57 @@ class GraphClient:
         if event_id:
             index[uid] = event_id
         return event_id
+
+    def send_mail(self, msg) -> None:
+        """Send an EmailMessage via POST /me/sendMail (Mail.Send).
+
+        Delegated send as the signed-in work user -- the Exchange
+        SMTP AUTH replacement. Attachments ride as fileAttachment
+        contentBytes; X- headers are preserved. Raises GraphError on
+        failure so email delivery queues/retries like SMTP failures.
+        """
+        body_part = msg.get_body(preferencelist=("plain",)) if msg.is_multipart() else msg
+        content = ""
+        if body_part is not None:
+            payload = body_part.get_payload(decode=True)
+            content = payload.decode(errors="replace") if payload else str(body_part.get_payload())
+        recipients = []
+        for header in ("To", "Cc"):
+            for addr in (msg.get(header) or "").split(","):
+                addr = addr.strip()
+                if addr:
+                    recipients.append(
+                        {"emailAddress": {"address": addr.split("<")[-1].strip("> ")}}
+                    )
+        if not recipients:
+            raise GraphError("Graph sendMail: message has no recipients")
+        attachments = []
+        for part in msg.iter_attachments() if msg.is_multipart() else []:
+            data = part.get_payload(decode=True) or b""
+            attachments.append(
+                {
+                    "@odata.type": "#microsoft.graph.fileAttachment",
+                    "name": part.get_filename() or "attachment",
+                    "contentType": part.get_content_type(),
+                    "contentBytes": base64.b64encode(data).decode(),
+                }
+            )
+        message = {
+            "subject": msg.get("Subject") or "",
+            "body": {"contentType": "Text", "content": content},
+            "toRecipients": recipients,
+            "attachments": attachments,
+        }
+        headers = [
+            {"name": name, "value": str(value)}
+            for name, value in msg.items()
+            if name.lower().startswith("x-")
+        ]
+        if headers:
+            message["internetMessageHeaders"] = headers
+        self._call(
+            "POST", f"{GRAPH_BASE}/me/sendMail", {"message": message, "saveToSentItems": True}
+        )
 
     def delete_event(self, uid: str) -> bool:
         """Delete the event carrying planner *uid*; absent is success."""

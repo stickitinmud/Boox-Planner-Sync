@@ -70,6 +70,26 @@ def main(argv: list[str] | None = None) -> int:
         "--manual", action="store_true", help="open URL on phone, paste redirect URL back"
     )
 
+    p_msauth = sub.add_parser(
+        "graph-auth", help="Microsoft device-code OAuth -> token file for Graph adapter"
+    )
+    p_msauth.add_argument(
+        "--client-id",
+        default=None,
+        help="Azure app registration client ID (default: BPS_GRAPH_CLIENT_ID)",
+    )
+    p_msauth.add_argument(
+        "--tenant",
+        default=None,
+        help="tenant ID/domain (default: BPS_GRAPH_TENANT or organizations)",
+    )
+    p_msauth.add_argument(
+        "--token-file",
+        default=None,
+        help="default: BPS_GRAPH_TOKEN_FILE or ~/.config/boox-planner-sync/graph-token.json",
+    )
+    sub.add_parser("graph-status", help="resolve Graph calendar/tasks target (env config)")
+
     sub.add_parser("google-status", help="resolve Google calendar/tasks target (env config)")
     p_cleanup = sub.add_parser(
         "google-cleanup",
@@ -197,6 +217,41 @@ def main(argv: list[str] | None = None) -> int:
             run_google_auth(args.client_json, token_file, port=args.port, manual=args.manual)
         except GoogleError as exc:
             print(f"google-auth failed: {exc}")
+            return 2
+        return 0
+
+    if args.command == "graph-auth":
+        import os
+
+        from .graph_adapter import GraphError
+        from .graph_auth import DEFAULT_TENANT, DEFAULT_TOKEN_FILE, run_graph_auth
+
+        try:
+            run_graph_auth(
+                args.client_id or os.environ.get("BPS_GRAPH_CLIENT_ID"),
+                tenant=args.tenant or os.environ.get("BPS_GRAPH_TENANT") or DEFAULT_TENANT,
+                token_file=args.token_file
+                or os.environ.get("BPS_GRAPH_TOKEN_FILE")
+                or DEFAULT_TOKEN_FILE,
+            )
+        except GraphError as exc:
+            print(f"graph-auth failed: {exc}")
+            return 2
+        return 0
+
+    if args.command == "graph-status":
+        from .graph_adapter import GraphClient, GraphConfig, GraphError
+
+        config = GraphConfig.from_env()
+        if not config.enabled:
+            print("Graph adapter off: set BPS_GRAPH_TOKEN_FILE (run graph-auth)")
+            return 2
+        client = GraphClient(config)
+        try:
+            print(f"calendar: {config.calendar_name} -> {client.calendar_id()}")
+            print(f"tasks list: {client.tasks_list_id()}")
+        except GraphError as exc:
+            print(f"graph-status failed: {exc}")
             return 2
         return 0
 

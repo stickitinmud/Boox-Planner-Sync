@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `graph-auth` CLI: Microsoft device-code OAuth (no secret/redirect;
+  approve URL+code on any device) for delegated Mail.Send,
+  Calendars.ReadWrite, Tasks.ReadWrite, Notes.Create, offline_access;
+  writes graph_adapter token file; `graph-status` verifies targets.
+  With BPS_GRAPH_TOKEN_FILE set, work-route email sends via Graph
+  sendMail (ICS/PDF attachments, X- headers) instead of Exchange
+  SMTP -- no SMTP AUTH/app password; failures queue/retry as before.
+
 - Per-planner extracts organization: multi/folder mode uploads each
   planner under `Extracts/<planner-stem>/` (`extracts/`, `ics/`,
   `ocr/`, `manifest.json`; stem collisions get a stable path hash),

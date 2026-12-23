@@ -53,6 +53,9 @@ ESCAPED_REPO_DIR=$(printf '%s' "$REPO_DIR" | sed 's/[&|\\]/\\&/g')
 sed "s|$PLACEHOLDER|$ESCAPED_REPO_DIR|g" \
     "$SCRIPT_DIR/boox-planner-sync.service" \
     > "$UNIT_DIR/boox-planner-sync.service"
+sed "s|$PLACEHOLDER|$ESCAPED_REPO_DIR|g" \
+    "$SCRIPT_DIR/boox-planner-sync-gui.service" \
+    > "$UNIT_DIR/boox-planner-sync-gui.service"
 cp "$SCRIPT_DIR/boox-planner-sync.timer" \
     "$UNIT_DIR/boox-planner-sync.timer"
 
@@ -60,6 +63,7 @@ echo "Installed units to $UNIT_DIR (repo: $REPO_DIR)"
 
 systemctl --user daemon-reload
 systemctl --user enable --now boox-planner-sync.timer
+systemctl --user enable --now boox-planner-sync-gui.service
 
 # One poll right now, so a bad .env or unreachable server fails here
 # instead of silently every 2 minutes. This can take a minute if the
@@ -82,6 +86,8 @@ Useful commands:
   journalctl --user -u boox-planner-sync.service --since today
   systemctl --user start boox-planner-sync.service        # poll right now
   systemctl --user disable --now boox-planner-sync.timer  # stop polling
+  systemctl --user status boox-planner-sync-gui.service   # web GUI
+  # GUI: http://<this-host>:8766/  (BPS_GUI_PORT / BPS_GUI_TOKEN in .env)
 
 To keep polling while logged out / from boot, enable linger:
   loginctl enable-linger "$USER"

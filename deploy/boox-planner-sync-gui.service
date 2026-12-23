@@ -1,0 +1,29 @@
+# Template unit -- /home/YOURUSER/boox-planner-sync is a placeholder
+# rewritten by deploy/install.sh to the actual checkout path.
+#
+# Long-running LAN web GUI: status, Pull+Poll / Poll Now buttons,
+# logs, pending queue, planners, routes. Open
+# http://<this-host>:8766/ from a phone on the same LAN.
+# Set BPS_GUI_TOKEN in .env if the LAN is shared; do NOT
+# port-forward this -- it can run git pull + install + poll.
+
+[Unit]
+Description=BOOX planner sync web GUI (LAN)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/YOURUSER/boox-planner-sync
+EnvironmentFile=/home/YOURUSER/boox-planner-sync/.env
+ExecStart=/home/YOURUSER/boox-planner-sync/.venv/bin/boox-planner-sync gui
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=boox-planner-sync-gui
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

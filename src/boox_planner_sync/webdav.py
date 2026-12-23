@@ -549,7 +549,7 @@ class HttpDavClient:
         req = urllib.request.Request(
             f"{self.config.webdav_url}/{path.lstrip('/')}",
             data=b'<?xml version="1.0"?><propfind xmlns="DAV:"><prop>'
-            b"<getlastmodified/><resourcetype/></prop></propfind>",
+            b"<getlastmodified/><getcontentlength/><resourcetype/></prop></propfind>",
             method="PROPFIND",
             headers={
                 "Authorization": self._auth,

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- LAN web GUI (`boox-planner-sync gui`, stdlib only, responsive):
+  status, Pull+Poll (git pull, pip install -e ., poll --once) and
+  Poll Now buttons, journal/state logs, pending queue, planner
+  list, route info, and a WebDAV folder browser
+  (planner folder + Extracts subtree: names/sizes/mtimes via
+  PROPFIND, roots restricted to configured folders). Optional `BPS_GUI_TOKEN` auth
+  (`BPS_GUI_HOST`/`BPS_GUI_PORT`, default 0.0.0.0:8766); secrets
+  never returned. `deploy/install.sh` now also installs/enables
+  `boox-planner-sync-gui.service`.
+
 - Hardened hourly coordinates: exact hour-row map derived by
   sampling ALL day pages (median label geometry per printed time),
   cached in the planner profile (`hour_rows`) and used as fallback

@@ -1,0 +1,598 @@
+"""Responsive LAN web GUI (stdlib only, no dependencies).
+
+    boox-planner-sync gui            # http://<host>:8766/
+
+One page, phone-friendly: status, big Pull+Poll / Poll Now buttons,
+logs, pending queue, planner list, route info. Served by
+http.server.ThreadingHTTPServer from the checkout on the poller box,
+so it works from a phone browser on the same LAN -- no APK, no
+Termux, no extra packages.
+
+Config (env / .env):
+    BPS_GUI_HOST   bind address   (default 0.0.0.0, LAN-visible)
+    BPS_GUI_PORT   port           (default 8766)
+    BPS_GUI_TOKEN  optional shared token; when set, every /api/*
+                   call must send it (X-BPS-Token header). The page
+                   shell itself carries no data and asks for the
+                   token once, keeping it in localStorage.
+    BPS_GUI_REPO   checkout path  (default: current directory)
+
+Security notes: this is a LAN control panel, not an internet service.
+It can run `git pull` + install + poll, so do not port-forward it.
+Set BPS_GUI_TOKEN if the LAN is shared. POST actions additionally
+require an X-BPS-GUI header, which a cross-site form cannot send.
+Secrets are never returned: status uses an allowlist of config keys
+and only reports whether adapters are configured.
+"""
+
+from __future__ import annotations
+
+import hmac
+import json
+import os
+import subprocess
+import sys
+import threading
+from collections.abc import Callable, Mapping
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlparse
+
+from . import __version__
+from .envfile import parse_env_file
+
+DEFAULT_HOST = "0.0.0.0"  # noqa: S104 - LAN panel by design; see docstring
+DEFAULT_PORT = 8766
+
+# Pending-delivery queues in state.json -> friendly adapter name.
+PENDING_QUEUES = {
+    "pending_deliveries": "email",
+    "pending_google": "google",
+    "pending_graph": "graph",
+    "pending_caldav": "caldav",
+}
+
+# Config keys safe to show verbatim. Everything else is reported as
+# a boolean "configured" flag only -- passwords/tokens never leave.
+SAFE_CONFIG_KEYS = (
+    "BPS_PLANNER_PATH",
+    "BPS_PLANNER_DIR",
+    "BPS_PLANNER_ROUTES",
+    "BPS_OUTPUT_PATH",
+    "BPS_EMAIL_TO",
+    "BPS_EMAIL_TO_WORK",
+    "BPS_EMAIL_FOLDER",
+    "BPS_GOOGLE_CALENDAR_NAME",
+    "BPS_CALDAV_LIST",
+    "BPS_OCR",
+)
+
+Runner = Callable[..., subprocess.CompletedProcess]
+
+
+def _run(argv: list[str], cwd: Path, timeout: int = 900) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        argv, cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False
+    )
+
+
+class GuiApp:
+    """All GUI logic, transport-independent (tests drive this + HTTP)."""
+
+    def __init__(
+        self,
+        repo: Path | None = None,
+        state_path: Path | None = None,
+        environ: Mapping[str, str] | None = None,
+        runner: Runner | None = None,
+        dav_client=None,
+    ) -> None:
+        self.repo = (repo or Path.cwd()).resolve()
+        self.state_path = state_path or (self.repo / "state" / "state.json")
+        self.environ = dict(os.environ if environ is None else environ)
+        self.runner: Runner = runner or _run
+        self._action_lock = threading.Lock()
+        self.last_action: dict | None = None
+        self._dav_client = dav_client
+
+    # -- config / state -------------------------------------------------
+
+    def config(self) -> dict[str, str]:
+        """Effective BPS_* config: .env in the repo wins over environ."""
+        cfg = {k: v for k, v in self.environ.items() if k.startswith("BPS_")}
+        env_file = self.repo / ".env"
+        if env_file.is_file():
+            cfg.update(parse_env_file(env_file.read_text()))
+        return cfg
+
+    @property
+    def token(self) -> str:
+        return self.config().get("BPS_GUI_TOKEN", "").strip()
+
+    def check_token(self, supplied: str | None) -> bool:
+        expected = self.token
+        if not expected:
+            return True
+        return bool(supplied) and hmac.compare_digest(supplied, expected)
+
+    def load_state(self) -> dict:
+        try:
+            data = json.loads(self.state_path.read_text())
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    # -- status ----------------------------------------------------------
+
+    def _git(self, *args: str) -> str:
+        try:
+            proc = self.runner(["git", *args], self.repo, timeout=15)
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+        return proc.stdout.strip() if proc.returncode == 0 else ""
+
+    def _systemctl(self, *args: str) -> str:
+        try:
+            proc = self.runner(["systemctl", "--user", *args], self.repo, timeout=15)
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+        return proc.stdout.strip() if proc.returncode == 0 else ""
+
+    def planners(self, cfg: dict[str, str], state: dict) -> list[str]:
+        seen: list[str] = []
+        for key in ("BPS_PLANNER_DIR", "BPS_PLANNER_PATH"):
+            for entry in (cfg.get(key) or "").split(","):
+                entry = entry.strip()
+                if entry and entry not in seen:
+                    seen.append(entry)
+        for entry in sorted((state.get("planners") or {}).keys()):
+            if entry not in seen:
+                seen.append(entry)
+        return seen
+
+    def pending(self, state: dict) -> dict:
+        queues: dict[str, dict] = {}
+        total = 0
+        for key, name in PENDING_QUEUES.items():
+            records = state.get(key) or []
+            if not isinstance(records, list):
+                records = []
+            total += len(records)
+            items = []
+            for record in records[:20]:
+                if isinstance(record, dict):
+                    items.append(
+                        {
+                            k: record[k]
+                            for k in ("date", "route", "attempts", "uid", "kind")
+                            if k in record
+                        }
+                    )
+            queues[name] = {"count": len(records), "items": items}
+        return {"total": total, "queues": queues}
+
+    def route_info(self, cfg: dict[str, str]) -> dict:
+        """Where ink goes, without leaking credentials."""
+        return {
+            "personal_email": cfg.get("BPS_EMAIL_TO") or None,
+            "work_email": cfg.get("BPS_EMAIL_TO_WORK") or None,
+            "email_folder": cfg.get("BPS_EMAIL_FOLDER") or None,
+            "planner_routes": cfg.get("BPS_PLANNER_ROUTES") or None,
+            "adapters": {
+                "email": bool(cfg.get("BPS_SMTP_HOST") and cfg.get("BPS_EMAIL_TO")),
+                "work_smtp": bool(cfg.get("BPS_SMTP_WORK_HOST")),
+                "google": bool(cfg.get("BPS_GOOGLE_TOKEN_FILE")),
+                "graph": bool(cfg.get("BPS_GRAPH_TOKEN_FILE")),
+                "caldav": bool(cfg.get("BPS_CALDAV_URL")),
+                "imap_drafts": bool(cfg.get("BPS_IMAP_HOST")),
+            },
+            "glyphs": {
+                "circled_x": "work route",
+                "empty_circle_or_none": "personal route",
+                "bracket": "timed appointment block",
+                "top_priorities": "tasks (Google personal / CalDAV work)",
+            },
+        }
+
+    def status(self) -> dict:
+        cfg = self.config()
+        state = self.load_state()
+        history = state.get("history") or []
+        timer = self._systemctl("is-active", "boox-planner-sync.timer")
+        next_run = self._systemctl(
+            "list-timers", "boox-planner-sync.timer", "--no-pager", "--no-legend"
+        )
+        return {
+            "version": __version__,
+            "repo": str(self.repo),
+            "git_head": self._git("rev-parse", "--short", "HEAD"),
+            "git_branch": self._git("rev-parse", "--abbrev-ref", "HEAD"),
+            "git_dirty": bool(self._git("status", "--porcelain")),
+            "timer_active": timer or "unknown",
+            "timer_next": next_run.splitlines()[0].strip() if next_run else None,
+            "planners": self.planners(cfg, state),
+            "output_path": cfg.get("BPS_OUTPUT_PATH") or None,
+            "days_tracked": len(state.get("days") or {}),
+            "outbox_objects": len(state.get("outbox") or {}),
+            "pending": self.pending(state),
+            "routes": self.route_info(cfg),
+            "config": {k: cfg[k] for k in SAFE_CONFIG_KEYS if cfg.get(k)},
+            "recent_history": history[-10:] if isinstance(history, list) else [],
+            "last_action": self.last_action,
+            "auth_required": bool(self.token),
+        }
+
+    def file_roots(self, cfg: dict[str, str]) -> list[str]:
+        """Folders the browser may list: planner folder + output.
+
+        Derived from config only (e.g. BooxCalendar and
+        BooxCalendar/Extracts); a root inside another is dropped
+        because the recursive listing already covers it.
+        """
+        roots: list[str] = []
+        if cfg.get("BPS_PLANNER_DIR"):
+            roots.append(cfg["BPS_PLANNER_DIR"].strip("/"))
+        for entry in (cfg.get("BPS_PLANNER_PATH") or "").split(","):
+            entry = entry.strip().strip("/")
+            if not entry:
+                continue
+            roots.append(
+                entry if entry.endswith("/") else entry.rsplit("/", 1)[0] if "/" in entry else entry
+            )
+        if cfg.get("BPS_OUTPUT_PATH"):
+            roots.append(cfg["BPS_OUTPUT_PATH"].strip("/"))
+        roots = [r for r in dict.fromkeys(roots) if r]
+        return [r for r in roots if not any(r != o and r.startswith(o + "/") for o in roots)]
+
+    def _dav(self, cfg: dict[str, str]):
+        if self._dav_client is not None:
+            return self._dav_client
+        from .webdav import Config, HttpDavClient
+
+        return HttpDavClient(Config.from_env(cfg))
+
+    def files(self, path: str | None = None, limit: int = 500) -> dict:
+        """Recursive WebDAV listing (names/sizes/mtimes), roots only.
+
+        Credentials come from the existing BPS_WEBDAV_* config and
+        are never returned; errors are scrubbed of config values.
+        """
+        cfg = self.config()
+        roots = self.file_roots(cfg)
+        if not roots:
+            return {
+                "roots": [],
+                "path": None,
+                "entries": [],
+                "error": "no planner/output folder configured",
+            }
+        target = (path or roots[0]).strip("/")
+        if ".." in target.split("/") or not any(
+            target == r or target.startswith(r + "/") for r in roots
+        ):
+            return {
+                "roots": roots,
+                "path": target,
+                "entries": [],
+                "error": "path outside planner/output folders",
+            }
+        # Default view: every root (planner folder already contains
+        # Extracts when output lives inside it).
+        targets = roots if not path else [target]
+        entries: list[dict] = []
+        try:
+            client = self._dav(cfg)
+            for root in targets:
+                for entry in client.list_recursive(root):
+                    href = str(entry.get("href") or "").strip("/")
+                    marker = root + "/"
+                    rel = href.split(marker, 1)[1] if marker in href else href
+                    if not rel or rel == root:
+                        continue
+                    modified = entry.get("modified")
+                    entries.append(
+                        {
+                            "path": f"{root}/{rel}",
+                            "name": rel.rsplit("/", 1)[-1],
+                            "is_dir": bool(entry.get("is_dir")),
+                            "size": entry.get("size"),
+                            "modified": modified.isoformat()
+                            if hasattr(modified, "isoformat")
+                            else modified,
+                        }
+                    )
+        except Exception as exc:  # scrub any config value from message
+            message = str(exc)
+            for value in cfg.values():
+                if value and len(value) > 3:
+                    message = message.replace(value, "<redacted>")
+            return {
+                "roots": roots,
+                "path": target,
+                "entries": [],
+                "error": f"WebDAV listing failed: {message}",
+            }
+        entries.sort(key=lambda e: (not e["is_dir"], e["path"].lower()))
+        return {
+            "roots": roots,
+            "path": target if path else None,
+            "entries": entries[:limit],
+            "truncated": len(entries) > limit,
+        }
+
+    def logs(self, lines: int = 100) -> dict:
+        lines = max(1, min(lines, 500))
+        try:
+            proc = self.runner(
+                [
+                    "journalctl",
+                    "--user",
+                    "-u",
+                    "boox-planner-sync.service",
+                    "-n",
+                    str(lines),
+                    "--no-pager",
+                ],
+                self.repo,
+                timeout=20,
+            )
+            text = (proc.stdout or "").strip()
+        except (OSError, subprocess.TimeoutExpired):
+            text = ""
+        if text:
+            return {"source": "journal", "text": text}
+        history = self.load_state().get("history") or []
+        rendered = "\n".join(json.dumps(h) for h in history[-lines:])
+        return {
+            "source": "state-history",
+            "text": rendered or "(no journal and no state history yet)",
+        }
+
+    # -- actions -----------------------------------------------------------
+
+    def _poll_argv(self) -> list[str]:
+        exe = self.repo / ".venv" / "bin" / "boox-planner-sync"
+        if exe.exists():
+            return [str(exe), "poll", "--once"]
+        return [sys.executable, "-m", "boox_planner_sync.cli", "poll", "--once"]
+
+    def _pip_argv(self) -> list[str]:
+        pip = self.repo / ".venv" / "bin" / "pip"
+        if pip.exists():
+            return [str(pip), "install", "-e", "."]
+        return [sys.executable, "-m", "pip", "install", "-e", "."]
+
+    def action_commands(self, action: str) -> list[list[str]]:
+        if action == "poll":
+            return [self._poll_argv()]
+        if action == "pull-poll":
+            return [["git", "pull"], self._pip_argv(), self._poll_argv()]
+        raise ValueError(f"unknown action: {action}")
+
+    def run_action(self, action: str) -> dict:
+        """Run pull/poll steps in order; stop at the first failure."""
+        commands = self.action_commands(action)
+        if not self._action_lock.acquire(blocking=False):
+            return {"action": action, "ok": False, "error": "another action is running"}
+        steps = []
+        ok = True
+        try:
+            for argv in commands:
+                try:
+                    proc = self.runner(argv, self.repo, timeout=900)
+                    output = ((proc.stdout or "") + (proc.stderr or "")).strip()
+                    step_ok = proc.returncode == 0
+                except (OSError, subprocess.TimeoutExpired) as exc:
+                    output, step_ok = str(exc), False
+                steps.append({"command": " ".join(argv), "ok": step_ok, "output": output[-4000:]})
+                if not step_ok:
+                    ok = False
+                    break
+        finally:
+            self._action_lock.release()
+        result = {"action": action, "ok": ok, "steps": steps}
+        self.last_action = result
+        return result
+
+
+PAGE = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>boox-planner-sync</title>
+<style>
+:root{color-scheme:light dark}
+*{box-sizing:border-box}
+body{font-family:system-ui,sans-serif;margin:0;padding:1rem;max-width:56rem;margin-inline:auto}
+h1{font-size:1.25rem;margin:.2rem 0 1rem}
+h2{font-size:1rem;margin:1.4rem 0 .5rem}
+button{font-size:1.05rem;padding:.9rem 1rem;border-radius:.6rem;border:1px solid #888;
+ background:#2563eb;color:#fff;flex:1;min-height:3.2rem;cursor:pointer}
+button.secondary{background:transparent;color:inherit}
+button:disabled{opacity:.5}
+.row{display:flex;gap:.6rem;flex-wrap:wrap}
+.card{border:1px solid #8884;border-radius:.6rem;padding:.8rem;margin:.5rem 0}
+pre{white-space:pre-wrap;word-break:break-word;font-size:.8rem;max-height:22rem;overflow:auto}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:.25rem .8rem;font-size:.95rem}
+.kv b{font-weight:600}
+.muted{opacity:.7}.bad{color:#dc2626}.good{color:#16a34a}
+@media (max-width:600px){.row{flex-direction:column}button{width:100%}}
+</style></head><body>
+<h1>boox-planner-sync <span class="muted" id="version"></span></h1>
+<div class="row">
+ <button id="pullpoll">Pull + Poll</button>
+ <button id="poll" class="secondary">Poll Now</button>
+ <button id="refresh" class="secondary">Refresh</button>
+</div>
+<pre id="action" aria-live="polite"></pre>
+<h2>Status</h2><div class="card kv" id="status">loading...</div>
+<h2>Pending queue</h2><div class="card" id="pending">loading...</div>
+<h2>Planners</h2><div class="card" id="planners">loading...</div>
+<h2>Routes</h2><div class="card"><pre id="routes">loading...</pre></div>
+<h2>Files (WebDAV)</h2><div class="card">
+<div class="row"><button id="files-root" class="secondary">Planner + Extracts</button></div>
+<pre id="files">loading...</pre></div>
+<h2>Logs</h2><div class="card"><pre id="logs">loading...</pre></div>
+<script>
+const $=id=>document.getElementById(id);
+function token(){return localStorage.getItem('bps_gui_token')||''}
+async function api(path,opts={}){
+  opts.headers={...(opts.headers||{}),'X-BPS-GUI':'1','X-BPS-Token':token()};
+  let r=await fetch(path,opts);
+  if(r.status===401){
+    const t=prompt('GUI token (BPS_GUI_TOKEN):');
+    if(t){localStorage.setItem('bps_gui_token',t);
+      opts.headers['X-BPS-Token']=t;r=await fetch(path,opts);}
+  }
+  return r.json();
+}
+function esc(s){const m={'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'};
+  return String(s??'').replace(/[&<>"]/g,c=>m[c])}
+function fmtSize(n){if(n==null)return '-';const u=['B','KB','MB','GB'];let i=0;
+  while(n>=1024&&i<3){n/=1024;i++}return n.toFixed(i?1:0)+' '+u[i]}
+async function loadFiles(path){
+  const f=await api('/api/files'+(path?'?path='+encodeURIComponent(path):''));
+  if(f.error){$('files').textContent=f.error;return}
+  $('files').innerHTML=(f.entries||[]).map(e=>{
+    const when=e.modified?new Date(e.modified).toLocaleString():'-';
+    const label=(e.is_dir?'[dir] ':'')+e.path;
+    const link=e.is_dir?`<a href="#" data-dir="${esc(e.path)}">${esc(label)}</a>`:esc(label);
+    return `${link}  ${fmtSize(e.size)}  ${esc(when)}`}).join('\n')||'(empty)';
+  document.querySelectorAll('[data-dir]').forEach(a=>a.onclick=ev=>{
+    ev.preventDefault();loadFiles(a.dataset.dir)});
+}
+async function refresh(){
+  const s=await api('/api/status');
+  $('version').textContent='v'+(s.version||'');
+  const rows=[['Git',(s.git_branch||'?')+' '+(s.git_head||'')+(s.git_dirty?' (dirty)':'')],
+    ['Timer',s.timer_active],['Next',s.timer_next||'-'],
+    ['Days tracked',s.days_tracked],['Outbox objects',s.outbox_objects],
+    ['Output',s.output_path||'-']];
+  $('status').innerHTML=rows.map(r=>`<b>${esc(r[0])}</b><span>${esc(r[1])}</span>`).join('');
+  const p=s.pending||{total:0,queues:{}};
+  $('pending').innerHTML=p.total===0?'<span class="good">empty</span>':
+    Object.entries(p.queues).filter(([,q])=>q.count)
+      .map(([n,q])=>`<div class="bad">${esc(n)}: ${q.count}</div>`+
+        `<pre>${esc(JSON.stringify(q.items,null,1))}</pre>`).join('');
+  $('planners').innerHTML=(s.planners||[])
+    .map(x=>`<div>${esc(x)}</div>`).join('')||'none configured';
+  $('routes').textContent=JSON.stringify(s.routes,null,1);
+  const l=await api('/api/logs?lines=100');
+  $('logs').textContent=l.text||'';
+  $('logs').scrollTop=$('logs').scrollHeight;
+}
+async function act(name,btn){
+  document.querySelectorAll('button').forEach(b=>b.disabled=true);
+  $('action').textContent='running '+name+'...';
+  try{
+    const r=await api('/api/'+name,{method:'POST'});
+    $('action').textContent=(r.ok?'OK: ':'FAILED: ')+name+'\\n'+
+      (r.steps||[]).map(s=>'$ '+s.command+'\\n'+s.output).join('\\n')+(r.error||'');
+  }catch(e){$('action').textContent='error: '+e}
+  document.querySelectorAll('button').forEach(b=>b.disabled=false);
+  refresh();
+}
+$('pullpoll').onclick=()=>act('pull-poll');
+$('poll').onclick=()=>act('poll');
+$('refresh').onclick=refresh;
+$('files-root').onclick=()=>loadFiles();
+refresh();loadFiles();
+</script></body></html>
+"""
+
+
+def make_handler(app: GuiApp) -> type[BaseHTTPRequestHandler]:
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "boox-planner-sync-gui"
+
+        def log_message(self, *args):  # keep journal clean
+            pass
+
+        def _send(self, code: int, body: bytes, content_type: str) -> None:
+            self.send_response(code)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _json(self, code: int, payload: dict) -> None:
+            self._send(code, json.dumps(payload).encode(), "application/json")
+
+        def _authorized(self) -> bool:
+            return app.check_token(self.headers.get("X-BPS-Token"))
+
+        def do_GET(self) -> None:  # noqa: N802 - http.server API
+            parsed = urlparse(self.path)
+            if parsed.path in ("/", "/index.html"):
+                self._send(200, PAGE.encode(), "text/html; charset=utf-8")
+                return
+            if not self._authorized():
+                self._json(401, {"error": "token required"})
+                return
+            if parsed.path == "/api/status":
+                self._json(200, app.status())
+            elif parsed.path == "/api/files":
+                from urllib.parse import parse_qs
+
+                query = parse_qs(parsed.query)
+                self._json(200, app.files((query.get("path") or [None])[0]))
+            elif parsed.path == "/api/logs":
+                lines = 100
+                for pair in parsed.query.split("&"):
+                    if pair.startswith("lines="):
+                        try:
+                            lines = int(pair[6:])
+                        except ValueError:
+                            pass
+                self._json(200, app.logs(lines))
+            else:
+                self._json(404, {"error": "not found"})
+
+        def do_POST(self) -> None:  # noqa: N802 - http.server API
+            parsed = urlparse(self.path)
+            if self.headers.get("X-BPS-GUI") != "1":
+                self._json(403, {"error": "missing X-BPS-GUI header"})
+                return
+            if not self._authorized():
+                self._json(401, {"error": "token required"})
+                return
+            action = parsed.path.removeprefix("/api/")
+            if action not in ("poll", "pull-poll"):
+                self._json(404, {"error": "not found"})
+                return
+            result = app.run_action(action)
+            self._json(200 if result["ok"] else 500, result)
+
+    return Handler
+
+
+def make_server(
+    host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, app: GuiApp | None = None
+) -> ThreadingHTTPServer:
+    return ThreadingHTTPServer((host, port), make_handler(app or GuiApp()))
+
+
+def serve(
+    host: str | None = None,
+    port: int | None = None,
+    repo: Path | None = None,
+    state_path: Path | None = None,
+) -> int:
+    from .envfile import load_env_file
+
+    load_env_file()
+    app = GuiApp(
+        repo=repo or Path(os.environ.get("BPS_GUI_REPO") or Path.cwd()), state_path=state_path
+    )
+    cfg = app.config()
+    host = host or cfg.get("BPS_GUI_HOST") or DEFAULT_HOST
+    port = port or int(cfg.get("BPS_GUI_PORT") or DEFAULT_PORT)
+    server = make_server(host, port, app)
+    print(f"boox-planner-sync GUI on http://{host}:{port}/ (repo {app.repo})", flush=True)
+    if not app.token:
+        print("warning: BPS_GUI_TOKEN unset; anyone on the LAN can pull/poll", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    return 0

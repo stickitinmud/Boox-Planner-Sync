@@ -412,11 +412,24 @@ deploy/install.sh
 ```
 
 `install.sh` copies `boox-planner-sync.service` (oneshot
-`poll --once`, environment from the repo `.env`) and
+`poll --once`, environment from the repo `.env`),
 `boox-planner-sync.timer` (every 2 minutes, `Persistent=true` so a
-poll missed while the machine slept runs once on wake) to
-`~/.config/systemd/user/`, enables the timer, and runs one poll to
-verify. Check on it with:
+poll missed while the machine slept runs once on wake), and
+`boox-planner-sync-gui.service` (LAN web GUI, below) to
+`~/.config/systemd/user/`, enables the timer and GUI, and runs one
+poll to verify.
+
+### Web GUI
+
+`boox-planner-sync gui` serves a responsive, stdlib-only page on
+`http://<host>:8766/` (`BPS_GUI_HOST`/`BPS_GUI_PORT`): status,
+**Pull + Poll** (`git pull`, `pip install -e .`, `poll --once`) and
+**Poll Now** buttons, logs (journal, falling back to state history),
+pending queue, planner list, route info, and a WebDAV folder
+browser (planner folder + Extracts: names/sizes/mtimes) -- usable from a phone
+browser on the same LAN, no terminal needed. Set `BPS_GUI_TOKEN`
+in `.env` on a shared LAN; never port-forward it, since the buttons
+run pull/install/poll. Secrets are never shown. Check on it with:
 
 ```bash
 systemctl --user list-timers boox-planner-sync.timer

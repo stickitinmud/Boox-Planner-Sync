@@ -110,7 +110,7 @@ def prune_local(out_dir: Path, config: RetentionConfig, today: date | None = Non
 
 
 def parse_propfind(xml_bytes: bytes) -> list[dict]:
-    """PROPFIND multistatus -> [{href, modified, is_dir}]."""
+    """PROPFIND multistatus -> [{href, modified, is_dir, size}]."""
     entries = []
     try:
         root = ET.fromstring(xml_bytes)
@@ -123,6 +123,13 @@ def parse_propfind(xml_bytes: bytes) -> list[dict]:
             "d:propstat/d:prop/d:getlastmodified", default="", namespaces=ns
         )
         is_dir = response.find("d:propstat/d:prop/d:resourcetype/d:collection", ns) is not None
+        size_raw = response.findtext(
+            "d:propstat/d:prop/d:getcontentlength", default="", namespaces=ns
+        )
+        try:
+            size = int(size_raw) if size_raw else None
+        except ValueError:
+            size = None
         modified = None
         for fmt in ("%a, %d %b %Y %H:%M:%S %Z", "%Y-%m-%dT%H:%M:%S%z"):
             try:
@@ -130,7 +137,14 @@ def parse_propfind(xml_bytes: bytes) -> list[dict]:
                 break
             except (ValueError, TypeError):
                 continue
-        entries.append({"href": urllib.parse.unquote(href), "modified": modified, "is_dir": is_dir})
+        entries.append(
+            {
+                "href": urllib.parse.unquote(href),
+                "modified": modified,
+                "is_dir": is_dir,
+                "size": size,
+            }
+        )
     return entries
 
 

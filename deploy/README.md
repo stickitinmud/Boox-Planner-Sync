@@ -14,7 +14,10 @@ Files in this directory:
 - `boox-planner-sync.timer` — every 2 minutes (`OnCalendar=*:0/2`),
   `Persistent=true` so a poll missed while the machine slept or was
   off runs once as soon as it is back.
-- `install.sh` — installs both units, enables the timer, runs one
+- `boox-planner-sync-gui.service` — long-running LAN web GUI
+  (`boox-planner-sync gui`, default port 8766; `BPS_GUI_TOKEN`
+  optional auth, never port-forward).
+- `install.sh` — installs all units, enables timer + GUI, runs one
   poll to verify.
 
 ## Prerequisites

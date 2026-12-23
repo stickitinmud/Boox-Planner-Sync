@@ -91,6 +91,11 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("graph-status", help="resolve Graph calendar/tasks target (env config)")
 
     sub.add_parser("caldav-status", help="check CalDAV task-list collection (env config)")
+    p_gui = sub.add_parser("gui", help="responsive LAN web GUI (status, pull+poll, logs)")
+    p_gui.add_argument("--host", default=None, help="default: BPS_GUI_HOST or 0.0.0.0")
+    p_gui.add_argument("--port", type=int, default=None, help="default: BPS_GUI_PORT or 8766")
+    p_gui.add_argument("--repo", default=None, help="checkout path (default: cwd)")
+    p_gui.add_argument("--state", default=None, help="state.json path")
     sub.add_parser("google-status", help="resolve Google calendar/tasks target (env config)")
     p_cleanup = sub.add_parser(
         "google-cleanup",
@@ -210,6 +215,16 @@ def main(argv: list[str] | None = None) -> int:
         else:
             poller.run_forever()
         return 0
+
+    if args.command == "gui":
+        from .gui import serve
+
+        return serve(
+            host=args.host,
+            port=args.port,
+            repo=Path(args.repo) if args.repo else None,
+            state_path=Path(args.state) if args.state else None,
+        )
 
     if args.command == "google-auth":
         import os

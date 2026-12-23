@@ -198,12 +198,15 @@ class SmtpConfig:
 
 def extract_url_for(config: SmtpConfig, day: DayResult, base_url: str | None = None) -> str | None:
     """Link to the uploaded extract, mirroring the pipeline's layout
-    (extracts/YYYY/MM/YYYY-MM-DD.pdf under the output path)."""
+    ([<planner-stem>/]extracts/YYYY/MM/YYYY-MM-DD.pdf under the
+    output path; stem present in multi/folder mode)."""
     base = base_url if base_url is not None else config.extract_base_url
     if not base:
         return None
     d = day.date
-    return f"{base.rstrip('/')}/extracts/{d:%Y}/{d:%m}/{d.isoformat()}.pdf"
+    prefix = getattr(day, "output_prefix", "") or ""
+    stem = f"{prefix}/" if prefix else ""
+    return f"{base.rstrip('/')}/{stem}extracts/{d:%Y}/{d:%m}/{d.isoformat()}.pdf"
 
 
 def _timed_paths_for_route(day: DayResult, route: str) -> list:

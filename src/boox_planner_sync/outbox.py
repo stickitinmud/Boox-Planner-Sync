@@ -251,6 +251,14 @@ def mark_delivered(state, key: str, adapter: str) -> bool:
     return True
 
 
+def _key_matches(record_key: str | None, key: str) -> bool:
+    """Pending records key on the bare date/page; outbox entries in
+    multi/folder mode key on ``<planner-stem>:<date>``. A pending
+    record for that date therefore matches every planner's entry for
+    it -- clearing is delayed until the retry succeeds, never lost."""
+    return record_key is not None and (record_key == key or key.endswith(":" + record_key))
+
+
 def _record_key(record) -> str | None:
     if isinstance(record, str):
         return record
@@ -273,7 +281,7 @@ def _pending_adapters(key: str, pending_email, pending_google, pending_graph) ->
     if pending_email is not None:
         routes_pending = set()
         for record in pending_email:
-            if _record_key(record) != key:
+            if not _key_matches(_record_key(record), key):
                 continue
             route = "personal"
             if isinstance(record, Mapping) and record.get("route"):
@@ -282,9 +290,9 @@ def _pending_adapters(key: str, pending_email, pending_google, pending_graph) ->
         for route in ("personal", "work"):
             pending[f"email:{route}"] = route in routes_pending
     if pending_google is not None:
-        pending["google"] = any(_record_key(r) == key for r in pending_google)
+        pending["google"] = any(_key_matches(_record_key(r), key) for r in pending_google)
     if pending_graph is not None:
-        pending["graph"] = any(_record_key(r) == key for r in pending_graph)
+        pending["graph"] = any(_key_matches(_record_key(r), key) for r in pending_graph)
     return pending
 
 

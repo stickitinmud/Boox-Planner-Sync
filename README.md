@@ -205,6 +205,14 @@ current file and emits nothing.
    ```
 
 Extracts, ICS and OCR txt files are uploaded under `BPS_OUTPUT_PATH`.
+With several planners (comma-separated list or folder mode) each
+planner gets its own subtree there -- `Extracts/<planner-stem>/`
+holding its `extracts/`, `ics/`, `ocr/` and `manifest.json` -- so
+planners sharing a date never overwrite each other; UIDs, SEQUENCE
+and delivery/outbox semantics are unchanged. A single explicit
+planner keeps the historical flat layout. Folder mode ignores the
+Extracts output subtree and non-planner PDFs dropped in the folder
+(ignored once, remembered by etag, not an error every poll).
 
 Invalid or incomplete env config fails fast at startup, naming the
 offending variable (values are never echoed). Transient WebDAV failures
@@ -217,7 +225,8 @@ JSON object per line instead.
 Set `BPS_EXTRACT_BASE_URL` to a base URL for that output folder (an
 authenticated WebDAV URL or a share-link prefix) and each ICS event
 also carries a clickable link to its extract PDF: the relative path
-`extracts/YYYY/MM/YYYY-MM-DD.pdf` is appended to the base, and the
+`[<planner-stem>/]extracts/YYYY/MM/YYYY-MM-DD.pdf` is appended to
+the base, and the
 full URL goes on its own line in the event description and in the
 `ATTACH` property. A query-style prefix ending in `=` (e.g.
 `https://cloud.example.com/s/XXXX/download?path=`) gets the relative

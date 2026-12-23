@@ -123,6 +123,9 @@ class DayResult:
     erasure_revision: bool = False
     # Per-section routes: schedule / notes / reflect / tasks (union).
     section_routes: dict = field(default_factory=dict)
+    # Per-planner output subfolder (planner stem) in multi/folder
+    # mode; "" = historical flat layout (single planner).
+    output_prefix: str = ""
 
 
 @dataclass
@@ -139,6 +142,7 @@ class PageResult:
     provenance: dict = field(default_factory=dict)
     routes: list[str] = field(default_factory=lambda: ["personal"])
     route_reason: str = "default-personal (no circle glyph)"
+    output_prefix: str = ""
 
 
 @dataclass
@@ -155,6 +159,7 @@ class RunResult:
     # Auto-derived profile of the planner file just processed
     # (pagemap.derive_planner_profile); also in manifest and state.
     profile: dict = field(default_factory=dict)
+    output_prefix: str = ""
 
 
 def extract_url(base_url: str | None, extract_rel: Path) -> str | None:
@@ -520,11 +525,17 @@ def process(
     imap_factory=None,
     today: date | None = None,
     force_work: bool = False,
+    output_prefix: str | None = None,
 ) -> RunResult:
     """Process *new_pdf* against the stored baseline (or *baseline_pdf*).
 
     Writes extracts to ``out_dir/extracts/YYYY/MM/`` and ICS files to
     ``out_dir/ics/``, plus a ``manifest.json`` describing the run.
+    With *output_prefix* (the planner stem, multi/folder mode) every
+    output -- extracts, ICS, OCR, manifest -- goes under
+    ``out_dir/<output_prefix>/...`` instead, so several planners
+    sharing one output folder never overwrite each other; UIDs and
+    SEQUENCE handling are unchanged.
     Hour blocks gated by the configured margin glyph (default plus)
     are OCR'd to ``out_dir/ocr/YYYY/MM/<date>.txt`` and into the ICS
     description; rows without the glyph are never OCR'd. Every margin
@@ -580,6 +591,10 @@ def process(
     explicit_ocr = glyph_ocr if glyph_ocr is not None else (os.environ.get("BPS_GLYPH_OCR") or None)
     actions_map, ocr_glyph = resolve_glyph_actions(actions_map, explicit_ocr)
     out_dir = Path(out_dir)
+    prefix = (output_prefix or "").strip("/")
+    if prefix and ("/" in prefix or prefix in (".", "..")):
+        raise ValueError("output_prefix must be a single folder name")
+    root = Path(prefix) if prefix else Path(".")
     doc = pymupdf.open(new_pdf)
     try:
         # Capture the previous profile before _get_page_map adopts
@@ -604,7 +619,7 @@ def process(
                     )
         if baseline_sigs is None:
             # First run: adopt current file as baseline, emit nothing.
-            result = RunResult(initialized=True, profile=profile)
+            result = RunResult(initialized=True, profile=profile, output_prefix=prefix)
             state.store_baseline(new_sigs, page_map.fingerprint)
             state.record(
                 {
@@ -660,7 +675,7 @@ def process(
             )
         else:
             changed = changed_pages(baseline_sigs, new_sigs)
-        result = RunResult(changed=changed, swapped=swapped, profile=profile)
+        result = RunResult(changed=changed, swapped=swapped, profile=profile, output_prefix=prefix)
 
         by_date: dict[date, list[int]] = {}
         page_changed: list[int] = []
@@ -713,6 +728,7 @@ def process(
                         previous_routes=list(day_state.get("routes") or []),
                         event_uids=[e["uid"] for e in _prior_events(day_state, d)],
                         erasure_revision=True,
+                        output_prefix=prefix,
                     )
                 )
                 state.record({"event": "skipped_erasure", "date": d.isoformat(), "at": _now()})
@@ -729,7 +745,7 @@ def process(
             kinds = [p.kind for p in include]
             page_numbers = [p.page for p in include]
 
-            extract_rel = Path("extracts") / f"{d:%Y}" / f"{d:%m}" / f"{d}.pdf"
+            extract_rel = root / "extracts" / f"{d:%Y}" / f"{d:%m}" / f"{d}.pdf"
             extract_path = build_extract(doc, page_numbers, out_dir / extract_rel)
 
             # Margin glyphs on the schedule day page: record every
@@ -791,7 +807,7 @@ def process(
                     )
                     ocr_lines = [e.line for e in entries if e.line]
             if ocr_lines:
-                ocr_path = out_dir / "ocr" / f"{d:%Y}" / f"{d:%m}" / f"{d}.txt"
+                ocr_path = out_dir / root / "ocr" / f"{d:%Y}" / f"{d:%m}" / f"{d}.txt"
                 ocr_path.parent.mkdir(parents=True, exist_ok=True)
                 ocr_path.write_text("\n".join(ocr_lines) + "\n")
 
@@ -870,7 +886,7 @@ def process(
                 if safe_pages == page_numbers:
                     work_extract_path = extract_path
                 elif safe_pages:
-                    work_rel = Path("extracts") / f"{d:%Y}" / f"{d:%m}" / f"{d}-work.pdf"
+                    work_rel = root / "extracts" / f"{d:%Y}" / f"{d:%m}" / f"{d}-work.pdf"
                     work_extract_path = build_extract(doc, safe_pages, out_dir / work_rel)
             day_state["routes"] = routing["routes"]
             day_state["route_reason"] = routing["reason"]
@@ -906,12 +922,12 @@ def process(
                 ocr_lines=ocr_lines,
                 provenance=day_prov,
             )
-            ics_path = out_dir / "ics" / f"{d}.ics"
+            ics_path = out_dir / root / "ics" / f"{d}.ics"
             ics_path.parent.mkdir(parents=True, exist_ok=True)
             ics_path.write_text(ics_text)
             timed_ics_paths = []
             for g, bracket_lines in blocks:
-                tp = out_dir / "ics" / f"{d}-{g.row.hour:02d}{g.row.minute:02d}.ics"
+                tp = out_dir / root / "ics" / f"{d}-{g.row.hour:02d}{g.row.minute:02d}.ics"
                 tp.write_text(
                     build_block_ics(
                         d,
@@ -926,7 +942,8 @@ def process(
                         extract_name=f"{d}-{g.row.hour:02d}{g.row.minute:02d}.pdf",
                         extract_url=extract_url(
                             extract_base_url,
-                            Path("extracts")
+                            root
+                            / "extracts"
                             / f"{d:%Y}"
                             / f"{d:%m}"
                             / f"{d}-{g.row.hour:02d}{g.row.minute:02d}.pdf",
@@ -935,7 +952,7 @@ def process(
                 )
                 timed_ics_paths.append(tp)
             for g in attach_glyphs:
-                tp = out_dir / "ics" / f"{d}-{g.row.hour:02d}{g.row.minute:02d}-attach.ics"
+                tp = out_dir / root / "ics" / f"{d}-{g.row.hour:02d}{g.row.minute:02d}-attach.ics"
                 tp.write_text(
                     build_attach_ics(
                         d,
@@ -954,7 +971,7 @@ def process(
                 ]
                 if not route_events:
                     continue
-                cp = out_dir / "ics" / f"{d}-cancel-{route}.ics"
+                cp = out_dir / root / "ics" / f"{d}-cancel-{route}.ics"
                 cp.write_text(build_cancel_ics(route_events, day_state["sequence"]))
                 cancellation_ics_paths.append(cp)
             # Envelope glyph: OCR that hour's block into an email DRAFT
@@ -1001,7 +1018,8 @@ def process(
                 for g, _bracket_lines in blocks:
                     start = f"{g.row.hour:02d}:{g.row.minute:02d}"
                     session_rel = (
-                        Path("extracts")
+                        root
+                        / "extracts"
                         / f"{d:%Y}"
                         / f"{d:%m}"
                         / f"{d}-{g.row.hour:02d}{g.row.minute:02d}.pdf"
@@ -1053,6 +1071,7 @@ def process(
                     event_uids=[e["uid"] for e in current_events],
                     erasure_revision=erasure_revision,
                     section_routes=section_routes,
+                    output_prefix=prefix,
                 )
             )
             state.record(
@@ -1096,7 +1115,7 @@ def process(
             if detected:
                 prov = dated(detected[0].start, "date-range-cells", page=idx, kind=kind)
                 extract_rel = (
-                    Path("extracts") / "pages" / f"{detected[0].start}-{kind}-{idx + 1:04d}.pdf"
+                    root / "extracts" / "pages" / f"{detected[0].start}-{kind}-{idx + 1:04d}.pdf"
                 )
             else:
                 prov = (
@@ -1105,7 +1124,7 @@ def process(
                     else undated_fallback(today, page=idx, kind=kind)
                 )
                 extract_rel = (
-                    Path("extracts") / "undated" / f"{today}-{kind}-{idx + 1:04d}-undated.pdf"
+                    root / "extracts" / "undated" / f"{today}-{kind}-{idx + 1:04d}-undated.pdf"
                 )
             extract_path = build_extract(doc, [idx], out_dir / extract_rel)
             ranges: list[dict] = []
@@ -1122,7 +1141,7 @@ def process(
                         "page_kind": kind,
                         "provenance": rng_prov.record(),
                     }
-                    ics_rel = Path("ics") / f"range-{key}.ics"
+                    ics_rel = root / "ics" / f"range-{key}.ics"
                     ics_path = out_dir / ics_rel
                     ics_path.parent.mkdir(parents=True, exist_ok=True)
                     ics_path.write_text(
@@ -1161,6 +1180,7 @@ def process(
                     provenance=prov.record(),
                     routes=page_routing["routes"],
                     route_reason=page_routing["reason"],
+                    output_prefix=prefix,
                 )
             )
             state.record(
@@ -1193,6 +1213,7 @@ def _now() -> str:
 def _write_manifest(out_dir: Path, result: RunResult) -> None:
     manifest = {
         "at": _now(),
+        "output_prefix": result.output_prefix,
         "initialized": result.initialized,
         "swapped": result.swapped,
         "profile": result.profile,
@@ -1242,5 +1263,6 @@ def _write_manifest(out_dir: Path, result: RunResult) -> None:
             for p in result.pages
         ],
     }
-    out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=1))
+    manifest_dir = out_dir / result.output_prefix if result.output_prefix else out_dir
+    manifest_dir.mkdir(parents=True, exist_ok=True)
+    (manifest_dir / "manifest.json").write_text(json.dumps(manifest, indent=1))

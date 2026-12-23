@@ -4,7 +4,9 @@
   are pruned each poll. Journald retention is deploy/README.md
   (MaxRetentionSec=3day); the app writes no log files of its own.
 - Extracts/ICS/OCR pruning is OFF unless BPS_RETENTION_DAYS is set
-  (>0). Only files under extracts/, ics/, ocr/ in the output tree are
+  (>0). Only files under an extracts/, ics/ or ocr/ folder in the
+  output tree (flat, or per-planner <stem>/extracts/... in
+  multi/folder mode) are
   candidates, dated by filename date when present else mtime /
   WebDAV getlastmodified. Planner file and manifest are never touched.
   BPS_RETENTION_DRY_RUN=1 lists instead of deleting.
@@ -90,19 +92,20 @@ def prune_local(out_dir: Path, config: RetentionConfig, today: date | None = Non
     today = today or date.today()
     cutoff = today - timedelta(days=config.days)
     removed = []
-    for sub in _PRUNE_DIRS:
-        root = Path(out_dir) / sub
-        if not root.exists():
+    if not Path(out_dir).exists():
+        return removed
+    for path in sorted(Path(out_dir).rglob("*")):
+        rel = path.relative_to(out_dir)
+        if not path.is_file() or path.suffix.lower() not in _PRUNE_SUFFIXES:
             continue
-        for path in sorted(root.rglob("*")):
-            if not path.is_file() or path.suffix.lower() not in _PRUNE_SUFFIXES:
-                continue
-            mtime = datetime.fromtimestamp(path.stat().st_mtime, UTC)
-            when = _file_date(path.name, mtime)
-            if when is not None and when < cutoff:
-                removed.append(path.relative_to(out_dir).as_posix())
-                if not config.dry_run:
-                    path.unlink()
+        if not any(part in _PRUNE_DIRS for part in rel.parts[:-1]):
+            continue
+        mtime = datetime.fromtimestamp(path.stat().st_mtime, UTC)
+        when = _file_date(path.name, mtime)
+        if when is not None and when < cutoff:
+            removed.append(rel.as_posix())
+            if not config.dry_run:
+                path.unlink()
     return removed
 
 
@@ -148,7 +151,7 @@ def prune_webdav(client, output_path: str, config: RetentionConfig, today=None) 
         marker = base + "/"
         rel = href.split(marker, 1)[1] if marker in href else href
         parts = rel.split("/")
-        if len(parts) < 2 or parts[0] not in _PRUNE_DIRS:
+        if len(parts) < 2 or not any(part in _PRUNE_DIRS for part in parts[:-1]):
             continue
         if Path(parts[-1]).suffix.lower() not in _PRUNE_SUFFIXES:
             continue

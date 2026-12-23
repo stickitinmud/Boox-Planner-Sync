@@ -22,9 +22,11 @@ Credentials come from the environment (use a WebDAV app password).
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -59,6 +61,7 @@ from .outbox import (
     remove_entry,
     required_adapters,
 )
+from .pagemap import PageMapError
 from .pipeline import RunResult, process
 from .retention import RetentionConfig, parse_propfind, prune_history, prune_local, prune_webdav
 from .state import State
@@ -119,6 +122,34 @@ def parse_planner_routes(raw: str | None) -> dict[str, tuple[str, str]]:
             raise ValueError("BPS_PLANNER_ROUTES entry has a bad name or address")
         routes[name.strip("/")] = (mode, address)
     return routes
+
+
+def planner_stem(path: str) -> str:
+    """Output subfolder name for a planner: its filename stem,
+    sanitized to one safe path segment (dots kept, so variant names
+    stay readable; anything else becomes "-")."""
+    name = path.strip("/").rsplit("/", 1)[-1]
+    stem = name[:-4] if name.lower().endswith(".pdf") else name
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "-", stem).strip("-.")
+    return stem or "planner"
+
+
+def output_prefixes(paths: list[str]) -> dict[str, str]:
+    """{planner path: output subfolder} for multi/folder mode.
+
+    Normally the planner stem; when two planners share a stem (same
+    filename in different folders) each gets a short hash of its full
+    path appended, so the mapping is stable no matter which other
+    planners are present."""
+    stems = [planner_stem(path) for path in paths]
+    prefixes = {}
+    for path, stem in zip(paths, stems, strict=True):
+        if stems.count(stem) > 1:
+            digest = hashlib.sha256(path.encode()).hexdigest()[:8]
+            prefixes[path] = f"{stem}-{digest}"
+        else:
+            prefixes[path] = stem
+    return prefixes
 
 
 @dataclass
@@ -598,6 +629,7 @@ class Poller:
         except Exception as exc:
             print(f"pending-delivery retry failed: {exc}", file=sys.stderr)
         paths = list(self.config.planner_files)
+        discovered_paths: set[str] = set()
         results: list[RunResult] = []
         errors: list[Exception] = []
         for folder in self.config.planner_folders:
@@ -612,15 +644,38 @@ class Poller:
                 print(f"planner folder listing failed for {folder}: {exc}", file=sys.stderr)
                 continue
             for path in discovered:
-                if path.lower().endswith(".pdf") and path not in paths:
+                # Folder mode only: direct-child PDFs, never the
+                # Extracts output subtree (output may live inside
+                # the planner folder) and never nested files.
+                rel = path[len(folder) + 1 :] if path.startswith(folder + "/") else path
+                output = self.config.output_path.strip("/")
+                if (
+                    not path.lower().endswith(".pdf")
+                    or "/" in rel
+                    or path == output
+                    or path.startswith(output + "/")
+                    or "extracts" in [part.lower() for part in rel.split("/")[:-1]]
+                ):
+                    continue
+                discovered_paths.add(path)
+                if path not in paths:
                     paths.append(path)
+        # Single explicit planner keeps the historical top-level
+        # state and flat Extracts layout; several planners (or folder
+        # mode, even with one file today) each get a scoped
+        # baseline/profile/etag and their own Extracts/<stem>/ tree.
+        single = len(paths) == 1 and not self.config.planner_folders
+        prefixes = {} if single else output_prefixes(paths)
         for path in paths:
-            # Single planner keeps the historical top-level state;
-            # several planners each get a scoped baseline/profile/etag.
-            single = len(paths) == 1 and not self.config.planner_folders
             pstate = self.state if single else self.state.for_planner(path)
             try:
-                result = self._poll_planner(path, pstate, multi=not single)
+                result = self._poll_planner(
+                    path,
+                    pstate,
+                    multi=not single,
+                    output_prefix=prefixes.get(path),
+                    ignore_nonplanner=path in discovered_paths,
+                )
             except Exception as exc:
                 if single:
                     raise
@@ -646,11 +701,19 @@ class Poller:
         return merged
 
     def _poll_planner(
-        self, planner_path: str, pstate: State, multi: bool = False
+        self,
+        planner_path: str,
+        pstate: State,
+        multi: bool = False,
+        output_prefix: str | None = None,
+        ignore_nonplanner: bool = False,
     ) -> RunResult | None:
         retention = self.config.retention or RetentionConfig()
         etag = self.client.etag(planner_path)
-        if etag is None or etag == pstate.data.get("webdav_etag"):
+        if etag is None or etag in (
+            pstate.data.get("webdav_etag"),
+            pstate.data.get("ignored_etag"),
+        ):
             return None
         # Stability wait: don't grab the file mid-upload from the BOOX.
         self.sleep(self.config.stability_wait)
@@ -665,16 +728,30 @@ class Poller:
         self.client.download(planner_path, staging)
         out_dir = self.work_dir / "out"
         override = self.config.planner_route_for(planner_path)
-        result = process(
-            staging,
-            out_dir,
-            pstate,
-            extract_base_url=self.config.extract_base_url,
-            ocr_cmd=self.config.ocr_cmd,
-            ocr_enabled=self.config.ocr_enabled,
-            glyph_ocr=self.config.glyph_ocr,
-            force_work=bool(override and override[0] == "all"),
-        )
+        try:
+            result = process(
+                staging,
+                out_dir,
+                pstate,
+                extract_base_url=self.config.extract_base_url,
+                ocr_cmd=self.config.ocr_cmd,
+                ocr_enabled=self.config.ocr_enabled,
+                glyph_ocr=self.config.glyph_ocr,
+                force_work=bool(override and override[0] == "all"),
+                output_prefix=output_prefix,
+            )
+        except (PageMapError, RuntimeError) as exc:
+            if not ignore_nonplanner:
+                raise
+            # Folder mode: a PDF that is not a planner (memo, extract,
+            # random upload) is ignored, not an error every poll. Its
+            # etag is remembered so it is not re-downloaded until it
+            # changes; explicit planner paths still fail loudly.
+            pstate.data["ignored_etag"] = etag
+            pstate.data["ignored_reason"] = str(exc)
+            self.state.save()
+            self._status(f"ignoring non-planner PDF in planner folder: {planner_path}")
+            return None
         email_config = self.config.email
         if override and email_config is not None:
             from dataclasses import replace as _replace
@@ -724,7 +801,9 @@ class Poller:
             )
             add_entry(
                 self.state,
-                day.date.isoformat(),
+                f"{output_prefix}:{day.date.isoformat()}"
+                if output_prefix
+                else day.date.isoformat(),
                 files=rels,
                 local_files=[str(local) for local in locals_ if local is not None],
                 routes=all_routes,
@@ -735,7 +814,9 @@ class Poller:
             rels = [r for r in (upload(local) for local in locals_) if r]
             add_entry(
                 self.state,
-                f"page-{page.page + 1}",
+                f"{output_prefix}:page-{page.page + 1}"
+                if output_prefix
+                else f"page-{page.page + 1}",
                 files=rels,
                 local_files=[str(local) for local in locals_ if local is not None],
                 routes=page.routes,
@@ -761,7 +842,8 @@ class Poller:
                     by_route.setdefault(base, []).append(ok)
                 for route, oks in by_route.items():
                     if oks and all(oks):
-                        mark_delivered(self.state, iso, f"email:{route}")
+                        key = f"{output_prefix}:{iso}" if output_prefix else iso
+                        mark_delivered(self.state, key, f"email:{route}")
             _n, google_days, google_pages = sync_google_detailed(
                 self.config.google,
                 result.days,
@@ -770,7 +852,9 @@ class Poller:
                 client=self.google_client,
             )
             for key in google_days | google_pages:
-                mark_delivered(self.state, key, "google")
+                mark_delivered(
+                    self.state, f"{output_prefix}:{key}" if output_prefix else key, "google"
+                )
             sync_keep_notes(
                 self.config.google, result.pages, state=self.state, client=self.google_client
             )
@@ -781,7 +865,9 @@ class Poller:
                 state=self.state,
                 client=self.graph_client,
             ):
-                mark_delivered(self.state, iso, "graph")
+                mark_delivered(
+                    self.state, f"{output_prefix}:{iso}" if output_prefix else iso, "graph"
+                )
             # Graph note pages: delivered markers mean page payload done.
             for page in result.pages:
                 if page.kind in ("note", "notes-index") and "work" in page.routes:
@@ -789,7 +875,12 @@ class Poller:
                         entry.get("key") == f"page-{page.page + 1}"
                         for entry in self.state.data.get("pending_graph") or []
                     ):
-                        mark_delivered(self.state, f"page-{page.page + 1}", "graph")
+                        key = f"page-{page.page + 1}"
+                        mark_delivered(
+                            self.state,
+                            f"{output_prefix}:{key}" if output_prefix else key,
+                            "graph",
+                        )
             self._clear_outbox()
         except Exception as exc:  # adapters already swallow per-item
             print(f"delivery failed: {exc}", file=sys.stderr)

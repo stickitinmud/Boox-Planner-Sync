@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Per-planner extracts organization: multi/folder mode uploads each
+  planner under `Extracts/<planner-stem>/` (`extracts/`, `ics/`,
+  `ocr/`, `manifest.json`; stem collisions get a stable path hash),
+  so same-date outputs from different planners never overwrite.
+  Deterministic UID/SEQUENCE and delivery/outbox semantics preserved
+  (outbox entries keyed `<stem>:<date>`); single explicit planner
+  keeps the flat layout and top-level state. Folder mode ignores the
+  Extracts subtree and non-planner PDFs (remembered by etag).
+
 - Multi-planner polling: `BPS_PLANNER_PATH` may list several
   comma-separated planner files (e.g. `2026.pdf,2027.pdf` during the
   year transition). Each is polled/diffed with its own

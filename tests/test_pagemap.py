@@ -30,7 +30,9 @@ def test_map_derived_for_both_variants(fixture, request):
         assert pages[2].page == idx["reflect"][d]
 
 
-def test_duplicate_day_date_rejected(tmp_path):
+def test_duplicate_day_date_tolerated_first_wins(tmp_path):
+    # Duplicates are allowed: keep the first dated page, never
+    # refuse the whole planner over one duplicated date.
     doc = pymupdf.open()
     for _ in range(2):
         page = doc.new_page()
@@ -38,8 +40,10 @@ def test_duplicate_day_date_rejected(tmp_path):
     path = tmp_path / "dup.pdf"
     doc.save(path)
     doc.close()
-    with pymupdf.open(path) as doc, pytest.raises(PageMapError):
-        derive_page_map(doc)
+    with pymupdf.open(path) as doc:
+        page_map = derive_page_map(doc)
+    assert page_map.pages[0].kind == "day"
+    assert page_map.pages[1].kind != "day"
 
 
 def test_non_planner_rejected(tmp_path):

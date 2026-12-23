@@ -405,15 +405,62 @@ class GuiApp:
             return [str(pip), "install", "-e", "."]
         return [sys.executable, "-m", "pip", "install", "-e", "."]
 
+    GUI_UNIT = "boox-planner-sync-gui.service"
+
+    def schedule_gui_restart(self) -> dict:
+        """Restart this GUI's systemd user service, delayed.
+
+        The running process serves old code from memory after a
+        pull+install, so Pull+Poll must restart it or new buttons
+        never appear. A transient systemd-run timer lives outside
+        this process's cgroup, so it survives the restart and the
+        HTTP response flushes first. Manual (non-systemd) runs are
+        reported, not restarted into a duplicate instance.
+        """
+        active = self._systemctl("is-active", self.GUI_UNIT)
+        if active != "active":
+            return {
+                "scheduled": False,
+                "reason": f"GUI unit not active ({active or 'unknown'}); "
+                "restart it manually to load new code",
+            }
+        argv = [
+            "systemd-run",
+            "--user",
+            "--on-active=2s",
+            "--collect",
+            "systemctl",
+            "--user",
+            "restart",
+            self.GUI_UNIT,
+        ]
+        try:
+            proc = self.runner(argv, self.repo, timeout=15)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return {"scheduled": False, "reason": str(exc)}
+        if proc.returncode != 0:
+            return {
+                "scheduled": False,
+                "reason": ((proc.stdout or "") + (proc.stderr or "")).strip()[-500:],
+            }
+        return {"scheduled": True, "reason": "GUI restarting; page reloads itself"}
+
     def action_commands(self, action: str) -> list[list[str]]:
         if action == "poll":
             return [self._poll_argv()]
         if action == "pull-poll":
             return [["git", "pull"], self._pip_argv(), self._poll_argv()]
+        if action == "restart-gui":
+            return []
         raise ValueError(f"unknown action: {action}")
 
     def run_action(self, action: str) -> dict:
-        """Run pull/poll steps in order; stop at the first failure."""
+        """Run pull/poll steps in order; stop at the first failure.
+
+        Pull+Poll auto-restarts the GUI when pull+install succeeded
+        (even if the poll step failed), so the page the user is
+        looking at picks up the new code without Termux.
+        """
         commands = self.action_commands(action)
         if not self._action_lock.acquire(blocking=False):
             return {"action": action, "ok": False, "error": "another action is running"}
@@ -434,6 +481,11 @@ class GuiApp:
         finally:
             self._action_lock.release()
         result = {"action": action, "ok": ok, "steps": steps}
+        install_ok = action == "pull-poll" and len(steps) >= 2 and steps[1]["ok"]
+        if action == "restart-gui" or install_ok:
+            result["gui_restart"] = self.schedule_gui_restart()
+            if action == "restart-gui":
+                result["ok"] = bool(result["gui_restart"]["scheduled"])
         self.last_action = result
         return result
 
@@ -464,6 +516,7 @@ pre{white-space:pre-wrap;word-break:break-word;font-size:.8rem;max-height:22rem;
 <div class="row">
  <button id="pullpoll">Pull + Poll</button>
  <button id="poll" class="secondary">Poll Now</button>
+ <button id="restart-gui" class="secondary">Restart GUI</button>
  <button id="refresh" class="secondary">Refresh</button>
 </div>
 <pre id="action" aria-live="polite"></pre>
@@ -558,13 +611,25 @@ async function act(name,btn){
   try{
     const r=await api('/api/'+name,{method:'POST'});
     $('action').textContent=(r.ok?'OK: ':'FAILED: ')+name+'\\n'+
-      (r.steps||[]).map(s=>'$ '+s.command+'\\n'+s.output).join('\\n')+(r.error||'');
+      (r.steps||[]).map(s=>'$ '+s.command+'\\n'+s.output).join('\\n')+(r.error||'')+
+      (r.gui_restart?'\\nGUI restart: '+(r.gui_restart.scheduled?'scheduled, reloading...'
+        :'not scheduled - '+r.gui_restart.reason):'');
+    if(r.gui_restart&&r.gui_restart.scheduled){
+      // Wait for the restarted GUI to answer, then reload so new
+      // buttons/code appear without manual refresh or Termux.
+      for(let i=0;i<30;i++){
+        await new Promise(res=>setTimeout(res,1000));
+        try{const s=await fetch('/api/status',{headers:{'X-BPS-Token':token()}});
+          if(s.ok){location.reload();return}}catch(e){}
+      }
+    }
   }catch(e){$('action').textContent='error: '+e}
   document.querySelectorAll('button').forEach(b=>b.disabled=false);
   refresh();
 }
 $('pullpoll').onclick=()=>act('pull-poll');
 $('poll').onclick=()=>act('poll');
+$('restart-gui').onclick=()=>act('restart-gui');
 $('refresh').onclick=refresh;
 $('files-root').onclick=()=>loadFiles();
 $('copy-error').onclick=copyLastError;
@@ -637,7 +702,7 @@ def make_handler(app: GuiApp) -> type[BaseHTTPRequestHandler]:
                 self._json(401, {"error": "token required"})
                 return
             action = parsed.path.removeprefix("/api/")
-            if action not in ("poll", "pull-poll"):
+            if action not in ("poll", "pull-poll", "restart-gui"):
                 self._json(404, {"error": "not found"})
                 return
             result = app.run_action(action)

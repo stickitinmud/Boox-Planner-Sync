@@ -47,6 +47,8 @@ from dataclasses import dataclass, field, replace
 
 import pymupdf
 
+from .diff import annot_points
+
 GLYPH_KINDS = (
     "plus",
     "minus",
@@ -1390,13 +1392,12 @@ def detect_glyphs(
 
 
 def _annot_points(annot) -> list[Point]:
-    """Stroke vertices of *annot*, flattened; [] when it carries none."""
-    vertices = annot.vertices or []
-    if not vertices:
-        return []
-    if isinstance(vertices[0][0], (int, float)):  # one flat stroke
-        return [(float(pt[0]), float(pt[1])) for pt in vertices]
-    return [(float(pt[0]), float(pt[1])) for stroke in vertices if stroke for pt in stroke]
+    """Stroke vertices of *annot*, flattened; [] when it carries none.
+
+    Vertex shape varies by annotation type (Ink nested, polygon /
+    square flat, markup quadpoints); annot_points normalises all.
+    """
+    return annot_points(annot.vertices)
 
 
 _AP_POINT = re.compile(rb"(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+[ml]\b")

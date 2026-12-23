@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Heavily annotated planners no longer crash the poll with
+  "cannot unpack non-iterable float object": annotation vertices
+  are normalised across types (Ink nested strokes, polygon/square
+  flat points, markup quadpoints, flat coordinate lists) in both
+  page signatures and glyph detection. Numbered-notes pages
+  (notes-index, Note N) are classified before dated header/link
+  classification, so their breadcrumb/link text can never make
+  them a dated notes page or duplicate Dec 31; duplicate dated
+  pages are tolerated (first wins) instead of refusing the file.
+  Classifier version bumped so ignored files retry.
+- GUI: Pull + Poll now restarts the GUI service itself after a
+  successful pull+install and the page reloads automatically;
+  new **Restart GUI** button. No terminal needed to load new code.
+
 - MOS planners no longer get ignored over one misclassified page
   ("notes page for 2027-12-31 appears twice"): MOS day detection
   accepts any single signal (Schedule, Top priorities, or the hour

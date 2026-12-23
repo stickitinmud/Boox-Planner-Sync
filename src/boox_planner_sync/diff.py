@@ -43,18 +43,75 @@ class PageSignature:
         return cls(**data)
 
 
+def annot_points(vertices) -> list[tuple[float, float]]:
+    """Flatten annotation vertices of any shape to (x, y) points.
+
+    PyMuPDF vertex shape depends on annotation type: Ink is a list
+    of strokes (list of points), Polygon/PolyLine/Square/Circle a
+    flat list of points, markup annotations quadpoints, and some
+    types a flat list of numbers. Assuming Ink nesting crashed on
+    a heavily annotated planner ("cannot unpack non-iterable float
+    object") and blocked the whole poll. Anything unrecognised is
+    skipped, never fatal.
+    """
+    points: list[tuple[float, float]] = []
+
+    def walk(node) -> None:
+        if node is None or isinstance(node, (int, float, str, bytes)):
+            return
+        # pymupdf.Point / Rect-like
+        if hasattr(node, "x") and hasattr(node, "y"):
+            points.append((float(node.x), float(node.y)))
+            return
+        try:
+            items = list(node)
+        except TypeError:
+            return
+        if len(items) == 2 and all(isinstance(v, (int, float)) for v in items):
+            points.append((float(items[0]), float(items[1])))
+            return
+        if items and all(isinstance(v, (int, float)) for v in items):
+            # Flat coordinate list [x0, y0, x1, y1, ...]
+            for i in range(0, len(items) - 1, 2):
+                points.append((float(items[i]), float(items[i + 1])))
+            return
+        for item in items:
+            walk(item)
+
+    walk(vertices)
+    return points
+
+
 def _annot_signature(page: pymupdf.Page) -> tuple[str, int]:
     entries = []
     ink_points = 0
     for annot in page.annots() or []:
         vertices = annot.vertices or []
-        ink_points += sum(len(stroke) for stroke in vertices if stroke)
+        points = annot_points(vertices)
+        ink_points += len(points)
+        # Preserve the historical Ink signature shape (list of
+        # strokes) so existing baselines do not diff as changed;
+        # flat-vertex types (which used to crash) sign as points.
+        nested = bool(vertices) and all(
+            isinstance(stroke, (list, tuple))
+            and stroke
+            and isinstance(stroke[0], (list, tuple))
+            for stroke in vertices
+            if stroke
+        )
+        signed = (
+            [
+                [[round(float(x), 1), round(float(y), 1)] for x, y in annot_points(stroke)]
+                for stroke in vertices
+                if stroke
+            ]
+            if nested
+            else [[round(x, 1), round(y, 1)] for x, y in points]
+        )
         entries.append(
             {
                 "type": annot.type[0],
-                "vertices": [
-                    [[round(x, 1), round(y, 1)] for x, y in stroke] for stroke in vertices if stroke
-                ],
+                "vertices": signed,
                 "content": (annot.info or {}).get("content", ""),
             }
         )

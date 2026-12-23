@@ -26,7 +26,7 @@ PROFILE_VERSION = 2
 # versions the folder-mode ignored-nonplanner marker: a file
 # ignored by an older classifier is retried once after an upgrade
 # instead of staying ignored until its etag changes.
-PAGEMAP_VERSION = "pagemap-v4"
+PAGEMAP_VERSION = "pagemap-v5"
 
 MONTHS = {
     "january": 1,
@@ -378,6 +378,20 @@ def derive_page_map(doc: pymupdf.Document) -> PageMap:
         i: PageInfo(page=i, date=None, kind="other") for i in range(doc.page_count)
     }
 
+    # 0. Numbered-notes section first: notes-index / Note N pages
+    #    are undated by definition. Their printed breadcrumb/link
+    #    text repeats dates and the word "Notes", which must never
+    #    classify them as a dated notes page (that collision is how
+    #    a planner gets ignored as a non-planner). Ink on Note 1-4
+    #    etc. then processes as numbered-note pages, not a date.
+    from .sections import classify_page
+
+    section_pages: dict[int, tuple[str, dict]] = {}
+    for i, text in enumerate(texts):
+        found = classify_page(text)
+        if found is not None and found[0] in ("notes-index", "note"):
+            section_pages[i] = found
+
     # 1. Day pages: printed date in the text layer. A page whose heading is
     #    notes/reflect is not a day page even if it repeats the date.
     day_pages: dict[date, int] = {}
@@ -386,7 +400,8 @@ def derive_page_map(doc: pymupdf.Document) -> PageMap:
         {
             i: header
             for i, text in enumerate(texts)
-            if (header := _parse_header(text) or mos.get(i)) is not None
+            if i not in section_pages
+            and (header := _parse_header(text) or mos.get(i)) is not None
         }
     )
     for i, (d, kind) in headers.items():
@@ -394,7 +409,7 @@ def derive_page_map(doc: pymupdf.Document) -> PageMap:
         if kind == "day" and d not in day_pages:
             day_pages[d] = i
     for i, text in enumerate(texts):
-        if i in headers:
+        if i in headers or i in section_pages:
             continue
         first_lines = "\n".join(text.splitlines()[:3])
         if _classify(first_lines) in ("notes", "reflect"):
@@ -403,10 +418,11 @@ def derive_page_map(doc: pymupdf.Document) -> PageMap:
         if d is None:
             continue
         if d in day_pages:
-            raise PageMapError(
-                f"date {d} appears on two day pages "
-                f"({day_pages[d] + 1} and {i + 1}); refusing to guess"
-            )
+            # Duplicate dated page (e.g. Dec 31 day page 436 plus a
+            # later page repeating its date): keep the first, leave
+            # the duplicate to section classification. Never refuse
+            # the whole planner over one duplicated date.
+            continue
         day_pages[d] = i
         pages[i] = PageInfo(page=i, date=d, kind="day")
 
@@ -418,7 +434,12 @@ def derive_page_map(doc: pymupdf.Document) -> PageMap:
     for d, day_idx in day_pages.items():
         for link in doc[day_idx].get_links():
             target = link.get("page")
-            if target is None or target == day_idx or target in day_pages.values():
+            if (
+                target is None
+                or target == day_idx
+                or target in day_pages.values()
+                or target in section_pages
+            ):
                 continue
             if pages[target].date is not None:
                 continue
@@ -430,16 +451,11 @@ def derive_page_map(doc: pymupdf.Document) -> PageMap:
                 continue
             existing = pages[target]
             if existing.date is not None and existing.date != d:
-                raise PageMapError(
-                    f"page {target + 1} is linked as {kind} from two dates "
-                    f"({existing.date} and {d}); refusing to guess"
-                )
+                continue  # first link wins; duplicate tolerated
             pages[target] = PageInfo(page=target, date=d, kind=kind)
 
     # 3. Everything else: cover/year/quarter/month/week overviews,
     #    notes index and numbered note pages, from printed headings.
-    from .sections import classify_page
-
     for i, text in enumerate(texts):
         if pages[i].kind != "other":
             continue

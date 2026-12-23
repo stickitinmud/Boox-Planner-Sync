@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Work-email-only checkbox.** GUI Routes card checkbox
+  "Work email only (don't deliver to Gmail inbox)", persisted as
+  `BPS_EMAIL_WORK_ONLY=on|off` in `.env` (other lines preserved,
+  applies next poll). When on, personal-route email is delivered
+  only to `BPS_EMAIL_TO_WORK` -- no Gmail inbox delivery, no
+  +folder plus-addressing, no IMAP folder copy; SMTP stays
+  outgoing-only. Enabling without a work address is refused.
+
 - **Bracket extrapolation 7:30 AM-10:00 PM, May/August shift.**
   Bracket endpoints may extrapolate past the printed hour labels
   at quarter-hour precision inside a bounded window (7:30 AM to

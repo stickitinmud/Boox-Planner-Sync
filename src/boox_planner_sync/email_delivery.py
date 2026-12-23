@@ -36,6 +36,15 @@ cancellation) is sent via Microsoft Graph sendMail as the signed-in
 work user instead of Exchange SMTP -- no SMTP AUTH / app password
 needed (see graph-auth). Personal mail always stays SMTP.
 
+BPS_EMAIL_WORK_ONLY=on (GUI checkbox "Work email only"): every
+email copy, personal route included, is delivered only to
+BPS_EMAIL_TO_WORK -- nothing is delivered to the personal/Gmail
+inbox (no plus-folder addressing, no IMAP folder copy). The SMTP
+server still sends (e.g. Gmail as outgoing only). Route labels,
+UIDs and extract masking are unchanged; note this deliberately
+sends the full personal extract to the work mailbox, so it is
+opt-in only and needs BPS_EMAIL_TO_WORK set.
+
 Route moves email a METHOD:CANCEL for the all-day UID to the old
 route's recipient (same UID/SEQUENCE, no extract attached -- the new
 route's extract must not leak back to the old mailbox) and the normal
@@ -128,6 +137,9 @@ class SmtpConfig:
     # set it replaces Exchange SMTP for work mail.
     graph_token_file: str | None = None
     graph_tenant: str | None = None
+    # BPS_EMAIL_WORK_ONLY: deliver every copy to the work address
+    # only; personal/Gmail inbox gets nothing (see module doc).
+    work_only: bool = False
 
     @property
     def implicit_ssl(self) -> bool:
@@ -156,16 +168,20 @@ class SmtpConfig:
 
     @property
     def enabled(self) -> bool:
-        personal = bool(self.host and self.email_to)
+        personal = bool(self.host and (self.email_to_work if self.work_only else self.email_to))
         work = bool(((self.work_host or self.host) or self.graph_token_file) and self.email_to_work)
         return personal or work
 
     def recipients_for(self, route: str) -> list[str]:
-        raw_value = self.email_to_work if route == "work" else self.email_to
+        # Work-only: personal copies go to the work address too,
+        # never the personal/Gmail inbox (and no +folder tag).
+        raw_value = (
+            self.email_to_work if route == "work" or self.work_only else self.email_to
+        )
         if not raw_value:
             return []
         raw = [a.strip() for a in raw_value.split(",") if a.strip()]
-        if route == "personal" and self.email_folder:
+        if route == "personal" and self.email_folder and not self.work_only:
             return [plus_address(a, self.email_folder) for a in raw]
         return raw
 
@@ -216,6 +232,8 @@ class SmtpConfig:
             work_password=get("BPS_SMTP_WORK_PASSWORD"),
             graph_token_file=get("BPS_GRAPH_TOKEN_FILE"),
             graph_tenant=get("BPS_GRAPH_TENANT") or get("BPS_GRAPH_TENANT_ID"),
+            work_only=(get("BPS_EMAIL_WORK_ONLY") or "").strip().lower()
+            in ("1", "true", "yes", "on"),
         )
 
 
@@ -375,7 +393,7 @@ def build_message(
     msg["X-Boox-Planner-Sync"] = "1"
     msg["X-Planner-UID"] = uid
     msg["X-Planner-Route"] = route
-    if config.email_folder:
+    if config.email_folder and not config.work_only:
         msg["X-Planner-Folder"] = config.email_folder
     msg.set_content("\n".join(body_lines) + "\n")
 
@@ -460,7 +478,7 @@ def build_cancellation_message(config: SmtpConfig, day: DayResult, route: str) -
     msg["X-Planner-UID"] = event["uid"]
     msg["X-Planner-Route"] = route
     msg["X-Planner-Cancel"] = "1"
-    if config.email_folder:
+    if config.email_folder and not config.work_only:
         msg["X-Planner-Folder"] = config.email_folder
     msg.set_content(
         f"Planner entry for {d.isoformat()} moved off the {route} route; "
@@ -586,7 +604,7 @@ def deliver_day(
             ).send_mail(msg)
     else:
         send_message(config, msg, smtp_factory=smtp_factory, route=route)
-    if route == "personal":
+    if route == "personal" and not config.work_only:
         _append_folder_copy(config, msg, imap_factory)
     return True
 

@@ -329,6 +329,17 @@ that address (or subject `[boox-planner-sync]`) with **Skip Inbox**
 and **Apply label** `boox-test`. If `BPS_IMAP_*` is also configured, a
 copy is APPENDed to that folder/label directly.
 
+**Work email only:** the GUI Routes card has a **Work email only
+(don't deliver to Gmail inbox)** checkbox (persisted as
+`BPS_EMAIL_WORK_ONLY=on|off` in `.env`, applies next poll, no
+restart). When on, every email copy -- personal route included --
+is delivered only to `BPS_EMAIL_TO_WORK`: no personal/Gmail inbox
+delivery, no `+folder` plus-addressing, no IMAP folder copy; the
+SMTP server (e.g. Gmail) is outgoing only. Route labels, UIDs and
+work-extract masking are unchanged. This deliberately sends the
+full personal extract to the work mailbox, so it is opt-in and
+the GUI refuses to enable it without `BPS_EMAIL_TO_WORK` set.
+
 **Cleanup after a flood/test run:** everything this tool emits
 carries the tag `[boox-planner-sync]` and a deterministic UID --
 all-day `planner-YYYY-MM-DD@boox-planner-sync` (route-split work
@@ -543,7 +554,8 @@ appears without a terminal), **Poll Now** and **Restart GUI**
 buttons, logs (journal, falling back to state history)
 with a **Copy Last Error** button (copies the log from the last
 error/failure line through the end, ready to paste into a chat),
-pending queue, planner list, route info, and a WebDAV folder
+pending queue, planner list, route info (including the
+**Work email only** checkbox above), and a WebDAV folder
 browser (planner folder + Extracts: names/sizes/mtimes) -- usable from a phone
 browser on the same LAN, no terminal needed. Secrets are never shown.
 

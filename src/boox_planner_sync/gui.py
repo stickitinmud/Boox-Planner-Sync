@@ -63,6 +63,7 @@ SAFE_CONFIG_KEYS = (
     "BPS_EMAIL_TO",
     "BPS_EMAIL_TO_WORK",
     "BPS_EMAIL_FOLDER",
+    "BPS_EMAIL_WORK_ONLY",
     "BPS_GOOGLE_CALENDAR_NAME",
     "BPS_CALDAV_LIST",
     "BPS_OCR",
@@ -127,6 +128,40 @@ class GuiApp:
         if env_file.is_file():
             cfg.update(parse_env_file(env_file.read_text()))
         return cfg
+
+    def set_work_email_only(self, enabled: bool) -> dict:
+        """Persist BPS_EMAIL_WORK_ONLY in the repo .env.
+
+        Other lines (secrets included) are preserved verbatim;
+        the key is replaced in place or appended. The poller
+        loads .env authoritatively, so the next poll respects it
+        with no service restart. Refuses to enable without a
+        work address -- that would silently drop all email.
+        """
+        if enabled and not (self.config().get("BPS_EMAIL_TO_WORK") or "").strip():
+            return {
+                "ok": False,
+                "work_email_only": False,
+                "error": "BPS_EMAIL_TO_WORK is not set; refusing to "
+                "enable work-email-only (all email would be dropped)",
+            }
+        env_file = self.repo / ".env"
+        lines = env_file.read_text().splitlines() if env_file.is_file() else []
+        value = "on" if enabled else "off"
+        replaced = False
+        out = []
+        for line in lines:
+            stripped = line.strip()
+            key = stripped.removeprefix("export ").split("=", 1)[0].strip()
+            if "=" in stripped and key == "BPS_EMAIL_WORK_ONLY" and not replaced:
+                out.append(f"BPS_EMAIL_WORK_ONLY={value}")
+                replaced = True
+            else:
+                out.append(line)
+        if not replaced:
+            out.append(f"BPS_EMAIL_WORK_ONLY={value}")
+        env_file.write_text("\n".join(out) + "\n")
+        return {"ok": True, "work_email_only": enabled}
 
     @property
     def token(self) -> str:
@@ -217,6 +252,8 @@ class GuiApp:
             "personal_email": cfg.get("BPS_EMAIL_TO") or None,
             "work_email": cfg.get("BPS_EMAIL_TO_WORK") or None,
             "email_folder": cfg.get("BPS_EMAIL_FOLDER") or None,
+            "work_email_only": (cfg.get("BPS_EMAIL_WORK_ONLY") or "").strip().lower()
+            in ("1", "true", "yes", "on"),
             "planner_routes": cfg.get("BPS_PLANNER_ROUTES") or None,
             "graph_status": (
                 "configured"
@@ -530,7 +567,11 @@ pre{white-space:pre-wrap;word-break:break-word;font-size:.8rem;max-height:22rem;
 <h2>Status</h2><div class="card kv" id="status">loading...</div>
 <h2>Pending queue</h2><div class="card" id="pending">loading...</div>
 <h2>Planners</h2><div class="card" id="planners">loading...</div>
-<h2>Routes</h2><div class="card"><pre id="routes">loading...</pre></div>
+<h2>Routes</h2><div class="card">
+<label style="display:flex;gap:.6rem;align-items:center;font-size:1rem;padding:.4rem 0">
+<input type="checkbox" id="work-email-only" style="width:1.4rem;height:1.4rem">
+Work email only (don't deliver to Gmail inbox)</label>
+<pre id="routes">loading...</pre></div>
 <h2>Files (WebDAV)</h2><div class="card">
 <div class="row"><button id="files-root" class="secondary">Planner + Extracts</button></div>
 <pre id="files">loading...</pre></div>
@@ -584,6 +625,7 @@ async function refresh(){
         :d.registered?'<span class="good">registered</span>':'not yet polled')+'</div>')
     :(s.planners||[]).map(x=>`<div>${esc(x)}</div>`)).join('')||'none configured';
   $('routes').textContent=JSON.stringify(s.routes,null,1);
+  $('work-email-only').checked=!!(s.routes&&s.routes.work_email_only);
   const l=await api('/api/logs?lines=100');
   $('logs').textContent=l.text||'';
   lastError=l.last_error||'';
@@ -640,6 +682,19 @@ $('restart-gui').onclick=()=>act('restart-gui');
 $('refresh').onclick=refresh;
 $('files-root').onclick=()=>loadFiles();
 $('copy-error').onclick=copyLastError;
+$('work-email-only').onchange=async ev=>{
+  const box=ev.target;box.disabled=true;
+  try{
+    const r=await api('/api/settings/work-email-only',{method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({enabled:box.checked})});
+    if(!r.ok){box.checked=!box.checked;
+      $('action').textContent='FAILED: '+(r.error||'setting not saved')}
+    else{$('action').textContent=
+      'Work email only: '+(r.work_email_only?'on':'off')+' (next poll)'}
+  }catch(e){box.checked=!box.checked;$('action').textContent='error: '+e}
+  box.disabled=false;refresh();
+};
 refresh().catch(e=>{$('status').textContent='error: '+e});
 loadFiles().catch(e=>{$('files').textContent='error: '+e});
 </script></body></html>
@@ -707,6 +762,16 @@ def make_handler(app: GuiApp) -> type[BaseHTTPRequestHandler]:
                 return
             if not self._authorized():
                 self._json(401, {"error": "token required"})
+                return
+            if parsed.path == "/api/settings/work-email-only":
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                    payload = json.loads(self.rfile.read(length) or b"{}")
+                except (ValueError, TypeError):
+                    self._json(400, {"ok": False, "error": "invalid JSON body"})
+                    return
+                result = app.set_work_email_only(bool(payload.get("enabled")))
+                self._json(200 if result["ok"] else 400, result)
                 return
             action = parsed.path.removeprefix("/api/")
             if action not in ("poll", "pull-poll", "restart-gui"):

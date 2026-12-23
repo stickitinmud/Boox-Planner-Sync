@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Fix: `poll` loads `./.env` (or `BPS_ENV_FILE`) as authoritative
+  for `BPS_*`. Deleting a line from `.env` (e.g. `BPS_SMTP_WORK_*`
+  to fall back to personal SMTP for work mail) now takes effect
+  even when the parent shell still exports the old value from an
+  earlier `source .env`; pending-delivery retries use the current
+  file config instead of the stale environment.
 - `graph-auth` CLI: Microsoft device-code OAuth (no secret/redirect;
   approve URL+code on any device) for delegated Mail.Send,
   Calendars.ReadWrite, Tasks.ReadWrite, Notes.Create, offline_access;

@@ -187,6 +187,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "poll":
+        # .env (when present) is authoritative for BPS_*: a line
+        # deleted from the file must not survive as a stale exported
+        # shell variable (see envfile.py).
+        from .envfile import load_env_file
+
+        load_env_file()
         # Config first: invalid env config fails fast before any polling.
         # Retry warnings go to stderr via logging (timestamped); status
         # lines go to stdout, plain text unless BPS_LOG_FORMAT=json.

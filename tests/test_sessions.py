@@ -87,6 +87,13 @@ def test_bracket_plus_notes_and_reflect_emits_session_extract(variant_a, tmp_pat
         "end": "11:00",
         "extract": "extracts/2027/01/2027-01-02-1000.pdf",
         "pages": [p + 1 for p in session.pages],
+        "provenance": {
+            "date": "2027-01-02",
+            "source": "printed-date",
+            "undated": False,
+            "page": session.pages[0] + 1,
+            "kind": "day",
+        },
     }
     manifest = json.loads((tmp_path / "out" / "manifest.json").read_text())
     assert manifest["days"][0]["sessions"] == [record]

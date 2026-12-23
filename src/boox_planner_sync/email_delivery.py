@@ -162,7 +162,9 @@ def build_message(
     if url:
         body_lines += [f"Extract: {url}", ""]
     body_lines.append(f"Attached: {d.isoformat()}.ics (calendar invite) and {extract_name}.")
-    body_lines += ["", tag_line(event_uid(d))]
+    from .provenance import as_provenance
+
+    body_lines += ["", as_provenance(day.provenance or None, d).line(), tag_line(event_uid(d))]
 
     msg = EmailMessage()
     msg["From"] = config.sender

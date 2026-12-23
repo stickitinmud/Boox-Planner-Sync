@@ -130,3 +130,15 @@ optional IMAP envelope drafts (never auto-sent), systemd timer.
 - Mini-calendar on day pages: same multi-day gesture?
 - Planner file growth over a year vs device auto-upload limits.
 - Always-on poller host and suspend behaviour.
+
+## Provenance rule
+
+Every emitted object (extract, ICS, task/reflect/index/range record,
+email, draft) carries `provenance: {date, source, undated, page, kind}`.
+Date comes from the page: printed date (day), hyperlink target
+(notes/reflect), or enclosed date cells (overview ranges). Pages that
+cannot be tied to a date (cover, notes index, numbered note,
+unrecognised) fall back to today's date with `undated: true`,
+`source: fallback-today`, and extract name
+`extracts/undated/YYYY-MM-DD-<kind>-<page>-undated.pdf` -- never
+silently dated by sync date.

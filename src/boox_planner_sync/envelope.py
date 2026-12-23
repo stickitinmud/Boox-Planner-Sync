@@ -323,7 +323,13 @@ def build_email_draft(
         msg["X-Planner-Scheduled-Send"] = scheduled.isoformat()
     msg["X-Planner-Source"] = "envelope-glyph"
     msg["X-Boox-Planner-Sync"] = "1"
-    body += ["", "[boox-planner-sync] envelope draft"]
+    from .provenance import dated
+
+    body += [
+        "",
+        dated(planner_date, "printed-date", kind="day").line(),
+        "[boox-planner-sync] envelope draft",
+    ]
     msg.set_content("\n".join(body) + ("\n" if body else ""))
     return msg
 

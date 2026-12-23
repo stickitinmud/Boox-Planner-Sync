@@ -31,6 +31,7 @@ from .glyphs import (
 from .ics import build_attach_ics, build_block_ics, build_ics, build_range_ics, event_uid
 from .ocr import OcrFn, default_ocr, ocr_bracket_rows, ocr_disabled, ocr_page, ocr_row
 from .pagemap import PageMap, derive_page_map, planner_fingerprint
+from .provenance import dated, page_provenance, undated_fallback
 from .sections import CALENDAR_KINDS, detect_date_ranges, index_records, reflect_records
 from .state import State
 from .zones import derive_zones
@@ -49,6 +50,7 @@ class SessionResult:
     end: str
     extract_path: Path
     pages: list[int]
+    provenance: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -73,6 +75,7 @@ class DayResult:
     # Record-only Top Priorities tasks for the day (see zones.py)
     tasks: list[dict] = field(default_factory=list)
     reflect_sections: list[dict] = field(default_factory=list)
+    provenance: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -86,6 +89,7 @@ class PageResult:
     range_ics_paths: list[Path] = field(default_factory=list)
     ranges: list[dict] = field(default_factory=list)
     index_records: list[dict] = field(default_factory=list)
+    provenance: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -125,6 +129,7 @@ def _session_record(session: SessionResult, out_dir: Path) -> dict:
         "end": session.end,
         "extract": session.extract_path.relative_to(out_dir).as_posix(),
         "pages": [p + 1 for p in session.pages],
+        "provenance": session.provenance,
     }
 
 
@@ -151,6 +156,7 @@ def process(
     glyph_actions: str | dict | None = None,
     imap_config: ImapConfig | None = None,
     imap_factory=None,
+    today: date | None = None,
 ) -> RunResult:
     """Process *new_pdf* against the stored baseline (or *baseline_pdf*).
 
@@ -187,6 +193,7 @@ def process(
     as ``{date, start, end, extract, pages}``.
     Advances state only on success.
     """
+    today = today or date.today()
     ocr_off = ocr_enabled is False or ocr_disabled(cmd=ocr_cmd)
     if ocr_off:
         ocr_fn = None  # never invoked; every OCR site checks ocr_off
@@ -225,6 +232,7 @@ def process(
             info = page_map.pages.get(idx)
             if info is None or info.kind == "other":
                 result.unmapped_changed.append(idx)
+                page_changed.append(idx)  # undated fallback extract, flagged
             elif info.date is None:
                 page_changed.append(idx)
             else:
@@ -329,6 +337,13 @@ def process(
                 ocr_path.parent.mkdir(parents=True, exist_ok=True)
                 ocr_path.write_text("\n".join(ocr_lines) + "\n")
 
+            day_prov = dated(
+                d, "printed-date", page=day_page.page if day_page else None, kind="day"
+            )
+            page_provs = [page_provenance(p, today).record() for p in include]
+            for rec in glyph_records + tasks:
+                rec.setdefault("date", d.isoformat())
+                rec.setdefault("provenance", day_prov.record())
             day_state["sequence"] += 1
             day_state["ink_points"] = ink_now
             day_state["extract"] = str(extract_rel)
@@ -339,6 +354,11 @@ def process(
                 if _p.kind == "reflect" and new_sigs[_p.page].ink_points > 0:
                     reflect_secs = reflect_records(doc[_p.page])
             day_state["reflect_sections"] = reflect_secs
+            for rec in reflect_secs:
+                rec.setdefault("date", d.isoformat())
+                rec.setdefault("provenance", day_prov.record())
+            day_state["provenance"] = day_prov.record()
+            day_state["page_provenance"] = page_provs
             url = extract_url(extract_base_url, extract_rel)
             ics_text = build_ics(
                 d,
@@ -347,6 +367,7 @@ def process(
                 kinds,
                 extract_url=url,
                 ocr_lines=ocr_lines,
+                provenance=day_prov,
             )
             ics_path = out_dir / "ics" / f"{d}.ics"
             ics_path.parent.mkdir(parents=True, exist_ok=True)
@@ -364,6 +385,7 @@ def process(
                         sequence=day_state["sequence"],
                         title=bracket_lines[0] if bracket_lines else None,
                         description_lines=bracket_lines[1:],
+                        provenance=day_prov,
                     )
                 )
                 timed_ics_paths.append(tp)
@@ -376,6 +398,7 @@ def process(
                         sequence=day_state["sequence"],
                         extract_name=extract_rel.name,
                         extract_url=url,
+                        provenance=day_prov,
                     )
                 )
                 timed_ics_paths.append(tp)
@@ -435,6 +458,7 @@ def process(
                             end=f"{g.end_row.hour:02d}:{g.end_row.minute:02d}",
                             extract_path=build_extract(doc, session_pages, out_dir / session_rel),
                             pages=list(session_pages),
+                            provenance=day_prov.record(),
                         )
                     )
             session_records = [_session_record(s, out_dir) for s in sessions]
@@ -461,6 +485,7 @@ def process(
                     email_drafts_appended=email_drafts_appended,
                     tasks=tasks,
                     reflect_sections=reflect_secs,
+                    provenance=day_prov.record(),
                 )
             )
             state.record(
@@ -475,54 +500,97 @@ def process(
                     "tasks": tasks,
                     "reflect_sections": reflect_secs,
                     "sessions": session_records,
+                    "provenance": day_prov.record(),
+                    "page_provenance": page_provs,
                     "at": _now(),
                 }
             )
 
         # Non-day pages: overviews (boxed range -> multi-day ICS),
-        # notes index (title ink linked to note page), numbered notes.
+        # notes index, numbered notes, cover/other. Provenance rule:
+        # range pages date from enclosed cells; everything else here
+        # cannot be tied to a page date, so fallback today, flagged
+        # undated in manifest/state and extract filename.
         for idx in page_changed:
-            info = page_map.pages[idx]
+            info = page_map.pages.get(idx)
+            kind = info.kind if info else "other"
+            meta = dict(info.meta) if info else {}
             if not stroke_rects(doc[idx]):
                 continue  # pure erasure, one-way: keep prior outputs
-            extract_rel = Path("extracts") / "pages" / f"{info.kind}-{idx + 1:04d}.pdf"
+            detected = detect_date_ranges(doc[idx], page_map) if kind in CALENDAR_KINDS else []
+            if detected:
+                prov = dated(detected[0].start, "date-range-cells", page=idx, kind=kind)
+                extract_rel = (
+                    Path("extracts") / "pages" / f"{detected[0].start}-{kind}-{idx + 1:04d}.pdf"
+                )
+            else:
+                prov = (
+                    page_provenance(info, today)
+                    if info
+                    else undated_fallback(today, page=idx, kind=kind)
+                )
+                extract_rel = (
+                    Path("extracts") / "undated" / f"{today}-{kind}-{idx + 1:04d}-undated.pdf"
+                )
             extract_path = build_extract(doc, [idx], out_dir / extract_rel)
             ranges: list[dict] = []
             range_paths: list[Path] = []
-            if info.kind in CALENDAR_KINDS:
+            if detected:
                 range_state = state.data.setdefault("ranges", {})
-                for rng in detect_date_ranges(doc[idx], page_map):
+                for rng in detected:
                     key = f"{rng.start.isoformat()}_{rng.end.isoformat()}"
                     seq = range_state.get(key, {}).get("sequence", -1) + 1
-                    range_state[key] = {"sequence": seq, "page": idx + 1, "page_kind": info.kind}
+                    rng_prov = dated(rng.start, "date-range-cells", page=idx, kind=kind)
+                    range_state[key] = {
+                        "sequence": seq,
+                        "page": idx + 1,
+                        "page_kind": kind,
+                        "provenance": rng_prov.record(),
+                    }
                     ics_rel = Path("ics") / f"range-{key}.ics"
                     ics_path = out_dir / ics_rel
                     ics_path.parent.mkdir(parents=True, exist_ok=True)
                     ics_path.write_text(
-                        build_range_ics(rng.start, rng.end, seq, extract_rel.name, info.kind)
+                        build_range_ics(
+                            rng.start, rng.end, seq, extract_rel.name, kind, provenance=rng_prov
+                        )
                     )
                     range_paths.append(ics_path)
-                    ranges.append({**rng.record(idx, info.kind), "sequence": seq})
-            idx_records = index_records(doc[idx], idx) if info.kind == "notes-index" else []
+                    ranges.append(
+                        {
+                            **rng.record(idx, kind),
+                            "sequence": seq,
+                            "date": rng.start.isoformat(),
+                            "provenance": rng_prov.record(),
+                        }
+                    )
+            idx_records = index_records(doc[idx], idx) if kind == "notes-index" else []
+            for rec in idx_records:
+                rec.setdefault("date", prov.date.isoformat())
+                rec.setdefault("provenance", prov.record())
             if idx_records:
                 state.data.setdefault("notes_index", {})[str(idx + 1)] = idx_records
             result.pages.append(
                 PageResult(
                     page=idx,
-                    kind=info.kind,
-                    meta=dict(info.meta),
+                    kind=kind,
+                    meta=meta,
                     extract_path=extract_path,
                     range_ics_paths=range_paths,
                     ranges=ranges,
                     index_records=idx_records,
+                    provenance=prov.record(),
                 )
             )
             state.record(
                 {
                     "event": "page",
                     "page": idx + 1,
-                    "kind": info.kind,
-                    "meta": info.meta,
+                    "kind": kind,
+                    "meta": meta,
+                    "date": prov.date.isoformat(),
+                    "provenance": prov.record(),
+                    "extract": extract_rel.as_posix(),
                     "ranges": ranges,
                     "index_records": idx_records,
                     "at": _now(),
@@ -560,6 +628,8 @@ def _write_manifest(out_dir: Path, result: RunResult) -> None:
                 "timed_ics": [p.name for p in d.timed_ics_paths],
                 "sessions": [_session_record(s, out_dir) for s in d.sessions],
                 "email_drafts_appended": d.email_drafts_appended,
+                "provenance": d.provenance,
+                "extract": d.extract_path.name if d.extract_path else None,
             }
             for d in result.days
         ],
@@ -571,6 +641,8 @@ def _write_manifest(out_dir: Path, result: RunResult) -> None:
                 "ranges": p.ranges,
                 "range_ics": [x.name for x in p.range_ics_paths],
                 "index_records": p.index_records,
+                "provenance": p.provenance,
+                "extract": p.extract_path.name if p.extract_path else None,
             }
             for p in result.pages
         ],

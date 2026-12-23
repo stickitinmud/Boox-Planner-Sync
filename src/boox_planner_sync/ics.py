@@ -11,6 +11,8 @@ from __future__ import annotations
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Protocol
 
+from .provenance import Provenance, as_provenance
+
 UID_DOMAIN = "boox-planner-sync"
 
 #: Project tag stamped on every emitted object (email subject/body,
@@ -105,6 +107,7 @@ def build_ics(
     extract_url: str | None = None,
     ocr_lines: list[str] | None = None,
     now: datetime | None = None,
+    provenance: Provenance | dict | None = None,
     method: str = "PUBLISH",
     organizer: str | None = None,
     attendees: list[str] | None = None,
@@ -126,6 +129,7 @@ def build_ics(
         description += f"\n{extract_url}"
     if ocr_lines:
         description += "\nOCR:\n" + "\n".join(ocr_lines)
+    description += "\n" + as_provenance(provenance, d).line()
     description += "\n" + tag_line(event_uid(d))
     lines = [
         "BEGIN:VCALENDAR",
@@ -163,6 +167,7 @@ def build_timed_ics(
     duration_minutes: int = 60,
     sequence: int = 0,
     now: datetime | None = None,
+    provenance: Provenance | dict | None = None,
 ) -> str:
     """Timed VEVENT for one glyph-action hour block. STUB / TODO interface.
 
@@ -196,6 +201,8 @@ def build_timed_ics(
         "DESCRIPTION:"
         + _escape(
             f"Glyph action {action} at {display} (stub, not sent).\n"
+            + as_provenance(provenance, d).line()
+            + "\n"
             + tag_line(timed_event_uid(d, hour, minute, action))
         ),
         "END:VEVENT",
@@ -218,6 +225,7 @@ def build_block_ics(
     now: datetime | None = None,
     title: str | None = None,
     description_lines: list[str] | None = None,
+    provenance: Provenance | dict | None = None,
 ) -> str:
     """Timed VEVENT blocking bracketed hours as an appointment.
 
@@ -240,6 +248,7 @@ def build_block_ics(
     extra = [line.strip() for line in description_lines or [] if line and line.strip()]
     if extra:
         description += "\n" + "\n".join(extra)
+    description += "\n" + as_provenance(provenance, d).line()
     description += "\n" + tag_line(block_event_uid(d, start_hour, start_minute))
     lines = [
         "BEGIN:VCALENDAR",
@@ -297,6 +306,7 @@ def build_attach_ics(
     extract_url: str | None = None,
     existing_event_uid: str | None = None,
     now: datetime | None = None,
+    provenance: Provenance | dict | None = None,
 ) -> str:
     """One-hour VEVENT recording a minus glyph's attach-existing intent.
 
@@ -348,6 +358,7 @@ def build_attach_ics(
     extra = [line.strip() for line in description_lines or [] if line and line.strip()]
     if extra:
         description += "\n" + "\n".join(extra)
+    description += "\n" + as_provenance(provenance, d).line()
     description += "\n" + tag_line(attach_event_uid(d, start_hour, start_minute))
     lines = [
         "BEGIN:VCALENDAR",
@@ -383,6 +394,7 @@ def build_range_ics(
     extract_name: str,
     page_kind: str,
     now: datetime | None = None,
+    provenance: Provenance | dict | None = None,
 ) -> str:
     """Multi-day all-day event from a boxed/circled date range.
 
@@ -404,6 +416,8 @@ def build_range_ics(
         "DESCRIPTION:"
         + _escape(
             f"Boxed/circled date range on {page_kind} page. Extract: {extract_name}\n"
+            + as_provenance(provenance, start).line()
+            + "\n"
             + tag_line(range_event_uid(start, end))
         ),
         "END:VEVENT",

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Provenance rule: every emitted object links to its page date
+  (printed/link-target/date-range-cells); undated pages fall back to
+  today, flagged `undated` in manifest/ICS/extract filename.
+
 - Project tagging + test-folder routing: every email/ICS/task record
   carries `[boox-planner-sync]` + UID; `BPS_EMAIL_FOLDER` plus-addresses
   recipients for a Gmail label/Skip-Inbox filter and APPENDs a copy via

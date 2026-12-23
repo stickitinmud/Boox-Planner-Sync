@@ -180,7 +180,10 @@ def test_draft_subject_body_and_planner_headers():
     assert msg["X-Planner-Hour"] == "1:00 PM"
     assert msg["X-Planner-Scheduled-Send"] is None
     body = msg.get_body(("plain",)).get_content()
-    assert body == "Hi team,\nattached is the draft.\n\n[boox-planner-sync] envelope draft\n"
+    assert (
+        body
+        == "Hi team,\nattached is the draft.\n\nProvenance: date=2027-01-02 source=printed-date kind=day undated=false\n[boox-planner-sync] envelope draft\n"
+    )
     assert msg["From"] is None and msg["To"] is None  # user addresses it
 
 

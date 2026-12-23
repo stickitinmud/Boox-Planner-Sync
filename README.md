@@ -299,3 +299,15 @@ drafts.
   server-side.
 - Whether Outlook delivery can use Microsoft Graph in a work tenant
   or has to stay with emailed ICS.
+
+## Provenance rule
+
+Every emitted object (extract, ICS, task/reflect/index/range record,
+email, draft) carries `provenance: {date, source, undated, page, kind}`.
+Date comes from the page: printed date (day), hyperlink target
+(notes/reflect), or enclosed date cells (overview ranges). Pages that
+cannot be tied to a date (cover, notes index, numbered note,
+unrecognised) fall back to today's date with `undated: true`,
+`source: fallback-today`, and extract name
+`extracts/undated/YYYY-MM-DD-<kind>-<page>-undated.pdf` -- never
+silently dated by sync date.

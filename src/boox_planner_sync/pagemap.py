@@ -186,6 +186,7 @@ def planner_fingerprint(doc: pymupdf.Document) -> str:
     to a different planner variant/year.
     """
     h = hashlib.sha256()
+    h.update(b"pagemap-v2")  # bump when classification gains new kinds
     h.update(str(doc.page_count).encode())
     for page in doc:
         h.update(hashlib.sha256(page.get_text().encode()).digest())

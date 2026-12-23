@@ -8,14 +8,23 @@ as-is and the skip is recorded in the manifest/history.
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pymupdf
 
-from .diff import PageSignature, changed_pages, document_signatures
+from .diff import changed_pages, document_signatures
 from .extract import build_extract
+from .glyphs import (
+    configured_glyph_actions,
+    glyph_action_records,
+    page_glyphs,
+    parse_glyph_actions,
+    parse_time_labels,
+    resolve_glyph_actions,
+)
 from .ics import build_ics, event_uid
 from .ocr import OcrFn, default_ocr, ocr_page
 from .pagemap import PageMap, derive_page_map, planner_fingerprint
@@ -33,6 +42,8 @@ class DayResult:
     skipped_erasure: bool = False
     ocr_path: Path | None = None
     ocr_lines: list[str] = field(default_factory=list)
+    # [{"glyph": ..., "hour": "1:00 PM", "action": ...}] for the day page
+    glyph_actions: list[dict] = field(default_factory=list)
 
 
 @dataclass
@@ -41,6 +52,26 @@ class RunResult:
     days: list[DayResult] = field(default_factory=list)
     unmapped_changed: list[int] = field(default_factory=list)
     initialized: bool = False
+
+
+def extract_url(base_url: str | None, extract_rel: Path) -> str | None:
+    """Full URL of an extract PDF under a configured base URL.
+
+    The base is a prefix for the output root; the extract's relative
+    path (``extracts/YYYY/MM/YYYY-MM-DD.pdf``) is appended to it. A
+    base ending in ``/`` gets no second slash, and a query-style
+    prefix ending in ``=``, ``?`` or ``&`` (e.g. a share link like
+    ``https://cloud.example.com/s/XXXX/download?path=``) gets the
+    relative path appended directly, with no inserted slash. An unset
+    or blank base means no link.
+    """
+    if not base_url or not base_url.strip():
+        return None
+    base = base_url.strip()
+    rel = extract_rel.as_posix()
+    if base.endswith(("/", "=", "?", "&")):
+        return f"{base}{rel}"
+    return f"{base}/{rel}"
 
 
 def _get_page_map(doc: pymupdf.Document, state: State) -> PageMap:
@@ -62,6 +93,7 @@ def process(
     ocr_fn: OcrFn | None = None,
     ocr_cmd: str | None = None,
     glyph_ocr: str | None = None,
+    glyph_actions: str | dict | None = None,
 ) -> RunResult:
     """Process *new_pdf* against the stored baseline (or *baseline_pdf*).
 
@@ -69,11 +101,24 @@ def process(
     ``out_dir/ics/``, plus a ``manifest.json`` describing the run.
     Hour blocks gated by the configured margin glyph (default plus)
     are OCR'd to ``out_dir/ocr/YYYY/MM/<date>.txt`` and into the ICS
-    description; rows without the glyph are never OCR'd. Advances
-    state only on success.
+    description; rows without the glyph are never OCR'd. Every margin
+    glyph on the day page is recorded per day (manifest, state and
+    DayResult) with its mapped action (``BPS_GLYPH_ACTIONS`` /
+    *glyph_actions*; defaults plus=ocr-create, minus=attach-existing,
+    triangle=flag-followup). Only ocr-create acts today; the other
+    actions are records only. An explicit *glyph_ocr* /
+    ``BPS_GLYPH_OCR`` overrides which glyph gates OCR, as before.
+    Advances state only on success.
     """
     if ocr_fn is None and ocr_cmd is not None:
         ocr_fn = lambda png: default_ocr(png, cmd=ocr_cmd)  # noqa: E731
+    actions_map = (
+        parse_glyph_actions(glyph_actions)
+        if glyph_actions is not None
+        else configured_glyph_actions()
+    )
+    explicit_ocr = glyph_ocr if glyph_ocr is not None else (os.environ.get("BPS_GLYPH_OCR") or None)
+    actions_map, ocr_glyph = resolve_glyph_actions(actions_map, explicit_ocr)
     out_dir = Path(out_dir)
     doc = pymupdf.open(new_pdf)
     try:
@@ -112,8 +157,7 @@ def process(
             day_state = state.day(d.isoformat())
 
             gained = any(
-                new_sigs[p.page].ink_points > baseline_sigs[p.page].ink_points
-                for p in day_pages
+                new_sigs[p.page].ink_points > baseline_sigs[p.page].ink_points for p in day_pages
             )
             if not gained and ink_now < max(ink_before, day_state["ink_points"]):
                 # Pure erasure: one-way sync keeps the existing entry.
@@ -128,48 +172,53 @@ def process(
                         skipped_erasure=True,
                     )
                 )
-                state.record(
-                    {"event": "skipped_erasure", "date": d.isoformat(), "at": _now()}
-                )
+                state.record({"event": "skipped_erasure", "date": d.isoformat(), "at": _now()})
                 continue
 
-            include = [
-                p for p in day_pages if new_sigs[p.page].ink_points > 0
-            ] or [p for p in day_pages if p.page in by_date[d]]
+            include = [p for p in day_pages if new_sigs[p.page].ink_points > 0] or [
+                p for p in day_pages if p.page in by_date[d]
+            ]
             kinds = [p.kind for p in include]
             page_numbers = [p.page for p in include]
 
             extract_rel = Path("extracts") / f"{d:%Y}" / f"{d:%m}" / f"{d}.pdf"
             extract_path = build_extract(doc, page_numbers, out_dir / extract_rel)
 
-            # Glyph-gated OCR on the schedule day page. Best-effort:
-            # unavailable OCR yields no txt, never a failed run.
+            # Margin glyphs on the schedule day page: record every
+            # glyph's mapped action; only the ocr-create glyph gates
+            # OCR. Best-effort: unavailable OCR yields no txt, never
+            # a failed run.
             ocr_lines: list[str] = []
             ocr_path: Path | None = None
+            glyph_records: list[dict] = []
             day_page = next((p for p in day_pages if p.kind == "day"), None)
             if day_page is not None:
-                entries = ocr_page(
-                    doc[day_page.page], glyph_kind=glyph_ocr, ocr_fn=ocr_fn
-                )
-                ocr_lines = [e.line for e in entries if e.line]
+                page = doc[day_page.page]
+                rows = parse_time_labels(page)
+                glyphs = page_glyphs(page, rows)
+                glyph_records = glyph_action_records(glyphs, actions_map)
+                if ocr_glyph is not None:
+                    entries = ocr_page(
+                        page, glyph_kind=ocr_glyph, ocr_fn=ocr_fn, rows=rows, glyphs=glyphs
+                    )
+                    ocr_lines = [e.line for e in entries if e.line]
             if ocr_lines:
-                ocr_path = (
-                    out_dir / "ocr" / f"{d:%Y}" / f"{d:%m}" / f"{d}.txt"
-                )
+                ocr_path = out_dir / "ocr" / f"{d:%Y}" / f"{d:%m}" / f"{d}.txt"
                 ocr_path.parent.mkdir(parents=True, exist_ok=True)
                 ocr_path.write_text("\n".join(ocr_lines) + "\n")
 
             day_state["sequence"] += 1
             day_state["ink_points"] = ink_now
             day_state["extract"] = str(extract_rel)
-            url = (
-                f"{extract_base_url.rstrip('/')}/{extract_rel.as_posix()}"
-                if extract_base_url
-                else None
-            )
+            day_state["glyph_actions"] = glyph_records
+            url = extract_url(extract_base_url, extract_rel)
             ics_text = build_ics(
-                d, day_state["sequence"], extract_rel.name, kinds,
-                extract_url=url, ocr_lines=ocr_lines,
+                d,
+                day_state["sequence"],
+                extract_rel.name,
+                kinds,
+                extract_url=url,
+                ocr_lines=ocr_lines,
             )
             ics_path = out_dir / "ics" / f"{d}.ics"
             ics_path.parent.mkdir(parents=True, exist_ok=True)
@@ -185,6 +234,7 @@ def process(
                     sequence=day_state["sequence"],
                     ocr_path=ocr_path,
                     ocr_lines=ocr_lines,
+                    glyph_actions=glyph_records,
                 )
             )
             state.record(
@@ -195,6 +245,7 @@ def process(
                     "sequence": day_state["sequence"],
                     "pages": [p + 1 for p in page_numbers],
                     "ocr_lines": ocr_lines,
+                    "glyph_actions": glyph_records,
                     "at": _now(),
                 }
             )
@@ -208,7 +259,7 @@ def process(
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def _write_manifest(out_dir: Path, result: RunResult) -> None:
@@ -224,6 +275,7 @@ def _write_manifest(out_dir: Path, result: RunResult) -> None:
                 "sequence": d.sequence,
                 "skipped_erasure": d.skipped_erasure,
                 "ocr_lines": d.ocr_lines,
+                "glyph_actions": d.glyph_actions,
             }
             for d in result.days
         ],

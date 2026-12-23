@@ -1,0 +1,28 @@
+# Changelog
+
+## Unreleased (0.2.0 sprint)
+
+- Quality gates: GitHub Actions CI (Python 3.11/3.12), ruff lint and
+  format, coverage gate, pre-commit hooks, CONTRIBUTING.md.
+- Optional SMTP email delivery: ICS as a calendar request
+  (METHOD:REQUEST, organizer/attendee) plus extract PDF attachment.
+  Off unless configured; personal mailbox only, never a work mailbox.
+- Always-on deployment: systemd user service and timer, install
+  script, suspend and journal notes in deploy/.
+- Robustness: config validation with clear errors, WebDAV retry with
+  backoff on transient failures, optional JSON status logging.
+- Glyphs: triangle detection in the margin, glyph-to-action config
+  (plus = OCR/create, minus = attach to existing, triangle = flag
+  follow-up), glyph actions recorded in the manifest, timed-ICS stub
+  for hour blocks (not sent anywhere yet).
+- Fix: extract link joining for query-style base URLs and ICS line
+  folding within the 75-octet limit.
+
+## 0.1.0
+
+Verified end to end on real hardware: BOOX planner syncs via WebDAV,
+poller detects changed pages, per-day flattened extract PDF and
+all-day ICS land back on the WebDAV server, plus-gated local OCR
+(TrOCR) writes per-day text and ICS description lines. Automatic
+page-to-date map, semantic page diff, deterministic ICS UID with
+SEQUENCE revisions, one-way erasure handling, 12-hour display.

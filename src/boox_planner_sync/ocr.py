@@ -16,8 +16,8 @@ import os
 import shlex
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable
 
 import pymupdf
 
@@ -62,16 +62,13 @@ def default_ocr(png: bytes, cmd: str | None = None) -> str | None:
     try:
         argv = shlex.split(command)
     except ValueError as exc:
-        print(f"boox-planner-sync: bad BPS_OCR_CMD {command!r}: {exc}",
-              file=sys.stderr)
+        print(f"boox-planner-sync: bad BPS_OCR_CMD {command!r}: {exc}", file=sys.stderr)
         return None
     if not argv:
         print("boox-planner-sync: empty BPS_OCR_CMD", file=sys.stderr)
         return None
     try:
-        proc = subprocess.run(
-            argv, input=png, capture_output=True, timeout=120
-        )
+        proc = subprocess.run(argv, input=png, capture_output=True, timeout=120)
     except (OSError, subprocess.TimeoutExpired) as exc:
         print(
             f"boox-planner-sync: OCR command {argv[0]!r} unavailable: {exc}",
@@ -108,9 +105,9 @@ def tight_block_rect(page: pymupdf.Page, row: HourRow) -> pymupdf.Rect:
     """
     block = block_rect(row, page.rect)
     ink = [
-        r for r in stroke_rects(page)
-        if block.x0 <= (r.x0 + r.x1) / 2 <= block.x1
-        and block.y0 <= (r.y0 + r.y1) / 2 <= block.y1
+        r
+        for r in stroke_rects(page)
+        if block.x0 <= (r.x0 + r.x1) / 2 <= block.x1 and block.y0 <= (r.y0 + r.y1) / 2 <= block.y1
     ]
     if not ink:
         return block
@@ -124,9 +121,7 @@ def tight_block_rect(page: pymupdf.Page, row: HourRow) -> pymupdf.Rect:
     return tight & page.rect
 
 
-def ocr_row(
-    page: pymupdf.Page, row: HourRow, ocr_fn: OcrFn | None = None
-) -> str | None:
+def ocr_row(page: pymupdf.Page, row: HourRow, ocr_fn: OcrFn | None = None) -> str | None:
     """Render *row*'s block at 300 dpi and OCR it; None if unavailable."""
     clip = tight_block_rect(page, row)
     if clip.is_empty:
@@ -137,8 +132,7 @@ def ocr_row(
         try:
             text = ocr_fn(png)
         except Exception as exc:  # injected engines must not crash us
-            print(f"boox-planner-sync: OCR function failed: {exc}",
-                  file=sys.stderr)
+            print(f"boox-planner-sync: OCR function failed: {exc}", file=sys.stderr)
             return None
     else:
         text = default_ocr(png)
@@ -174,9 +168,6 @@ def ocr_page(
         if key in seen_rows:
             continue
         seen_rows.add(key)
-        entries.append(
-            OcrEntry(row=glyph.row, glyph=glyph,
-                     text=ocr_row(page, glyph.row, ocr_fn))
-        )
+        entries.append(OcrEntry(row=glyph.row, glyph=glyph, text=ocr_row(page, glyph.row, ocr_fn)))
     entries.sort(key=lambda e: e.row.center_y)
     return entries

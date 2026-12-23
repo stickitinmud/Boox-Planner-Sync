@@ -37,14 +37,20 @@ mailbox.
   of the page stays handwriting-only.
 - Public repo, MIT licensed, with an AI-SETUP.md walkthrough prompt
   so a new user can hand setup to an AI assistant.
+- Email delivery of the ICS plus extract PDF (SMTP, off unless
+  BPS_SMTP_HOST + BPS_EMAIL_TO are set): a METHOD:REQUEST invitation
+  with the same UID/SEQUENCE as the uploaded ICS, OCR lines and the
+  extract link in the body, sent after the upload succeeds.
+  Best-effort -- an SMTP failure is logged and never fails the poll
+  or blocks the baseline advancing. Personal/reflect material stays
+  out of any work mailbox (personal address only). Implemented and
+  unit-tested with a fake SMTP server; not yet verified end to end
+  against a real mailbox/calendar client.
 
 ## Next: make it automatic
 
 - Always-on service (systemd unit/timer) on a machine that stays
   awake, so polling happens without anyone running it by hand.
-- Email delivery of the ICS plus extract PDF, so events land in a
-  calendar instead of waiting in a folder. Personal/reflect material
-  stays out of any work mailbox.
 - Clickable extract link in the ICS description
   (BPS_EXTRACT_BASE_URL), so the event points at the PDF.
 

@@ -21,6 +21,7 @@ from conftest import scribble
 
 JAN2 = date(2027, 1, 2)
 
+
 # Real planner geometry: labels x39.8-65.2, 8AM center y53.3, 28.3pt rows.
 def real_rows():
     rows = []
@@ -40,9 +41,9 @@ def real_rows():
 
 REAL_PLUS_RECTS = [
     # verticals
-    pymupdf.Rect(25.6, 274.2, 27.9, 286.4),   # 4PM
-    pymupdf.Rect(19.7, 218.2, 21.6, 231.4),   # 2PM
-    pymupdf.Rect(18.3, 189.6, 20.6, 204.9),   # 1PM
+    pymupdf.Rect(25.6, 274.2, 27.9, 286.4),  # 4PM
+    pymupdf.Rect(19.7, 218.2, 21.6, 231.4),  # 2PM
+    pymupdf.Rect(18.3, 189.6, 20.6, 204.9),  # 1PM
     # horizontals
     pymupdf.Rect(19.6, 279.8, 33.0, 281.8),
     pymupdf.Rect(13.2, 223.5, 28.3, 225.1),
@@ -51,10 +52,10 @@ REAL_PLUS_RECTS = [
 
 # Handwriting strokes (12PM "Lunch" has no plus; entries at 1/2/4PM).
 REAL_WRITING_RECTS = [
-    pymupdf.Rect(78.3, 160.5, 90.9, 172.0),    # 12PM, no glyph
-    pymupdf.Rect(74.9, 189.3, 78.0, 204.0),    # 1PM entry
-    pymupdf.Rect(72.1, 217.6, 83.4, 228.1),    # 2PM entry
-    pymupdf.Rect(72.4, 272.9, 78.9, 286.1),    # 4PM entry
+    pymupdf.Rect(78.3, 160.5, 90.9, 172.0),  # 12PM, no glyph
+    pymupdf.Rect(74.9, 189.3, 78.0, 204.0),  # 1PM entry
+    pymupdf.Rect(72.1, 217.6, 83.4, 228.1),  # 2PM entry
+    pymupdf.Rect(72.4, 272.9, 78.9, 286.1),  # 4PM entry
 ]
 
 
@@ -71,8 +72,8 @@ def test_real_plus_strokes_detected_at_1_2_4pm():
 
 def test_minus_and_square_detection():
     rects = REAL_PLUS_RECTS + [
-        pymupdf.Rect(14.0, 165.7, 30.0, 167.7),   # minus at 12PM
-        pymupdf.Rect(16.0, 244.0, 28.0, 256.0),   # square at 3PM
+        pymupdf.Rect(14.0, 165.7, 30.0, 167.7),  # minus at 12PM
+        pymupdf.Rect(16.0, 244.0, 28.0, 256.0),  # square at 3PM
     ]
     glyphs = detect_glyphs(rects, real_rows())
     by_kind = {(g.kind, g.row.hhmm) for g in glyphs}
@@ -116,10 +117,10 @@ def _add_plus_and_writing(src, dst, page_number):
     """
     doc = pymupdf.open(src)
     page = doc[page_number]
-    page.add_ink_annot([[(20, 72), (20, 86)]])       # plus vertical
-    page.add_ink_annot([[(12, 79), (28, 79)]])       # plus horizontal
-    page.add_ink_annot([[(85, 79), (150, 82)]])      # 10:00 writing
-    page.add_ink_annot([[(85, 103), (150, 106)]])    # 11:00 writing, no plus
+    page.add_ink_annot([[(20, 72), (20, 86)]])  # plus vertical
+    page.add_ink_annot([[(12, 79), (28, 79)]])  # plus horizontal
+    page.add_ink_annot([[(85, 79), (150, 82)]])  # 10:00 writing
+    page.add_ink_annot([[(85, 103), (150, 106)]])  # 11:00 writing, no plus
     doc.save(dst)
     doc.close()
 
@@ -137,8 +138,11 @@ def test_pipeline_fake_ocr_writes_txt_and_ics(variant_a, tmp_path):
         return "Meet"
 
     result = process(
-        new, tmp_path / "out", State(tmp_path / "state" / "state.json"),
-        baseline_pdf=base, ocr_fn=fake_ocr,
+        new,
+        tmp_path / "out",
+        State(tmp_path / "state" / "state.json"),
+        baseline_pdf=base,
+        ocr_fn=fake_ocr,
     )
     assert len(calls) == 1  # only the plus row; 11:00 never OCR'd
     day = result.days[0]
@@ -160,8 +164,11 @@ def test_pipeline_no_glyph_no_ocr_call(variant_a, tmp_path):
         raise AssertionError("OCR called without a glyph")
 
     result = process(
-        new, tmp_path / "out", State(tmp_path / "state" / "state.json"),
-        baseline_pdf=base, ocr_fn=forbidden_ocr,
+        new,
+        tmp_path / "out",
+        State(tmp_path / "state" / "state.json"),
+        baseline_pdf=base,
+        ocr_fn=forbidden_ocr,
     )
     assert result.days[0].ocr_path is None
     assert result.days[0].ocr_lines == []
@@ -175,8 +182,11 @@ def test_ocr_missing_command_does_not_crash(variant_a, tmp_path, capsys):
     new = tmp_path / "new.pdf"
     _add_plus_and_writing(base, new, idx["day"][JAN2])
     result = process(
-        new, tmp_path / "out", State(tmp_path / "state" / "state.json"),
-        baseline_pdf=base, ocr_cmd="boox-no-such-ocr-binary-xyz",
+        new,
+        tmp_path / "out",
+        State(tmp_path / "state" / "state.json"),
+        baseline_pdf=base,
+        ocr_cmd="boox-no-such-ocr-binary-xyz",
     )
     day = result.days[0]
     assert day.extract_path.exists()  # extract still emitted
@@ -191,8 +201,5 @@ def test_ocr_page_glyph_kind_configurable(variant_a, tmp_path):
     with pymupdf.open(new) as doc:
         page = doc[idx["day"][JAN2]]
         # Default plus gates OCR; minus config finds no minus here.
-        assert [e.line for e in ocr_page(page, ocr_fn=lambda png: "Meet")] == [
-            "10:00 AM Meet"
-        ]
-        assert ocr_page(page, glyph_kind="minus",
-                        ocr_fn=lambda png: "Meet") == []
+        assert [e.line for e in ocr_page(page, ocr_fn=lambda png: "Meet")] == ["10:00 AM Meet"]
+        assert ocr_page(page, glyph_kind="minus", ocr_fn=lambda png: "Meet") == []

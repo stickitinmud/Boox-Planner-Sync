@@ -14,20 +14,23 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 from pathlib import Path
 
 import pymupdf
 
+from . import __version__
 from .glyphs import configured_ocr_glyph, page_glyphs, parse_time_labels
 from .ocr import ocr_page
 from .pagemap import derive_page_map
 from .pipeline import process
 from .state import State
-from .webdav import Config, Poller
+from .webdav import Config, Poller, status_line
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="boox-planner-sync")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_map = sub.add_parser("map", help="derive and print the page map")
@@ -40,12 +43,9 @@ def main(argv: list[str] | None = None) -> int:
     p_proc.add_argument("--state", default="state/state.json")
     p_proc.add_argument("--extract-base-url")
 
-    p_ocr = sub.add_parser(
-        "ocr-test", help="show margin glyphs + OCR for one page (calibration)"
-    )
+    p_ocr = sub.add_parser("ocr-test", help="show margin glyphs + OCR for one page (calibration)")
     p_ocr.add_argument("planner")
-    p_ocr.add_argument("--page", type=int, required=True,
-                       help="1-based page number")
+    p_ocr.add_argument("--page", type=int, required=True, help="1-based page number")
 
     p_poll = sub.add_parser("poll", help="WebDAV poller (env config)")
     p_poll.add_argument("--once", action="store_true")
@@ -60,9 +60,7 @@ def main(argv: list[str] | None = None) -> int:
         summary = {
             "fingerprint": page_map.fingerprint,
             "dates": [d.isoformat() for d in page_map.dates()],
-            "mapped_pages": sum(
-                1 for p in page_map.pages.values() if p.date is not None
-            ),
+            "mapped_pages": sum(1 for p in page_map.pages.values() if p.date is not None),
             "total_pages": len(page_map.pages),
         }
         print(json.dumps(summary, indent=1))
@@ -95,18 +93,18 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "ocr-test":
         with pymupdf.open(args.planner) as doc:
             if not 1 <= args.page <= doc.page_count:
-                print(f"page {args.page} out of range "
-                      f"(1-{doc.page_count})")
+                print(f"page {args.page} out of range (1-{doc.page_count})")
                 return 2
             page = doc[args.page - 1]
             rows = parse_time_labels(page)
             if not rows:
-                print(f"page {args.page}: no time labels found; "
-                      "not a schedule day page?")
+                print(f"page {args.page}: no time labels found; not a schedule day page?")
                 return 0
-            print(f"page {args.page}: {len(rows)} hour rows "
-                  f"({rows[0].display}-{rows[-1].display}), "
-                  f"OCR glyph: {configured_ocr_glyph()}")
+            print(
+                f"page {args.page}: {len(rows)} hour rows "
+                f"({rows[0].display}-{rows[-1].display}), "
+                f"OCR glyph: {configured_ocr_glyph()}"
+            )
             glyphs = page_glyphs(page, rows)
             if not glyphs:
                 print("no margin glyphs detected")
@@ -116,18 +114,27 @@ def main(argv: list[str] | None = None) -> int:
                 if entry.line:
                     print(f"OCR {entry.line}")
                 else:
-                    print(f"OCR {entry.row.display}: unavailable "
-                          "(see stderr; is tesseract installed / "
-                          "BPS_OCR_CMD set?)")
+                    print(
+                        f"OCR {entry.row.display}: unavailable "
+                        "(see stderr; is tesseract installed / "
+                        "BPS_OCR_CMD set?)"
+                    )
         return 0
 
     if args.command == "poll":
-        poller = Poller(
-            Config.from_env(), State(Path(args.state)), Path(args.work_dir)
+        # Config first: invalid env config fails fast before any polling.
+        # Retry warnings go to stderr via logging (timestamped); status
+        # lines go to stdout, plain text unless BPS_LOG_FORMAT=json.
+        config = Config.from_env()
+        logging.basicConfig(
+            level=logging.INFO,
+            format="%(asctime)s %(levelname)s %(name)s: %(message)s",
         )
+        poller = Poller(config, State(Path(args.state)), Path(args.work_dir))
         if args.once:
             result = poller.poll_once()
-            print("no change" if result is None else f"processed {len(result.days)} day(s)")
+            message = "no change" if result is None else f"processed {len(result.days)} day(s)"
+            print(status_line(message, config.log_format))
         else:
             poller.run_forever()
         return 0

@@ -1,0 +1,25 @@
+# Runs boox-planner-sync.service every 2 minutes.
+# Install with deploy/install.sh (see deploy/README.md), or copy to
+# ~/.config/systemd/user/ and run:
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now boox-planner-sync.timer
+
+[Unit]
+Description=Poll the WebDAV planner file every 2 minutes
+
+[Timer]
+# First poll shortly after the user manager starts (login, or boot when
+# linger is enabled -- see deploy/README.md), then on the wall clock at
+# :00, :02, :04, ... To poll less often, change the OnCalendar line,
+# e.g. *:0/5 for every 5 minutes.
+OnBootSec=2min
+OnCalendar=*:0/2
+AccuracySec=10s
+# If the machine was asleep or off at a scheduled time, run once as soon
+# as it is back instead of waiting for the next tick. One catch-up poll
+# is enough: the poller compares ETags, so nothing is missed.
+Persistent=true
+Unit=boox-planner-sync.service
+
+[Install]
+WantedBy=timers.target

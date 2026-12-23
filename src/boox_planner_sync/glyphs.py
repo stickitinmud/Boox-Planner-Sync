@@ -4,18 +4,27 @@ Position is time, glyph is action, handwriting is content. The strip left
 of the printed time labels is otherwise empty, so a deliberate mark there
 is a signal, and telling glyphs apart is pure stroke geometry -- no OCR:
 
-- plus   = one narrow-tall stroke crossing one wide-short stroke
-- minus  = one wide-short stroke with no vertical partner
-- square = one compact, roughly square stroke (checkbox-style)
+- plus     = one narrow-tall stroke crossing one wide-short stroke
+- minus    = one wide-short stroke with no vertical partner
+- triangle = point-up triangle: three strokes (two diagonals + base),
+  a chevron stroke over a base, or -- when stroke vertices are
+  available -- one/two strokes tracing the three corners
+- square   = one compact, roughly square stroke (checkbox-style)
 
-Which glyph triggers OCR is configurable (``BPS_GLYPH_OCR``, default
-``plus``) because the vocabulary is provisional: swapping symbols later
-is a config edit, not a rewrite. Minus glyphs are detected and recorded
-but have no action yet (planned: attach to the existing meeting).
+Glyph-to-action mapping is configurable (``BPS_GLYPH_ACTIONS``, e.g.
+``plus=ocr-create,minus=attach-existing,triangle=flag-followup``)
+because the vocabulary is provisional: swapping symbols later is a
+config edit, not a rewrite. Which glyph triggers OCR is separately
+configurable (``BPS_GLYPH_OCR``, default ``plus``) and, when set,
+overrides the ``ocr-create`` entry of the action mapping. Only the
+OCR action is wired up today; minus/triangle actions are recorded
+in the manifest/state for a later calendar step.
 """
 
 from __future__ import annotations
 
+import itertools
+import math
 import os
 import re
 import statistics
@@ -24,15 +33,21 @@ from dataclasses import dataclass, field
 
 import pymupdf
 
-GLYPH_KINDS = ("plus", "minus", "square")
+GLYPH_KINDS = ("plus", "minus", "triangle", "square")
 DEFAULT_GLYPH_OCR = "plus"
+
+GLYPH_ACTIONS = ("ocr-create", "attach-existing", "flag-followup", "none")
+DEFAULT_GLYPH_ACTIONS = {
+    "plus": "ocr-create",
+    "minus": "attach-existing",
+    "triangle": "flag-followup",
+    "square": "none",
+}
 
 # "8 AM", "12 PM" (spans may split number and AM/PM; lines are rejoined
 # before matching) or 24h "13:00". A bare number never matches, so mini
 # calendars and week numbers on the same page are ignored.
-_TIME_LABEL = re.compile(
-    r"^\s*(\d{1,2})(?::(\d{2}))?\s*([AaPp][Mm])?\s*$"
-)
+_TIME_LABEL = re.compile(r"^\s*(\d{1,2})(?::(\d{2}))?\s*([AaPp][Mm])?\s*$")
 
 
 @dataclass
@@ -57,7 +72,7 @@ class HourRow:
 
 @dataclass
 class Glyph:
-    kind: str  # "plus" | "minus" | "square"
+    kind: str  # one of GLYPH_KINDS
     row: HourRow
     rects: list[pymupdf.Rect] = field(default_factory=list)
 
@@ -70,9 +85,7 @@ class Glyph:
 
 def configured_ocr_glyph(env: dict | None = None) -> str:
     """Glyph kind that gates OCR, from ``BPS_GLYPH_OCR`` (default plus)."""
-    value = (env if env is not None else os.environ).get(
-        "BPS_GLYPH_OCR", DEFAULT_GLYPH_OCR
-    )
+    value = (env if env is not None else os.environ).get("BPS_GLYPH_OCR", DEFAULT_GLYPH_OCR)
     value = value.strip().lower()
     if value not in GLYPH_KINDS:
         print(
@@ -83,6 +96,99 @@ def configured_ocr_glyph(env: dict | None = None) -> str:
         )
         return DEFAULT_GLYPH_OCR
     return value
+
+
+def parse_glyph_actions(spec: str | dict | None) -> dict[str, str]:
+    """Glyph->action mapping from *spec* over the defaults.
+
+    *spec* is ``"plus=ocr-create,minus=attach-existing,..."`` (the
+    ``BPS_GLYPH_ACTIONS`` format) or an equivalent dict. Unknown glyph
+    or action names warn to stderr and keep that glyph's default, so a
+    typo never silently reassigns a symbol.
+    """
+    actions = dict(DEFAULT_GLYPH_ACTIONS)
+    if not spec:
+        return actions
+    pairs: list[tuple[str, str]] = []
+    if isinstance(spec, dict):
+        pairs = [(str(k), str(v)) for k, v in spec.items()]
+    else:
+        for chunk in str(spec).split(","):
+            chunk = chunk.strip()
+            if not chunk:
+                continue
+            glyph, sep, action = chunk.partition("=")
+            if not sep:
+                print(
+                    f"boox-planner-sync: ignoring BPS_GLYPH_ACTIONS entry "
+                    f"{chunk!r}, expected glyph=action",
+                    file=sys.stderr,
+                )
+                continue
+            pairs.append((glyph, action))
+    for glyph, action in pairs:
+        glyph, action = glyph.strip().lower(), action.strip().lower()
+        if glyph not in GLYPH_KINDS or action not in GLYPH_ACTIONS:
+            print(
+                f"boox-planner-sync: ignoring BPS_GLYPH_ACTIONS entry "
+                f"{glyph}={action}, expected glyph in {GLYPH_KINDS} and "
+                f"action in {GLYPH_ACTIONS}",
+                file=sys.stderr,
+            )
+            continue
+        actions[glyph] = action
+    return actions
+
+
+def configured_glyph_actions(env: dict | None = None) -> dict[str, str]:
+    """Glyph->action mapping from ``BPS_GLYPH_ACTIONS`` (see defaults)."""
+    return parse_glyph_actions((env if env is not None else os.environ).get("BPS_GLYPH_ACTIONS"))
+
+
+def resolve_glyph_actions(
+    actions: dict[str, str] | None = None,
+    ocr_glyph: str | None = None,
+) -> tuple[dict[str, str], str | None]:
+    """Effective (actions, OCR-gating glyph) after precedence rules.
+
+    An explicit *ocr_glyph* (``BPS_GLYPH_OCR`` / caller argument) wins:
+    that glyph's action becomes ``ocr-create`` and any other glyph
+    mapped to ``ocr-create`` is downgraded to ``none``, so the
+    recorded actions always match what OCR actually does. Without an
+    explicit OCR glyph, the (first, in GLYPH_KINDS order) glyph mapped
+    to ``ocr-create`` gates OCR; if none is mapped, OCR is off and
+    the gating glyph is None.
+    """
+    effective = parse_glyph_actions(actions)
+    if ocr_glyph is not None:
+        ocr_glyph = ocr_glyph.strip().lower()
+        if ocr_glyph not in GLYPH_KINDS:
+            print(
+                f"boox-planner-sync: unknown OCR glyph {ocr_glyph!r}, "
+                f"expected one of {GLYPH_KINDS}; falling back to "
+                f"{DEFAULT_GLYPH_OCR!r}",
+                file=sys.stderr,
+            )
+            ocr_glyph = DEFAULT_GLYPH_OCR
+        for glyph in effective:
+            if glyph == ocr_glyph:
+                effective[glyph] = "ocr-create"
+            elif effective[glyph] == "ocr-create":
+                effective[glyph] = "none"
+        return effective, ocr_glyph
+    gating = next((g for g in GLYPH_KINDS if effective[g] == "ocr-create"), None)
+    for glyph in effective:
+        if effective[glyph] == "ocr-create" and glyph != gating:
+            effective[glyph] = "none"
+    return effective, gating
+
+
+def glyph_action_records(glyphs: list[Glyph], actions: dict[str, str]) -> list[dict]:
+    """Manifest/state records: glyph, 12-hour display hour, action."""
+    return [
+        {"glyph": g.kind, "hour": g.row.display, "action": actions.get(g.kind, "none")}
+        for g in glyphs
+    ]
 
 
 def parse_time_labels(page: pymupdf.Page) -> list[HourRow]:
@@ -146,7 +252,7 @@ def parse_time_labels(page: pymupdf.Page) -> list[HourRow]:
     rows.sort(key=lambda r: r.center_y)
     if len(rows) >= 2:
         spacing = statistics.median(
-            b.center_y - a.center_y for a, b in zip(rows, rows[1:])
+            b.center_y - a.center_y for a, b in zip(rows, rows[1:], strict=False)
         )
         if spacing > 0:
             for row in rows:
@@ -182,28 +288,245 @@ def _nearest_row(rows: list[HourRow], y: float) -> HourRow | None:
     return row
 
 
+# -- triangle -------------------------------------------------------------
+# Point-up only: an apex at top-center over a base. That one fixed
+# orientation is what keeps the test strict enough to never fire on a
+# plus (no ink at the bottom corners), a minus (no apex) or a square
+# (ink at the top corners, hull fills its bounding box).
+
+Point = tuple[float, float]
+
+
+def _union(rects: list[pymupdf.Rect]) -> pymupdf.Rect:
+    union = pymupdf.Rect(rects[0])
+    for rect in rects[1:]:
+        union |= rect
+    return union
+
+
+def _triangle_bounds(union: pymupdf.Rect) -> bool:
+    return (
+        10 <= union.width <= 32
+        and 9 <= union.height <= 28
+        and 0.55 <= union.width / union.height <= 2.0
+    )
+
+
+def _is_diagonal(rect: pymupdf.Rect) -> bool:
+    w, h = rect.width, rect.height
+    return 4 <= w <= 18 and 7 <= h <= 22 and 0.3 <= w / h <= 2.2 and not _is_horizontal(rect)
+
+
+def _triangle_rect_score(rects: list[pymupdf.Rect]) -> float | None:
+    """Score a 2-3 stroke cluster as a triangle from rects alone.
+
+    This is the BOOX path: ink there is Stamp annotations with tight
+    rects and no vertices, so a triangle arrives as separate strokes.
+    Three strokes: a wide-short base in the lower part plus two
+    diagonal strokes whose top-inner corners meet at the apex and
+    whose bottoms reach the base ends. Two strokes: a wide chevron
+    (``^``, wider than tall -- a square over a minus does not qualify)
+    over a base of similar width. One rect alone is indistinguishable
+    from a square, so it never qualifies here. Higher is better.
+    """
+    union = _union(rects)
+    if not _triangle_bounds(union):
+        return None
+    cx = (union.x0 + union.x1) / 2
+    bases = [
+        r
+        for r in rects
+        if _is_horizontal(r)
+        and r.width >= 0.55 * union.width
+        and (r.y0 + r.y1) / 2 >= union.y0 + 0.65 * union.height
+    ]
+    if len(bases) != 1:
+        return None
+    base = bases[0]
+    others = [r for r in rects if r is not base]
+    if len(rects) == 3:
+        if not all(_is_diagonal(r) for r in others):
+            return None
+        left, right = sorted(others, key=lambda r: (r.x0 + r.x1) / 2)
+        if (left.x0 + left.x1) / 2 >= cx - 2 or (right.x0 + right.x1) / 2 <= cx + 2:
+            return None
+        if left.y0 > union.y0 + 4 or right.y0 > union.y0 + 4:
+            return None  # diagonals must reach the apex height
+        if left.y1 < base.y0 - 4 or right.y1 < base.y0 - 4:
+            return None  # ... and down to the base (closed-ish)
+        if abs(left.x1 - cx) > 5 or abs(right.x0 - cx) > 5:
+            return None  # top-inner corners meet near the apex
+        if left.x0 > union.x0 + 4 or right.x1 < union.x1 - 4:
+            return None  # bottoms reach the base ends
+        apex_gap = abs(left.x1 - right.x0)
+        return 10.0 - apex_gap
+    if len(rects) == 2:
+        (upper,) = others
+        if not (upper.width >= 11 and 7 <= upper.height <= 18):
+            return None
+        if not 1.2 <= upper.width / upper.height <= 2.4:
+            return None  # chevron is wider than tall; a square is not
+        if upper.y0 > union.y0 + 3 or upper.y1 < base.y0 - 4 or upper.y1 > base.y1 + 3:
+            return None
+        if abs((upper.x0 + upper.x1) / 2 - (base.x0 + base.x1) / 2) > 4:
+            return None
+        if abs(upper.width - base.width) > 6:
+            return None
+        return 5.0 - abs(upper.width - base.width)
+    return None
+
+
+def _hull_area(points: list[Point]) -> float:
+    """Convex-hull area (monotone chain); 0 for <3 distinct points."""
+    pts = sorted(set(points))
+    if len(pts) < 3:
+        return 0.0
+
+    def cross(o: Point, a: Point, b: Point) -> float:
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+    lower: list[Point] = []
+    for p in pts:
+        while len(lower) >= 2 and cross(lower[-2], lower[-1], p) <= 0:
+            lower.pop()
+        lower.append(p)
+    upper: list[Point] = []
+    for p in reversed(pts):
+        while len(upper) >= 2 and cross(upper[-2], upper[-1], p) <= 0:
+            upper.pop()
+        upper.append(p)
+    hull = lower[:-1] + upper[:-1]
+    return (
+        abs(
+            sum(
+                hull[i][0] * hull[(i + 1) % len(hull)][1]
+                - hull[(i + 1) % len(hull)][0] * hull[i][1]
+                for i in range(len(hull))
+            )
+        )
+        / 2
+    )
+
+
+def _triangle_points_score(points: list[Point], union: pymupdf.Rect) -> float | None:
+    """Score a 1-3 stroke cluster as a triangle from stroke vertices.
+
+    Ink must reach all three triangle corners (apex top-center, both
+    bottom corners), must stay away from both top corners (a square
+    outline fails here), and the convex hull must fill roughly half
+    the bounding box (a triangle), not nearly all of it (a square).
+    """
+    if len(points) < 3 or not _triangle_bounds(union):
+        return None
+    cx = (union.x0 + union.x1) / 2
+    tol = max(4.0, 0.28 * min(union.width, union.height))
+    for corner in [(cx, union.y0), (union.x0, union.y1), (union.x1, union.y1)]:
+        if min(math.dist(p, corner) for p in points) > tol:
+            return None
+    for corner in [(union.x0, union.y0), (union.x1, union.y0)]:
+        if min(math.dist(p, corner) for p in points) <= 4.5:
+            return None
+    ratio = _hull_area(points) / (union.width * union.height)
+    if not 0.32 <= ratio <= 0.68:
+        return None
+    return 10.0 - 10.0 * abs(ratio - 0.5)
+
+
+def _find_triangles(
+    margin: list[int],
+    rects: list[pymupdf.Rect],
+    strokes: list[list[Point] | None] | None,
+) -> list[tuple[int, ...]]:
+    """Non-overlapping margin-stroke clusters forming a triangle.
+
+    Clusters of 1-3 strokes are tried largest-first so a 3-stroke
+    triangle is not split into a 2-stroke subset plus a stray minus.
+    When every stroke in a cluster carries vertices, the vertex test
+    decides alone (no rect fallback: a square drawn in 3 strokes has
+    vertices and must not pass on rects); rects decide only when
+    vertex data is absent, as with BOOX Stamp ink.
+    """
+    # Degenerate rects count: a straight ink stroke has zero width or
+    # height in its vertex bounds (a triangle base drawn dead level).
+    eligible = [
+        i
+        for i in margin
+        if rects[i].width <= 32
+        and rects[i].height <= 28
+        and max(rects[i].width, rects[i].height) >= 7
+    ]
+    candidates: list[tuple[int, float, tuple[int, ...]]] = []
+    for size in (3, 2, 1):
+        for combo in itertools.combinations(eligible, size):
+            centers = [
+                ((rects[i].x0 + rects[i].x1) / 2, (rects[i].y0 + rects[i].y1) / 2) for i in combo
+            ]
+            if max(c[0] for c in centers) - min(c[0] for c in centers) > 32:
+                continue
+            if max(c[1] for c in centers) - min(c[1] for c in centers) > 30:
+                continue
+            cluster = [rects[i] for i in combo]
+            points: list[Point] | None = None
+            if strokes is not None and all(strokes[i] for i in combo):
+                points = [p for i in combo for p in strokes[i] or []]
+            if points is not None:
+                score = _triangle_points_score(points, _union(cluster))
+            elif size >= 2:
+                score = _triangle_rect_score(cluster)
+            else:
+                score = None
+            if score is not None:
+                candidates.append((size, score, combo))
+    candidates.sort(key=lambda c: (c[0], c[1]), reverse=True)
+    used: set[int] = set()
+    triangles: list[tuple[int, ...]] = []
+    for _size, _score, combo in candidates:
+        if used.isdisjoint(combo):
+            used.update(combo)
+            triangles.append(combo)
+    return triangles
+
+
 def detect_glyphs(
-    rects: list[pymupdf.Rect], rows: list[HourRow]
+    rects: list[pymupdf.Rect],
+    rows: list[HourRow],
+    strokes: list[list[Point] | None] | None = None,
 ) -> list[Glyph]:
     """Classify margin strokes into glyphs assigned to hour rows.
 
-    Pure geometry over stroke rectangles, so it is unit-testable with
-    coordinates taken from a real page. Strokes outside the margin strip
-    (left of the time labels) are handwriting, never glyphs.
+    Pure geometry, so it is unit-testable with coordinates taken from
+    a real page. *strokes*, when given, is parallel to *rects*: the
+    stroke vertices for that rect, or None when the ink carries none
+    (BOOX Stamp annotations) -- vertices only affect triangle
+    detection. Strokes outside the margin strip (left of the time
+    labels) are handwriting, never glyphs. Triangles are claimed
+    first, since their diagonal strokes would otherwise read as
+    squares and their base as a minus.
     """
     if not rows:
         return []
     margin_x = min(r.label_rect.x0 for r in rows)
-    margin = [r for r in rects if r.x1 <= margin_x + 2]
-
-    verticals = [r for r in margin if _is_vertical(r)]
-    horizontals = [r for r in margin if _is_horizontal(r)]
-    squares = [
-        r for r in margin
-        if _is_square(r) and r not in verticals and r not in horizontals
-    ]
+    margin = [i for i, r in enumerate(rects) if r.x1 <= margin_x + 2]
 
     glyphs: list[Glyph] = []
+    used: set[int] = set()
+    for combo in _find_triangles(margin, rects, strokes):
+        used.update(combo)
+        cluster = [rects[i] for i in combo]
+        union = _union(cluster)
+        row = _nearest_row(rows, (union.y0 + union.y1) / 2)
+        if row is not None:
+            glyphs.append(Glyph(kind="triangle", row=row, rects=cluster))
+
+    free = [i for i in margin if i not in used]
+    verticals = [rects[i] for i in free if _is_vertical(rects[i])]
+    horizontals = [rects[i] for i in free if _is_horizontal(rects[i])]
+    squares = [
+        rects[i]
+        for i in free
+        if _is_square(rects[i]) and rects[i] not in verticals and rects[i] not in horizontals
+    ]
+
     used_h: set[int] = set()
     for v in verticals:
         vcx, vcy = (v.x0 + v.x1) / 2, (v.y0 + v.y1) / 2
@@ -243,6 +566,16 @@ def detect_glyphs(
     return glyphs
 
 
+def _annot_points(annot) -> list[Point]:
+    """Stroke vertices of *annot*, flattened; [] when it carries none."""
+    vertices = annot.vertices or []
+    if not vertices:
+        return []
+    if isinstance(vertices[0][0], (int, float)):  # one flat stroke
+        return [(float(pt[0]), float(pt[1])) for pt in vertices]
+    return [(float(pt[0]), float(pt[1])) for stroke in vertices if stroke for pt in stroke]
+
+
 def _annot_rect(annot) -> pymupdf.Rect:
     """Tight stroke bounds.
 
@@ -250,8 +583,7 @@ def _annot_rect(annot) -> pymupdf.Rect:
     standard Ink annotations report inflated bounds, so derive those
     from their vertices instead.
     """
-    vertices = annot.vertices or []
-    points = [pt for stroke in vertices if stroke for pt in stroke]
+    points = _annot_points(annot)
     if points:
         xs = [pt[0] for pt in points]
         ys = [pt[1] for pt in points]
@@ -264,10 +596,16 @@ def stroke_rects(page: pymupdf.Page) -> list[pymupdf.Rect]:
     return [_annot_rect(annot) for annot in page.annots() or []]
 
 
-def page_glyphs(
-    page: pymupdf.Page, rows: list[HourRow] | None = None
-) -> list[Glyph]:
-    """Glyphs on *page* from its ink annotation rectangles."""
+def stroke_polylines(page: pymupdf.Page) -> list[list[Point] | None]:
+    """Stroke vertices per annotation on *page*, parallel to stroke_rects.
+
+    None where the annotation carries no vertices (BOOX Stamp ink).
+    """
+    return [_annot_points(annot) or None for annot in page.annots() or []]
+
+
+def page_glyphs(page: pymupdf.Page, rows: list[HourRow] | None = None) -> list[Glyph]:
+    """Glyphs on *page* from its ink annotations (rects + vertices)."""
     if rows is None:
         rows = parse_time_labels(page)
-    return detect_glyphs(stroke_rects(page), rows)
+    return detect_glyphs(stroke_rects(page), rows, strokes=stroke_polylines(page))

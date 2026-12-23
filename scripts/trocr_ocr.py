@@ -30,13 +30,10 @@ def main() -> int:
         from transformers import TrOCRProcessor, VisionEncoderDecoderModel
     except ImportError as exc:
         print(f"trocr_ocr: missing dependency: {exc}", file=sys.stderr)
-        print('install with: .venv/bin/pip install -e ".[trocr]"',
-              file=sys.stderr)
+        print('install with: .venv/bin/pip install -e ".[trocr]"', file=sys.stderr)
         return 1
 
-    model_name = os.environ.get(
-        "BPS_TROCR_MODEL", "microsoft/trocr-base-handwritten"
-    )
+    model_name = os.environ.get("BPS_TROCR_MODEL", "microsoft/trocr-base-handwritten")
     image = Image.open(io.BytesIO(data)).convert("RGB")
     processor = TrOCRProcessor.from_pretrained(model_name)
     model = VisionEncoderDecoderModel.from_pretrained(model_name)

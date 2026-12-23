@@ -64,13 +64,31 @@ swapped without reconfiguring this tool.
 ## Margin-glyph OCR
 
 Position is time, glyph is action, handwriting is content. Draw a
-**plus** in the margin strip left of a time label and that hour's
-handwritten block is cropped (300 dpi) and OCR'd; rows without a plus
-are never OCR'd. Glyph detection is stroke geometry (plus = narrow-tall
-+ wide-short stroke crossing in the margin; minus and square are also
-recognised, minus currently record-only). The gating glyph is
-configurable via `BPS_GLYPH_OCR=plus|minus|square` (default `plus`),
-and the OCR engine via `BPS_OCR_CMD` (PNG on stdin, text on stdout;
+glyph in the margin strip left of a time label:
+
+| Glyph | Draw it as | Default action | Status |
+|---|---|---|---|
+| plus `+` | narrow-tall stroke crossing a wide-short stroke | `ocr-create` | implemented: that hour's handwritten block is cropped (300 dpi) and OCR'd; rows without the OCR glyph are never OCR'd |
+| minus `-` | one wide-short stroke | `attach-existing` | record-only: noted in the manifest/state for a later step that attaches the ink to the existing meeting at that hour |
+| triangle `△` | point-up triangle: two diagonals + base, a chevron over a base, or one closed stroke | `flag-followup` | record-only: noted in the manifest/state as a follow-up flag for that hour |
+| square `□` | one compact, roughly square stroke | `none` | recognised, no action |
+
+Glyph detection is stroke geometry, no OCR involved in telling glyphs
+apart. Every glyph found on a day page is recorded per day in
+`manifest.json` and the state file as
+`{"glyph": "triangle", "hour": "1:00 PM", "action": "flag-followup"}`
+(12-hour display). Minus/triangle produce these records only for now
+-- no timed calendar event is created, uploaded or emailed yet
+(`build_timed_ics` in `ics.py` is the stub interface for that step).
+
+The glyph-to-action mapping is configurable via `BPS_GLYPH_ACTIONS`,
+e.g. `BPS_GLYPH_ACTIONS=plus=ocr-create,minus=attach-existing,triangle=flag-followup`
+(actions: `ocr-create`, `attach-existing`, `flag-followup`, `none`;
+unknown entries warn and keep the default). Remapping `ocr-create`
+to another glyph moves the OCR gate to that glyph; mapping no glyph
+to `ocr-create` turns OCR off. The older `BPS_GLYPH_OCR=plus|minus|triangle|square`
+still works and, when set, overrides which glyph gates OCR.
+The OCR engine is configurable via `BPS_OCR_CMD` (PNG on stdin, text on stdout;
 default `tesseract stdin stdout --psm 8` -- install tesseract, or point
 this at a better handwriting engine). Tesseract is print-OCR and mangles
 cursive; for a local handwriting model, `scripts/trocr_ocr.py` wraps
@@ -137,16 +155,72 @@ current file and emits nothing.
    boox-planner-sync poll          # loop every BPS_POLL_INTERVAL seconds
    ```
 
-Extracts, ICS and OCR txt files are uploaded under `BPS_OUTPUT_PATH`. Emailing
-the ICS+PDF to yourself (Gmail and/or work) is currently a manual step;
-the ICS is ready to attach as-is. Note: a PDF attached to an email does
-not become an in-event attachment in Outlook/Google — the event carries
-the extract filename, and `BPS_EXTRACT_BASE_URL` can add a WebDAV
-link (ATTACH + description) if you expose one.
+Extracts, ICS and OCR txt files are uploaded under `BPS_OUTPUT_PATH`.
 
-**Privacy rule:** personal/reflect pages must never be sent to a work
-mailbox. Work-mail delivery, when added, will be restricted to
-work-routed pages only.
+Invalid or incomplete env config fails fast at startup, naming the
+offending variable (values are never echoed). Transient WebDAV failures
+(connection errors, HTTP 429/5xx) are retried with exponential backoff
+(`BPS_WEBDAV_RETRIES`, default 3 retries after the first attempt; other
+4xx responses are not retried), and a failed poll never advances state.
+Status lines are plain text by default; `BPS_LOG_FORMAT=json` emits one
+JSON object per line instead.
+
+Set `BPS_EXTRACT_BASE_URL` to a base URL for that output folder (an
+authenticated WebDAV URL or a share-link prefix) and each ICS event
+also carries a clickable link to its extract PDF: the relative path
+`extracts/YYYY/MM/YYYY-MM-DD.pdf` is appended to the base, and the
+full URL goes on its own line in the event description and in the
+`ATTACH` property. A query-style prefix ending in `=` (e.g.
+`https://cloud.example.com/s/XXXX/download?path=`) gets the relative
+path appended directly. Unset or empty means no link.
+
+### Email delivery (optional)
+
+Set `BPS_SMTP_HOST` and `BPS_EMAIL_TO` (plus `BPS_SMTP_PORT`,
+`BPS_SMTP_USER`, `BPS_SMTP_PASSWORD`, `BPS_SMTP_STARTTLS`,
+`BPS_EMAIL_FROM` as needed; see `.env.example`) and each touched day
+is also emailed after its upload succeeds: subject is the event
+summary, body carries the OCR lines and the extract link (when
+`BPS_EXTRACT_BASE_URL` is set), and the ICS is attached as a
+`text/calendar; method=REQUEST` invitation -- same UID/SEQUENCE as the
+uploaded file, so revisions update the same event -- with the extract
+PDF attached. Delivery is best-effort: an SMTP failure is logged to
+stderr and never fails the poll or blocks the baseline advancing; a
+missed email is not retried. Note a PDF attached to an email does not
+become an in-event attachment in Outlook/Google -- the event carries
+the extract filename and, with `BPS_EXTRACT_BASE_URL`, a link to it.
+
+**WARNING:** extracts can contain personal/reflect pages. Deliver to a
+**personal mailbox only -- never a work mailbox.** Work-mail delivery,
+if added later, must be restricted to work-routed pages only.
+
+## Run it always-on
+
+On an always-on Linux box, run the poller from a systemd user timer
+every 2 minutes instead of keeping `poll` in a terminal. Units and an
+installer live in [`deploy/`](deploy/README.md):
+
+```bash
+cp .env.example .env && chmod 600 .env   # then fill in BPS_* values
+deploy/install.sh
+```
+
+`install.sh` copies `boox-planner-sync.service` (oneshot
+`poll --once`, environment from the repo `.env`) and
+`boox-planner-sync.timer` (every 2 minutes, `Persistent=true` so a
+poll missed while the machine slept runs once on wake) to
+`~/.config/systemd/user/`, enables the timer, and runs one poll to
+verify. Check on it with:
+
+```bash
+systemctl --user list-timers boox-planner-sync.timer
+journalctl --user -u boox-planner-sync.service -f
+```
+
+To keep polling while logged out and from boot, enable linger
+(`loginctl enable-linger "$USER"`). Suspend, log rotation, changing
+the interval, and uninstalling are covered in
+[deploy/README.md](deploy/README.md).
 
 ## Tests
 
@@ -163,8 +237,9 @@ a mocked WebDAV client.
 
 ## Roadmap
 
-See [ROADMAP.md](ROADMAP.md). In short: always-on service and ICS
-email delivery next, then margin glyphs as calendar actions (minus
+See [ROADMAP.md](ROADMAP.md). In short: always-on service (systemd
+timer, see `deploy/`) and ICS email delivery are implemented, then
+margin glyphs as calendar actions (minus
 attaches ink to an existing meeting, plus creates an entry, OCR
 titles fuzzy-matched against Outlook), a bullet-journal symbol
 layer, and an envelope glyph that turns handwriting into email

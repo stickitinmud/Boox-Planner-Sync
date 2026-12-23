@@ -26,16 +26,14 @@ def test_delta_grouped_by_page_date(variant_a, tmp_path):
     scribble(
         base,
         new,
-        [idx["day"][JAN2], idx["notes"][JAN2], idx["reflect"][JAN2],
-         idx["notes"][JAN4]],
+        [idx["day"][JAN2], idx["notes"][JAN2], idx["reflect"][JAN2], idx["notes"][JAN4]],
     )
     result = run(tmp_path, base, new)
 
     assert [d.date for d in result.days] == [JAN2, JAN4]
     jan2, jan4 = result.days
     assert jan2.kinds == ["day", "notes", "reflect"]
-    assert jan2.pages == [idx["day"][JAN2], idx["notes"][JAN2],
-                          idx["reflect"][JAN2]]
+    assert jan2.pages == [idx["day"][JAN2], idx["notes"][JAN2], idx["reflect"][JAN2]]
     # Jan 4: only its notes page carries ink, so only that page is extracted.
     assert jan4.kinds == ["notes"]
     assert result.unmapped_changed == []
@@ -103,8 +101,6 @@ def test_erasure_never_deletes(variant_a, tmp_path):
 
 def test_first_run_initializes_baseline(variant_b, tmp_path):
     base, _ = variant_b
-    result = process(
-        base, tmp_path / "out", State(tmp_path / "state" / "state.json")
-    )
+    result = process(base, tmp_path / "out", State(tmp_path / "state" / "state.json"))
     assert result.initialized is True
     assert result.days == []

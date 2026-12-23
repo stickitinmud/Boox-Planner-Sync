@@ -1,0 +1,37 @@
+# Template unit -- /home/YOURUSER/boox-planner-sync is a placeholder for
+# the path of your checkout of this repo. deploy/install.sh rewrites every
+# occurrence to the actual repo path when it installs this file. If you
+# copy this file by hand instead, replace the placeholder yourself first.
+#
+# This is a oneshot: it runs a single poll and exits. It is started by
+# boox-planner-sync.timer every 2 minutes, so it deliberately has no
+# [Install] section -- enable the timer, not this service. Starting it
+# by hand (systemctl --user start boox-planner-sync.service) runs one
+# poll immediately, which is handy for testing.
+
+[Unit]
+Description=BOOX planner sync (single WebDAV poll)
+# No network ordering: this is a user unit, and network-online.target is
+# a system target. If the network is not up yet the poll fails, state is
+# left untouched, and the timer retries 2 minutes later.
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/YOURUSER/boox-planner-sync
+# All BPS_* settings (see .env.example). Keep this file private:
+# it holds the WebDAV app password. chmod 600 .env
+EnvironmentFile=/home/YOURUSER/boox-planner-sync/.env
+# State and work files default to state/state.json and state/work under
+# WorkingDirectory, so they live inside the checkout.
+ExecStart=/home/YOURUSER/boox-planner-sync/.venv/bin/boox-planner-sync poll --once
+# A poll can wait out the stability window and download a large planner
+# PDF; give it room, but do not let a hung connection block the timer
+# forever. A timed-out poll leaves state untouched and is retried.
+TimeoutStartSec=15min
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=boox-planner-sync
+# Extracts are personal handwriting; keep files this creates private.
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true

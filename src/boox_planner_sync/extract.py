@@ -14,9 +14,7 @@ import pymupdf
 EXTRACT_DPI = 150
 
 
-def build_extract(
-    doc: pymupdf.Document, page_numbers: list[int], out_path: Path
-) -> Path:
+def build_extract(doc: pymupdf.Document, page_numbers: list[int], out_path: Path) -> Path:
     out = pymupdf.open()
     for num in page_numbers:
         page = doc[num]

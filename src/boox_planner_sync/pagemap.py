@@ -17,18 +17,32 @@ from datetime import date
 import pymupdf
 
 MONTHS = {
-    "january": 1, "february": 2, "march": 3, "april": 4, "may": 5,
-    "june": 6, "july": 7, "august": 8, "september": 9, "october": 10,
-    "november": 11, "december": 12,
+    "january": 1,
+    "february": 2,
+    "march": 3,
+    "april": 4,
+    "may": 5,
+    "june": 6,
+    "july": 7,
+    "august": 8,
+    "september": 9,
+    "october": 10,
+    "november": 11,
+    "december": 12,
     # German month names (planner variants may be localised)
-    "januar": 1, "februar": 2, "märz": 3, "maerz": 3, "mai": 5,
-    "juni": 6, "juli": 7, "oktober": 10, "dezember": 12,
+    "januar": 1,
+    "februar": 2,
+    "märz": 3,
+    "maerz": 3,
+    "mai": 5,
+    "juni": 6,
+    "juli": 7,
+    "oktober": 10,
+    "dezember": 12,
 }
 
 _ISO = re.compile(r"\b(20\d{2})-(\d{2})-(\d{2})\b")
-_DMY = re.compile(
-    r"\b(\d{1,2})\.?\s+(" + "|".join(MONTHS) + r")\s+(20\d{2})\b", re.IGNORECASE
-)
+_DMY = re.compile(r"\b(\d{1,2})\.?\s+(" + "|".join(MONTHS) + r")\s+(20\d{2})\b", re.IGNORECASE)
 _MDY = re.compile(
     r"\b(" + "|".join(MONTHS) + r")\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(20\d{2})\b",
     re.IGNORECASE,
@@ -81,7 +95,7 @@ class PageMap:
         }
 
     @classmethod
-    def from_json(cls, data: dict) -> "PageMap":
+    def from_json(cls, data: dict) -> PageMap:
         pages = {}
         for num, info in data["pages"].items():
             pages[int(num)] = PageInfo(
@@ -115,13 +129,23 @@ def parse_date(text: str) -> date | None:
     return None
 
 
-_WEEKDAYS = {"monday":0,"tuesday":1,"wednesday":2,"thursday":3,"friday":4,"saturday":5,"sunday":6}
+_WEEKDAYS = {
+    "monday": 0,
+    "tuesday": 1,
+    "wednesday": 2,
+    "thursday": 3,
+    "friday": 4,
+    "saturday": 5,
+    "sunday": 6,
+}
 _HEADER = re.compile(
     r"^(20\d{2})\n(?:Q[1-4]\n)?(" + "|".join(MONTHS) + r")\n(?:Week \d+\n)?"
-    r"(monday|tuesday|wednesday|thursday|friday|saturday|sunday),\s*(\d{1,2})\n(?:[A-Z][a-z]{2}, \d{1,2}\n){0,2}"
+    r"(monday|tuesday|wednesday|thursday|friday|saturday|sunday),\s*(\d{1,2})\n"
+    r"(?:[A-Z][a-z]{2}, \d{1,2}\n){0,2}"
     r"(schedule|reflect|notes)g?\b",
     re.IGNORECASE | re.MULTILINE,
 )
+
 
 def _parse_header(text: str):
     """LaTeX planner header: year / month / Week n / Weekday, d / Kind.

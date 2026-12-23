@@ -5,6 +5,13 @@ stable change it downloads the file, runs the pipeline, uploads extracts
 + ICS files, and only then records the new ETag -- failures leave state
 untouched and are retried on the next poll. No webhooks, no admin rights.
 
+Transient WebDAV failures (connection errors, HTTP 429/5xx) are retried
+within a poll with exponential backoff; other 4xx responses fail at once.
+Config comes from the environment and is validated up front: incomplete or
+invalid config fails fast, naming the offending variable (values, above all
+the password, are never echoed). Status lines are plain text by default, or
+one JSON object per line with BPS_LOG_FORMAT=json.
+
 The client is injectable so the poller is fully testable without a server.
 Credentials come from the environment (use a WebDAV app password).
 """
@@ -12,15 +19,47 @@ Credentials come from the environment (use a WebDAV app password).
 from __future__ import annotations
 
 import base64
+import json
+import logging
 import os
+import sys
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, TypeVar
 
+from .email_delivery import SmtpConfig, SmtpFactory, deliver_days
 from .pipeline import RunResult, process
 from .state import State
+
+logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
+
+LOG_FORMATS = ("text", "json")
+
+
+def status_line(message: str, log_format: str = "text", level: str = "info", **fields) -> str:
+    """One poller status line.
+
+    Text format returns the message unchanged (CLI output stays compatible);
+    JSON format returns a single-line object with timestamp, level, message
+    and any extra fields.
+    """
+    if log_format == "json":
+        record = {
+            "ts": datetime.now(UTC).isoformat(),
+            "level": level,
+            "msg": message,
+            **fields,
+        }
+        return json.dumps(record)
+    return message
 
 
 @dataclass
@@ -35,27 +74,181 @@ class Config:
     stability_wait: int = 30
     ocr_cmd: str | None = None  # BPS_OCR_CMD; None = tesseract default
     glyph_ocr: str | None = None  # BPS_GLYPH_OCR; None = plus
+    webdav_retries: int = 3  # BPS_WEBDAV_RETRIES; retries after 1st attempt
+    log_format: str = "text"  # BPS_LOG_FORMAT; text | json
+    # Optional ICS+PDF email delivery (BPS_SMTP_*/BPS_EMAIL_*); disabled
+    # unless host + recipient are set. Personal mailbox only -- extracts
+    # can contain personal/reflect pages.
+    email: SmtpConfig | None = None
 
     @classmethod
-    def from_env(cls) -> "Config":
-        def req(name: str) -> str:
-            value = os.environ.get(name)
-            if not value:
-                raise SystemExit(f"missing required env var {name}")
+    def from_env(cls, env: Mapping[str, str] | None = None) -> Config:
+        """Build config from *env* (default: os.environ), failing fast.
+
+        Every problem found is reported at once, naming the variable.
+        Values are never echoed for the password or URLs (a URL could
+        embed credentials), so error messages are safe to log/share.
+        """
+        env = os.environ if env is None else env
+        errors: list[str] = []
+
+        required = (
+            "BPS_WEBDAV_URL",
+            "BPS_WEBDAV_USER",
+            "BPS_WEBDAV_PASSWORD",
+            "BPS_PLANNER_PATH",
+        )
+        missing = [name for name in required if not (env.get(name) or "").strip()]
+        if missing:
+            errors.append(
+                "missing required env var(s): " + ", ".join(missing) + " (see .env.example)"
+            )
+
+        def check_url(name: str, value: str | None) -> str | None:
+            """Return the stripped URL, or None after recording an error."""
+            if value is None or not value.strip():
+                return None
+            url = value.strip()
+            try:
+                parts = urllib.parse.urlparse(url)
+                # Accessing .port/.hostname raises on malformed authorities.
+                host = parts.hostname
+                _ = parts.port
+                embedded = parts.username or parts.password
+            except ValueError:
+                parts, host, embedded = None, None, None
+            if (
+                parts is None
+                or parts.scheme not in ("http", "https")
+                or not host
+                or any(c.isspace() for c in url)
+            ):
+                errors.append(
+                    f"{name} is not a valid http(s) URL "
+                    "(expected e.g. https://cloud.example.com/dav)"
+                )
+                return None
+            if embedded:
+                errors.append(
+                    f"{name} must not embed credentials; "
+                    "use BPS_WEBDAV_USER/BPS_WEBDAV_PASSWORD instead"
+                )
+                return None
+            return url
+
+        def parse_int(name: str, default: int, minimum: int) -> int:
+            raw = (env.get(name) or "").strip()
+            if not raw:
+                return default
+            try:
+                value = int(raw)
+            except ValueError:
+                errors.append(f"{name} must be an integer (got {raw!r})")
+                return default
+            if value < minimum:
+                errors.append(f"{name} must be >= {minimum} (got {value})")
+                return default
             return value
 
+        webdav_url = check_url("BPS_WEBDAV_URL", env.get("BPS_WEBDAV_URL"))
+        extract_base_url = check_url("BPS_EXTRACT_BASE_URL", env.get("BPS_EXTRACT_BASE_URL"))
+        poll_interval = parse_int("BPS_POLL_INTERVAL", 120, minimum=1)
+        stability_wait = parse_int("BPS_STABILITY_WAIT", 30, minimum=0)
+        webdav_retries = parse_int("BPS_WEBDAV_RETRIES", 3, minimum=0)
+
+        log_format = (env.get("BPS_LOG_FORMAT") or "text").strip().lower()
+        if log_format not in LOG_FORMATS:
+            errors.append(
+                "BPS_LOG_FORMAT must be one of " + "|".join(LOG_FORMATS) + f" (got {log_format!r})"
+            )
+            log_format = "text"
+
+        if errors:
+            raise SystemExit("config error: " + "; ".join(errors))
+
         return cls(
-            webdav_url=req("BPS_WEBDAV_URL").rstrip("/"),
-            username=req("BPS_WEBDAV_USER"),
-            password=req("BPS_WEBDAV_PASSWORD"),
-            planner_path=req("BPS_PLANNER_PATH"),
-            output_path=os.environ.get("BPS_OUTPUT_PATH", "Planner/Extracts"),
-            extract_base_url=os.environ.get("BPS_EXTRACT_BASE_URL"),
-            poll_interval=int(os.environ.get("BPS_POLL_INTERVAL", "120")),
-            stability_wait=int(os.environ.get("BPS_STABILITY_WAIT", "30")),
-            ocr_cmd=os.environ.get("BPS_OCR_CMD") or None,
-            glyph_ocr=os.environ.get("BPS_GLYPH_OCR") or None,
+            webdav_url=webdav_url.rstrip("/"),
+            username=env["BPS_WEBDAV_USER"].strip(),
+            # Password kept exactly as provided (no stripping).
+            password=env["BPS_WEBDAV_PASSWORD"],
+            planner_path=env["BPS_PLANNER_PATH"].strip(),
+            output_path=(env.get("BPS_OUTPUT_PATH") or "").strip() or "Planner/Extracts",
+            extract_base_url=extract_base_url,
+            poll_interval=poll_interval,
+            stability_wait=stability_wait,
+            ocr_cmd=env.get("BPS_OCR_CMD") or None,
+            glyph_ocr=env.get("BPS_GLYPH_OCR") or None,
+            webdav_retries=webdav_retries,
+            log_format=log_format,
+            email=SmtpConfig.from_env(env),
         )
+
+
+def _is_retryable(exc: BaseException) -> bool:
+    """Transient failures only: connection errors, HTTP 429 and 5xx."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code == 429 or 500 <= exc.code <= 599
+    # URLError covers DNS/refused/reset/timeout at connect; ConnectionError
+    # and TimeoutError cover drops mid-request (incl. RemoteDisconnected).
+    return isinstance(exc, (urllib.error.URLError, ConnectionError, TimeoutError))
+
+
+def _retry_after_seconds(exc: BaseException) -> float | None:
+    """Server-provided Retry-After delay in seconds, if parseable."""
+    headers = getattr(exc, "headers", None) or getattr(exc, "hdrs", None)
+    if headers is None:
+        return None
+    try:
+        raw = headers.get("Retry-After")
+    except AttributeError:
+        return None
+    try:
+        return max(0.0, float(raw)) if raw is not None else None
+    except (TypeError, ValueError):
+        return None  # HTTP-date form: fall back to plain backoff
+
+
+def _describe(exc: BaseException) -> str:
+    """Short, secret-free description of a failed request."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return f"HTTP {exc.code}"
+    return type(exc).__name__
+
+
+def call_with_retries(
+    fn: Callable[[], T],
+    *,
+    retries: int = 3,
+    base_delay: float = 0.5,
+    max_delay: float = 30.0,
+    sleep: Callable[[float], None] = time.sleep,
+    on_retry: Callable[[BaseException, int, float], None] | None = None,
+) -> T:
+    """Call *fn*, retrying transient WebDAV failures with backoff.
+
+    *retries* is the number of retries after the first attempt (0 = single
+    attempt). Delay doubles per retry, capped at *max_delay*; a parseable
+    Retry-After header overrides the computed delay (still capped).
+    Non-retryable errors (e.g. HTTP 404/401) raise immediately, as does
+    the last error once retries are exhausted. *sleep* is injectable
+    for tests.
+    """
+    retries = max(0, retries)
+    attempt = 0
+    while True:
+        try:
+            return fn()
+        except Exception as exc:
+            if attempt >= retries or not _is_retryable(exc):
+                raise
+            delay = min(max_delay, base_delay * 2**attempt)
+            retry_after = _retry_after_seconds(exc)
+            if retry_after is not None:
+                delay = min(max_delay, retry_after)
+            attempt += 1
+            if on_retry is not None:
+                on_retry(exc, attempt, delay)
+            sleep(delay)
 
 
 class DavClient(Protocol):
@@ -65,30 +258,56 @@ class DavClient(Protocol):
 
 
 class HttpDavClient:
-    def __init__(self, config: Config):
+    def __init__(
+        self,
+        config: Config,
+        sleep: Callable[[float], None] = time.sleep,
+        urlopen: Callable | None = None,
+    ):
         self.config = config
-        token = base64.b64encode(
-            f"{config.username}:{config.password}".encode()
-        ).decode()
+        self._sleep = sleep
+        self._urlopen = urlopen or urllib.request.urlopen
+        token = base64.b64encode(f"{config.username}:{config.password}".encode()).decode()
         self._auth = f"Basic {token}"
 
-    def _request(self, method: str, path: str, data: bytes | None = None):
+    def _request_once(self, method: str, path: str, data: bytes | None = None):
+        """One attempt; returns (headers, body) with the body fully read,
+        so a connection drop mid-body is also retryable."""
         req = urllib.request.Request(
             f"{self.config.webdav_url}/{path.lstrip('/')}",
             data=data,
             method=method,
             headers={"Authorization": self._auth},
         )
-        return urllib.request.urlopen(req, timeout=120)
+        with self._urlopen(req, timeout=120) as resp:
+            return resp.headers, resp.read()
+
+    def _request(self, method: str, path: str, data: bytes | None = None):
+        def warn(exc: BaseException, attempt: int, delay: float) -> None:
+            logger.warning(
+                "WebDAV %s failed (%s); retry %d/%d in %.1fs",
+                method,
+                _describe(exc),
+                attempt,
+                self.config.webdav_retries,
+                delay,
+            )
+
+        return call_with_retries(
+            lambda: self._request_once(method, path, data),
+            retries=self.config.webdav_retries,
+            sleep=self._sleep,
+            on_retry=warn,
+        )
 
     def etag(self, path: str) -> str | None:
-        with self._request("HEAD", path) as resp:
-            return resp.headers.get("ETag")
+        headers, _ = self._request("HEAD", path)
+        return headers.get("ETag")
 
     def download(self, path: str, dest: Path) -> None:
         dest.parent.mkdir(parents=True, exist_ok=True)
-        with self._request("GET", path) as resp:
-            dest.write_bytes(resp.read())
+        _, body = self._request("GET", path)
+        dest.write_bytes(body)
 
     def upload(self, src: Path, path: str) -> None:
         # Parent collections must exist (create them once on the WebDAV server);
@@ -96,10 +315,10 @@ class HttpDavClient:
         parts = path.strip("/").split("/")[:-1]
         for i in range(1, len(parts) + 1):
             try:
-                self._request("MKCOL", "/".join(parts[:i])).close()
+                self._request("MKCOL", "/".join(parts[:i]))
             except Exception:
                 pass
-        self._request("PUT", path, data=src.read_bytes()).close()
+        self._request("PUT", path, data=src.read_bytes())
 
 
 class Poller:
@@ -110,12 +329,19 @@ class Poller:
         work_dir: Path,
         client: DavClient | None = None,
         sleep=time.sleep,
+        log: Callable[[str], None] = print,
+        smtp_factory: SmtpFactory | None = None,
     ):
         self.config = config
         self.state = state
         self.work_dir = Path(work_dir)
-        self.client = client or HttpDavClient(config)
+        self.client = client or HttpDavClient(config, sleep=sleep)
         self.sleep = sleep
+        self.log = log
+        self.smtp_factory = smtp_factory  # injectable for tests
+
+    def _status(self, message: str, level: str = "info") -> None:
+        self.log(status_line(message, self.config.log_format, level=level))
 
     def poll_once(self) -> RunResult | None:
         """One check. Returns the run result, or None if nothing changed."""
@@ -144,18 +370,28 @@ class Poller:
             for local in (day.extract_path, day.ics_path, day.ocr_path):
                 if local is not None:
                     rel = local.relative_to(out_dir).as_posix()
-                    self.client.upload(
-                        local, f"{self.config.output_path}/{rel}"
-                    )
+                    self.client.upload(local, f"{self.config.output_path}/{rel}")
+        # Email delivery runs only after the upload succeeded, and is
+        # best-effort: a failure is logged to stderr and must neither
+        # fail the poll nor block the baseline/ETag advancing below.
+        try:
+            deliver_days(
+                self.config.email,
+                result.days,
+                smtp_factory=self.smtp_factory,
+                extract_base_url=self.config.extract_base_url,
+            )
+        except Exception as exc:  # deliver_days already swallows per-day
+            print(f"email delivery failed: {exc}", file=sys.stderr)
         # Advance the trigger only after everything above succeeded.
         self.state.data["webdav_etag"] = etag
         self.state.save()
         return result
 
-    def run_forever(self) -> None:  # pragma: no cover - thin loop
+    def run_forever(self) -> None:
         while True:
             try:
                 self.poll_once()
             except Exception as exc:  # keep polling; state was not advanced
-                print(f"poll failed, will retry: {exc}")
+                self._status(f"poll failed, will retry: {exc}", level="error")
             self.sleep(self.config.poll_interval)

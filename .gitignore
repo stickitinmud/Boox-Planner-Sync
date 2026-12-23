@@ -8,5 +8,5 @@ out/
 !tests/**/*.pdf
 .env
 config.toml
-pymupdf
-pymupdf
+.coverage
+htmlcov/

@@ -39,7 +39,7 @@ class PageSignature:
         }
 
     @classmethod
-    def from_json(cls, data: dict) -> "PageSignature":
+    def from_json(cls, data: dict) -> PageSignature:
         return cls(**data)
 
 
@@ -53,9 +53,7 @@ def _annot_signature(page: pymupdf.Page) -> tuple[str, int]:
             {
                 "type": annot.type[0],
                 "vertices": [
-                    [[round(x, 1), round(y, 1)] for x, y in stroke]
-                    for stroke in vertices
-                    if stroke
+                    [[round(x, 1), round(y, 1)] for x, y in stroke] for stroke in vertices if stroke
                 ],
                 "content": (annot.info or {}).get("content", ""),
             }
@@ -69,18 +67,14 @@ def page_signature(page: pymupdf.Page) -> PageSignature:
     annot_hash, ink_points = _annot_signature(page)
     pix = page.get_pixmap(dpi=RENDER_DPI, colorspace=pymupdf.csGRAY)
     render_hash = hashlib.sha256(pix.samples).hexdigest()
-    return PageSignature(
-        annot_hash=annot_hash, render_hash=render_hash, ink_points=ink_points
-    )
+    return PageSignature(annot_hash=annot_hash, render_hash=render_hash, ink_points=ink_points)
 
 
 def document_signatures(doc: pymupdf.Document) -> list[PageSignature]:
     return [page_signature(page) for page in doc]
 
 
-def changed_pages(
-    baseline: list[PageSignature], new: list[PageSignature]
-) -> list[int]:
+def changed_pages(baseline: list[PageSignature], new: list[PageSignature]) -> list[int]:
     """0-based indices of pages that visibly changed vs baseline."""
     if len(baseline) != len(new):
         raise ValueError(
@@ -89,6 +83,6 @@ def changed_pages(
         )
     return [
         i
-        for i, (old, cur) in enumerate(zip(baseline, new))
+        for i, (old, cur) in enumerate(zip(baseline, new, strict=False))
         if old.annot_hash != cur.annot_hash or old.render_hash != cur.render_hash
     ]

@@ -88,9 +88,7 @@ def scribble(src, dst, page_numbers, strokes=2):
         page = doc[num]
         for s in range(strokes):
             y = 150 + s * 30
-            page.add_ink_annot(
-                [[(60, y), (120, y + 8), (200, y - 6), (280, y + 4)]]
-            )
+            page.add_ink_annot([[(60, y), (120, y + 8), (200, y - 6), (280, y + 4)]])
     doc.save(dst)
     doc.close()
 

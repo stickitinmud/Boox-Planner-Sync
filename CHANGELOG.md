@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
+
+Google delivery, personal+work SMTP, negative/retroactive routing, circled-X tolerance. 297 tests.
 
 - Circled-X detection tolerant of real drawing: slanted/tailed loop,
   loop clipped by the page edge, X overshooting or in one stroke,

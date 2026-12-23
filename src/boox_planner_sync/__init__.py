@@ -1,3 +1,3 @@
 """BOOX planner sync: page-delta extracts + all-day ICS events."""
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"

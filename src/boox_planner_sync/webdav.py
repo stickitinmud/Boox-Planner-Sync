@@ -33,9 +33,29 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol, TypeVar
 
-from .email_delivery import SmtpConfig, SmtpFactory, deliver_days, retry_pending_deliveries
-from .google_adapter import GoogleConfig, retry_pending_google, sync_google
+from .email_delivery import (
+    SmtpConfig,
+    SmtpFactory,
+    deliver_days_detailed,
+    retry_pending_deliveries,
+)
+from .google_adapter import (
+    GoogleConfig,
+    retry_pending_google,
+    sync_google_detailed,
+    sync_keep_notes,
+)
+from .graph_adapter import GraphConfig, retry_pending_graph, sync_graph_detailed
 from .ocr import OCR_OFF_VALUES, OCR_ON_VALUES, ocr_disabled
+from .outbox import (
+    OutboxConfig,
+    add_entry,
+    clearable_entries,
+    mark_delivered,
+    reconcile,
+    remove_entry,
+    required_adapters,
+)
 from .pipeline import RunResult, process
 from .retention import RetentionConfig, parse_propfind, prune_history, prune_local, prune_webdav
 from .state import State
@@ -85,6 +105,8 @@ class Config:
     # can contain personal/reflect pages.
     email: SmtpConfig | None = None
     google: GoogleConfig | None = None
+    graph: GraphConfig | None = None
+    outbox: OutboxConfig | None = None
     retention: RetentionConfig | None = None
 
     @classmethod
@@ -193,6 +215,8 @@ class Config:
             log_format=log_format,
             email=SmtpConfig.from_env(env),
             google=GoogleConfig.from_env(env),
+            graph=GraphConfig.from_env(env),
+            outbox=OutboxConfig.from_env(env),
             retention=RetentionConfig.from_env(env),
         )
 
@@ -392,6 +416,7 @@ class Poller:
         log: Callable[[str], None] = print,
         smtp_factory: SmtpFactory | None = None,
         google_client=None,
+        graph_client=None,
     ):
         self.config = config
         self.state = state
@@ -401,9 +426,52 @@ class Poller:
         self.log = log
         self.smtp_factory = smtp_factory  # injectable for tests
         self.google_client = google_client
+        self.graph_client = graph_client
 
     def _status(self, message: str, level: str = "info") -> None:
         self.log(status_line(message, self.config.log_format, level=level))
+
+    def _configured_adapters(self) -> dict:
+        email = self.config.email
+        return {
+            "email": bool(email and email.enabled and email.recipients_for("personal")),
+            "email_work": bool(email and email.enabled and email.recipients_for("work")),
+            "google": bool(self.config.google and self.config.google.enabled),
+            "graph": bool(self.config.graph and self.config.graph.enabled),
+        }
+
+    def _clear_outbox(self) -> int:
+        """Delete delivered objects from the WebDAV outbox (+local)."""
+        configured = self._configured_adapters()
+        reconcile(
+            self.state,
+            pending_email=self.state.data.get("pending_deliveries") or []
+            if configured["email"] or configured["email_work"]
+            else None,
+            pending_google=self.state.data.get("pending_google") or []
+            if configured["google"]
+            else None,
+            pending_graph=self.state.data.get("pending_graph") or []
+            if configured["graph"]
+            else None,
+        )
+        cleared = 0
+        for entry in clearable_entries(self.state, self.config.outbox or OutboxConfig()):
+            for rel in entry.get("files", []):
+                try:
+                    self.client.delete(f"{self.config.output_path}/{rel}")
+                    cleared += 1
+                except Exception as exc:
+                    print(f"outbox delete failed for {rel}: {exc}", file=sys.stderr)
+            for local in entry.get("local_files", []):
+                try:
+                    Path(local).unlink(missing_ok=True)
+                except OSError:
+                    pass
+            remove_entry(self.state, entry["key"])
+        if cleared:
+            self._status(f"outbox: cleared {cleared} delivered object(s)")
+        return cleared
 
     def poll_once(self) -> RunResult | None:
         """One check. Returns the run result, or None if nothing changed."""
@@ -412,6 +480,8 @@ class Poller:
         try:
             retry_pending_deliveries(self.config.email, self.state, self.smtp_factory)
             retry_pending_google(self.config.google, self.state, self.google_client)
+            retry_pending_graph(self.config.graph, self.state, self.graph_client)
+            self._clear_outbox()
             prune_history(self.state, retention.log_days)
             self.state.save()
         except Exception as exc:
@@ -436,47 +506,95 @@ class Poller:
             ocr_enabled=self.config.ocr_enabled,
             glyph_ocr=self.config.glyph_ocr,
         )
+        # Upload to the outbox, ledger every object, then deliver.
         uploaded: set = set()
+        configured = self._configured_adapters()
+
+        def upload(local):
+            if local is None or local in uploaded:
+                return None
+            uploaded.add(local)
+            rel = local.relative_to(out_dir).as_posix()
+            self.client.upload(local, f"{self.config.output_path}/{rel}")
+            return rel
+
         for day in result.days:
             if day.skipped_erasure:
                 continue
-            for local in (
+            locals_ = [
                 day.extract_path,
                 day.work_extract_path,
                 day.ics_path,
                 day.ocr_path,
                 *day.timed_ics_paths,
                 *day.session_extract_paths,
-            ):
-                if local is not None and local not in uploaded:
-                    uploaded.add(local)
-                    rel = local.relative_to(out_dir).as_posix()
-                    self.client.upload(local, f"{self.config.output_path}/{rel}")
+            ]
+            rels = [r for r in (upload(local) for local in locals_) if r]
+            add_entry(
+                self.state,
+                day.date.isoformat(),
+                files=rels,
+                local_files=[str(local) for local in locals_ if local is not None],
+                routes=day.routes,
+                required=required_adapters(day.routes, configured),
+            )
         for page in result.pages:
-            for local in (page.extract_path, *page.range_ics_paths):
-                if local is not None:
-                    rel = local.relative_to(out_dir).as_posix()
-                    self.client.upload(local, f"{self.config.output_path}/{rel}")
-        # Email delivery runs only after the upload succeeded, and is
-        # best-effort: a failure is logged to stderr and must neither
-        # fail the poll nor block the baseline/ETag advancing below.
+            locals_ = [page.extract_path, *page.range_ics_paths]
+            rels = [r for r in (upload(local) for local in locals_) if r]
+            add_entry(
+                self.state,
+                f"page-{page.page + 1}",
+                files=rels,
+                local_files=[str(local) for local in locals_ if local is not None],
+                routes=page.routes,
+                required=required_adapters(page.routes, configured),
+                # Untied notes stay on the server even after delivery.
+                keep_server=page.kind in ("note", "notes-index"),
+            )
+        # Delivery after upload; failures queue and objects stay.
         try:
-            deliver_days(
+            detail = deliver_days_detailed(
                 self.config.email,
                 result.days,
                 smtp_factory=self.smtp_factory,
                 extract_base_url=self.config.extract_base_url,
                 state=self.state,
             )
-            sync_google(
+            for iso, routes_sent in detail.items():
+                for route, ok in routes_sent.items():
+                    if ok:
+                        mark_delivered(self.state, iso, f"email:{route}")
+            _n, google_days, google_pages = sync_google_detailed(
                 self.config.google,
                 result.days,
                 result.pages,
                 state=self.state,
                 client=self.google_client,
             )
-        except Exception as exc:  # deliver_days already swallows per-day
-            print(f"email delivery failed: {exc}", file=sys.stderr)
+            for key in google_days | google_pages:
+                mark_delivered(self.state, key, "google")
+            sync_keep_notes(
+                self.config.google, result.pages, state=self.state, client=self.google_client
+            )
+            for iso in sync_graph_detailed(
+                self.config.graph,
+                result.days,
+                result.pages,
+                state=self.state,
+                client=self.graph_client,
+            ):
+                mark_delivered(self.state, iso, "graph")
+            # Graph note pages: delivered markers mean page payload done.
+            for page in result.pages:
+                if page.kind in ("note", "notes-index") and "work" in page.routes:
+                    if not any(
+                        entry.get("key") == f"page-{page.page + 1}"
+                        for entry in self.state.data.get("pending_graph") or []
+                    ):
+                        mark_delivered(self.state, f"page-{page.page + 1}", "graph")
+            self._clear_outbox()
+        except Exception as exc:  # adapters already swallow per-item
+            print(f"delivery failed: {exc}", file=sys.stderr)
         # Opt-in retention pruning (never fails the poll).
         try:
             removed = prune_local(out_dir, retention) + prune_webdav(

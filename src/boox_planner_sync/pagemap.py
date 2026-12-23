@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date
 
@@ -273,3 +274,212 @@ def derive_page_map(doc: pymupdf.Document) -> PageMap:
             pages[i] = PageInfo(page=i, date=None, kind=kind, meta=meta)
 
     return PageMap(fingerprint=planner_fingerprint(doc), pages=pages)
+
+
+# Weekday vocabulary for week-start inference (Monday=0 .. Sunday=6).
+# Full names, common abbreviations, and German names/abbreviations for
+# localised variants. Single letters are deliberately absent: mini
+# calendars print them, and one letter cannot identify a weekday order.
+_WEEKDAY_WORDS = {
+    name: i
+    for i, name in enumerate(
+        ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+    )
+}
+_WEEKDAY_WORDS.update(
+    {
+        "mon": 0,
+        "tue": 1,
+        "tues": 1,
+        "wed": 2,
+        "thu": 3,
+        "thur": 3,
+        "thurs": 3,
+        "fri": 4,
+        "sat": 5,
+        "sun": 6,
+        "montag": 0,
+        "dienstag": 1,
+        "mittwoch": 2,
+        "donnerstag": 3,
+        "freitag": 4,
+        "samstag": 5,
+        "sonnabend": 5,
+        "sonntag": 6,
+        "mo": 0,
+        "di": 1,
+        "mi": 2,
+        "do": 3,
+        "fr": 4,
+        "sa": 5,
+        "so": 6,
+    }
+)
+
+
+def _weekday_tokens(page: pymupdf.Page) -> list[tuple[int, float, float, float]]:
+    """(weekday, x0, y0, y1) for every weekday word on *page*."""
+    tokens = []
+    for x0, y0, _x1, y1, word, *_ in page.get_text("words"):
+        idx = _WEEKDAY_WORDS.get(word.strip(".,;:()[]{}").lower())
+        if idx is not None:
+            tokens.append((idx, x0, y0, y1))
+    return tokens
+
+
+def _weekday_rows(tokens: list[tuple[int, float, float, float]]) -> list[list]:
+    """Tokens clustered into printed rows (top to bottom, left to right)."""
+    rows: list[list] = []
+    for token in sorted(tokens, key=lambda t: (t[2], t[1])):
+        if rows and token[2] - rows[-1][0][2] <= max(3.0, 0.5 * (token[3] - token[2])):
+            rows[-1].append(token)
+        else:
+            rows.append([token])
+    return [sorted(row, key=lambda t: t[1]) for row in rows]
+
+
+def _is_consecutive(seq: list[int]) -> bool:
+    return all(b == (a + 1) % 7 for a, b in zip(seq, seq[1:], strict=False))
+
+
+def _longest_consecutive_run(seq: list[int]) -> tuple[int, int | None]:
+    """(length, first weekday) of the longest +1 (mod 7) run in *seq*."""
+    best_length, best_start, run_start = 0, None, 0
+    for i, weekday in enumerate(seq):
+        if i and weekday != (seq[i - 1] + 1) % 7:
+            run_start = i
+        if i - run_start + 1 > best_length:
+            best_length, best_start = i - run_start + 1, seq[run_start]
+    return best_length, best_start
+
+
+def _page_week_start(page: pymupdf.Page) -> int | None:
+    """First weekday of the week as printed on one week/month page.
+
+    A weekday header row (month view: the column headings in x order)
+    wins when a row holds at least four distinct weekdays in
+    consecutive order; the fullest, then topmost, such row is the
+    header. Otherwise (week view: day cells in a grid or list) the
+    weekday sequence in positional (row, then column) and extraction
+    order must agree on a consecutive run of at least four. Anything
+    else is ambiguous and returns None rather than guessing.
+    """
+    tokens = _weekday_tokens(page)
+    if not tokens:
+        return None
+    rows = _weekday_rows(tokens)
+    candidates = []
+    for row in rows:
+        order: list[int] = []
+        for idx, *_ in row:
+            if idx not in order:
+                order.append(idx)
+        if len(order) >= 4 and _is_consecutive(order):
+            candidates.append((len(order), row[0][2], order[0]))
+    if candidates:
+        candidates.sort(key=lambda c: (-c[0], c[1]))
+        return candidates[0][2]
+    votes = set()
+    for seq in (
+        [idx for row in rows for idx, *_ in row],  # positional order
+        [idx for idx, *_ in tokens],  # text extraction order
+    ):
+        length, start = _longest_consecutive_run(seq)
+        if length >= 4:
+            votes.add(start)
+    return votes.pop() if len(votes) == 1 else None
+
+
+def _infer_week_start(doc: pymupdf.Document, page_map: PageMap) -> str:
+    """``monday``/``sunday`` from weekday order on week/month pages.
+
+    Every week/month page that yields an order must agree, and the
+    agreed first weekday must be Monday or Sunday; no evidence, a
+    conflict, or another first weekday all record ``unknown``.
+    """
+    votes = {
+        vote
+        for info in page_map.pages.values()
+        if info.kind in ("week", "month")
+        for vote in [_page_week_start(doc[info.page])]
+        if vote is not None
+    }
+    if votes == {0}:
+        return "monday"
+    if votes == {6}:
+        return "sunday"
+    return "unknown"
+
+
+def derive_planner_profile(doc: pymupdf.Document, page_map: PageMap | None = None) -> dict:
+    """Auto-derived profile of one planner file; no layout hardcoded.
+
+    Records page count and size(s), day count and date range, the hour
+    range printed on a sample day page (the first day page carrying
+    time labels), the week start inferred from weekday order on
+    week/month pages, and the zones present across a representative
+    page of each page kind (the sample day page for the day kind).
+    The dict is JSON-ready for the manifest and state file.
+    """
+    if page_map is None:
+        page_map = derive_page_map(doc)
+    from .glyphs import parse_time_labels
+    from .zones import ZONE_NAMES, derive_zones
+
+    sizes = Counter((round(page.rect.width, 1), round(page.rect.height, 1)) for page in doc)
+    page_sizes = [
+        {"width": width, "height": height, "count": count}
+        for (width, height), count in sorted(sizes.items(), key=lambda kv: (-kv[1], kv[0]))
+    ]
+    day_pages = sorted(
+        (p for p in page_map.pages.values() if p.kind == "day"), key=lambda p: p.page
+    )
+    sample, rows = None, []
+    for info in day_pages:
+        rows = parse_time_labels(doc[info.page])
+        if rows:
+            sample = info
+            break
+    if sample is None and day_pages:
+        sample = day_pages[0]
+    hour_range = (
+        {
+            "start": rows[0].display,
+            "end": rows[-1].display,
+            "start_hour": rows[0].hour,
+            "end_hour": rows[-1].hour,
+        }
+        if rows
+        else None
+    )
+
+    representatives: dict[str, PageInfo] = {}
+    for info in sorted(page_map.pages.values(), key=lambda p: p.page):
+        representatives.setdefault(info.kind, info)
+    if sample is not None:
+        representatives["day"] = sample
+    zones: set[str] = set()
+    for kind, info in representatives.items():
+        zones.update(zone.name for zone in derive_zones(doc[info.page], kind).zones)
+
+    dates = page_map.dates()
+    return {
+        "fingerprint": page_map.fingerprint,
+        "page_count": doc.page_count,
+        "page_size": (
+            {"width": page_sizes[0]["width"], "height": page_sizes[0]["height"]}
+            if page_sizes
+            else None
+        ),
+        "page_sizes": page_sizes,
+        "day_count": len(day_pages),
+        "date_range": (
+            {"start": dates[0].isoformat(), "end": dates[-1].isoformat()} if dates else None
+        ),
+        "sample_day_page": sample.page + 1 if sample is not None else None,
+        "sample_date": sample.date.isoformat() if sample is not None and sample.date else None,
+        "hour_range": hour_range,
+        "week_start": _infer_week_start(doc, page_map),
+        "zones": [z for z in ZONE_NAMES if z in zones] + sorted(zones - set(ZONE_NAMES)),
+        "page_kinds": dict(sorted(Counter(p.kind for p in page_map.pages.values()).items())),
+    }

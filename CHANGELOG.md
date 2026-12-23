@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Outbox: WebDAV output folder clears delivered objects after
+  successful email/calendar/tasks delivery; failures stay queued.
+  Untied-note extracts stay on server.
+- Mapping audit (MAPPING.md): every page/zone -> object/route;
+  Microsoft Graph work adapter (calendar/To Do/OneNote, off unless
+  token file), Google Keep adapter behind BPS_KEEP_ENABLED with
+  Workspace-only warning; bracket events link session extract.
+- Planner hot-swap: fingerprint change re-derives map/layout profile
+  (week start, hours, zones) and emits only inked pages in new file.
+
 - SMTP TLS fix + retry queue: port 465 implicit SSL, 587 STARTTLS with
   EHLO, clearer errors; failed email/Google deliveries queue in state
   and retry next poll including no-change polls.

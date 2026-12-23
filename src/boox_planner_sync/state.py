@@ -1,9 +1,10 @@
 """Persistent pipeline state (one JSON file).
 
-Holds the cached page map, baseline page signatures, per-day event
-SEQUENCE/ink totals, and an append-only history. State is the external
-memory that makes runs idempotent and resumable; it advances only after
-a successful processing run.
+Holds the cached page map and planner profile for the current template
+fingerprint, baseline page signatures, per-day event SEQUENCE/ink
+totals, and an append-only history. State is the external memory that
+makes runs idempotent and resumable; it advances only after a
+successful processing run.
 """
 
 from __future__ import annotations
@@ -23,7 +24,13 @@ class State:
         self.data: dict = {
             "fingerprint": None,
             "page_map": None,
+            "profile": None,  # derive_planner_profile() for "fingerprint"
             "baseline_signatures": None,
+            # Template the baseline signatures belong to. Tracked
+            # separately from "fingerprint" (the adopted page map) so
+            # a failed hot-swap run retried with the same State object
+            # still detects the swap instead of diffing templates.
+            "baseline_fingerprint": None,
             "webdav_etag": None,
             "days": {},  # iso date -> {sequence, ink_points, extract}
             "history": [],
@@ -31,25 +38,68 @@ class State:
         if self.path.exists():
             self.data.update(json.loads(self.path.read_text()))
 
-    # -- page map cache -------------------------------------------------
+    # -- current template -------------------------------------------------
+    @property
+    def fingerprint(self) -> str | None:
+        """Template fingerprint of the planner the baseline belongs to."""
+        return self.data.get("fingerprint")
+
+    @property
+    def profile(self) -> dict | None:
+        """Planner profile recorded for the current fingerprint, if any."""
+        profile = self.data.get("profile")
+        return profile if isinstance(profile, dict) else None
+
+    # -- page map / profile cache -----------------------------------------
     def cached_page_map(self, fingerprint: str) -> PageMap | None:
         if self.data.get("fingerprint") == fingerprint and self.data.get("page_map"):
             return PageMap.from_json(self.data["page_map"])
         return None
 
     def store_page_map(self, page_map: PageMap) -> None:
+        if self.data.get("fingerprint") != page_map.fingerprint:
+            # A different template: the old profile describes the old
+            # file and must not be read as the new file's profile.
+            self.data["profile"] = None
         self.data["fingerprint"] = page_map.fingerprint
         self.data["page_map"] = page_map.to_json()
 
+    def cached_profile(self, fingerprint: str) -> dict | None:
+        profile = self.profile
+        if (
+            self.data.get("fingerprint") == fingerprint
+            and profile is not None
+            and profile.get("fingerprint") == fingerprint
+        ):
+            return profile
+        return None
+
+    def store_profile(self, profile: dict) -> None:
+        self.data["profile"] = dict(profile)
+
     # -- baseline --------------------------------------------------------
+    @property
+    def baseline_fingerprint(self) -> str | None:
+        """Template fingerprint the stored baseline signatures belong to.
+
+        Falls back to the page-map fingerprint for state written
+        before this was tracked separately; in such state the two
+        always described the same template.
+        """
+        return self.data.get("baseline_fingerprint") or self.data.get("fingerprint")
+
     def baseline_signatures(self) -> list[PageSignature] | None:
         raw = self.data.get("baseline_signatures")
         if not raw:
             return None
         return [PageSignature.from_json(s) for s in raw]
 
-    def store_baseline(self, signatures: list[PageSignature]) -> None:
+    def store_baseline(
+        self, signatures: list[PageSignature], fingerprint: str | None = None
+    ) -> None:
         self.data["baseline_signatures"] = [s.to_json() for s in signatures]
+        if fingerprint is not None:
+            self.data["baseline_fingerprint"] = fingerprint
 
     # -- per-day event state ---------------------------------------------
     def day(self, iso_date: str) -> dict:

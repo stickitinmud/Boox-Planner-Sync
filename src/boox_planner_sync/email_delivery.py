@@ -428,22 +428,30 @@ def retry_pending_deliveries(
     return sent
 
 
-def deliver_days(
+def deliver_days_detailed(
     config: SmtpConfig | None,
     days: list[DayResult],
     smtp_factory: SmtpFactory | None = None,
     extract_base_url: str | None = None,
     imap_factory=None,
     state=None,
-) -> int:
+) -> dict:
+    """Email every touched day; returns {date: {route: sent_bool}}."""
+    return _deliver_days(config, days, smtp_factory, extract_base_url, imap_factory, state)[1]
+
+
+def _deliver_days(
+    config, days, smtp_factory=None, extract_base_url=None, imap_factory=None, state=None
+):
     """Email every touched day, best-effort. Returns how many were sent.
 
     Never raises: a failure for one day is logged, queued in
     state["pending_deliveries"] for the next poll, and the remaining
     days are still attempted. Disabled config is a silent no-op.
     """
+    detail: dict = {}
     if config is None or not config.enabled:
-        return 0
+        return 0, detail
     sent = 0
     for day in days:
         if day.skipped_erasure:
@@ -461,10 +469,18 @@ def deliver_days(
                     route=route,
                 ):
                     sent += 1
+                    detail.setdefault(day.date.isoformat(), {})[route] = True
             except Exception as exc:  # email must never fail the poll
                 print(
                     f"email delivery failed for {day.date.isoformat()} ({route}): {exc}",
                     file=sys.stderr,
                 )
+                detail.setdefault(day.date.isoformat(), {})[route] = False
                 _queue_pending(state, _pending_record(day, extract_base_url, route))
-    return sent
+    return sent, detail
+
+
+def deliver_days(
+    config, days, smtp_factory=None, extract_base_url=None, imap_factory=None, state=None
+) -> int:
+    return _deliver_days(config, days, smtp_factory, extract_base_url, imap_factory, state)[0]

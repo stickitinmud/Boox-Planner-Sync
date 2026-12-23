@@ -3,6 +3,13 @@
 One-way by design: erasing ink never deletes or shrinks a calendar entry.
 If a day's only change is ink removal, the existing extract/event are kept
 as-is and the skip is recorded in the manifest/history.
+
+Hot-swap: when the planner template fingerprint changes against an
+existing baseline (the old planner was deleted and a different variant
+or year loaded), old and new pages are not comparable, so there is no
+page-by-page diff. The new template is adopted and exactly the pages
+carrying ink in the new file are emitted as a catch-up; a clean new
+file emits nothing. Either way the new file becomes the baseline.
 """
 
 from __future__ import annotations
@@ -25,12 +32,14 @@ from .glyphs import (
     parse_glyph_actions,
     parse_time_labels,
     resolve_glyph_actions,
+    routing_glyph_kinds,
+    stroke_polylines,
     stroke_rects,
     task_records,
 )
 from .ics import build_attach_ics, build_block_ics, build_ics, build_range_ics, event_uid
 from .ocr import OcrFn, default_ocr, ocr_bracket_rows, ocr_disabled, ocr_page, ocr_row
-from .pagemap import PageMap, derive_page_map, planner_fingerprint
+from .pagemap import PageMap, derive_page_map, derive_planner_profile, planner_fingerprint
 from .provenance import dated, page_provenance, undated_fallback
 from .routing import resolve_routes
 from .sections import CALENDAR_KINDS, detect_date_ranges, index_records, reflect_records
@@ -98,6 +107,8 @@ class PageResult:
     ranges: list[dict] = field(default_factory=list)
     index_records: list[dict] = field(default_factory=list)
     provenance: dict = field(default_factory=dict)
+    routes: list[str] = field(default_factory=lambda: ["personal"])
+    route_reason: str = "default-personal (no circle glyph)"
 
 
 @dataclass
@@ -107,6 +118,13 @@ class RunResult:
     pages: list[PageResult] = field(default_factory=list)
     unmapped_changed: list[int] = field(default_factory=list)
     initialized: bool = False
+    # True when the template fingerprint changed against an existing
+    # baseline and this run was a hot-swap catch-up (see module docs);
+    # ``changed`` then holds exactly the new file's ink-carrying pages.
+    swapped: bool = False
+    # Auto-derived profile of the planner file just processed
+    # (pagemap.derive_planner_profile); also in manifest and state.
+    profile: dict = field(default_factory=dict)
 
 
 def extract_url(base_url: str | None, extract_rel: Path) -> str | None:
@@ -141,14 +159,25 @@ def _session_record(session: SessionResult, out_dir: Path) -> dict:
     }
 
 
-def _get_page_map(doc: pymupdf.Document, state: State) -> PageMap:
+def _get_page_map(doc: pymupdf.Document, state: State) -> tuple[PageMap, dict]:
+    """(page map, planner profile) for *doc*, cached in *state*.
+
+    Both are keyed by the template fingerprint, so a hot-swapped
+    variant/year is re-derived from its own printed pages while an
+    unchanged template reuses the cache. Storing a map for a new
+    fingerprint clears the previous template's profile (state.py);
+    the fresh profile is derived and stored here.
+    """
     fingerprint = planner_fingerprint(doc)
-    cached = state.cached_page_map(fingerprint)
-    if cached is not None:
-        return cached
-    page_map = derive_page_map(doc)
-    state.store_page_map(page_map)
-    return page_map
+    page_map = state.cached_page_map(fingerprint)
+    if page_map is None:
+        page_map = derive_page_map(doc)
+        state.store_page_map(page_map)
+    profile = state.cached_profile(fingerprint)
+    if profile is None:
+        profile = derive_planner_profile(doc, page_map)
+        state.store_profile(profile)
+    return page_map, profile
 
 
 def process(
@@ -199,6 +228,16 @@ def process(
     Sessions are exposed as ``DayResult.sessions`` /
     ``session_extract_paths`` and recorded in the manifest and state
     as ``{date, start, end, extract, pages}``.
+    Hot-swap: if the template fingerprint differs from the baseline's
+    (stored state, or *baseline_pdf* when given) the new planner is a
+    different variant/year and its pages are not diffed against the
+    old file page-by-page -- a page-count change is expected, not an
+    error. The new template is adopted and only pages carrying ink
+    in the new file are emitted (catch-up, so ink written before the
+    first sync of the new file is not missed); a clean new file emits
+    nothing. ``RunResult.swapped`` flags the run, and the new file's
+    auto-derived profile (``RunResult.profile``) is recorded in the
+    manifest and state on every run.
     Advances state only on success.
     """
     today = today or date.today()
@@ -217,22 +256,80 @@ def process(
     out_dir = Path(out_dir)
     doc = pymupdf.open(new_pdf)
     try:
-        page_map = _get_page_map(doc, state)
+        # Capture the previous profile before _get_page_map adopts
+        # the new template into state (for the swap history record).
+        previous_profile = state.profile
+        page_map, profile = _get_page_map(doc, state)
         new_sigs = document_signatures(doc)
 
         baseline_sigs = state.baseline_signatures()
+        # The baseline's own fingerprint, not the adopted page map's:
+        # after a failed swap run the in-memory map already describes
+        # the new template, but the baseline still belongs to the old.
+        baseline_fingerprint = state.baseline_fingerprint
         if baseline_pdf is not None:
             with pymupdf.open(baseline_pdf) as base_doc:
                 baseline_sigs = document_signatures(base_doc)
+                baseline_fingerprint = planner_fingerprint(base_doc)
         if baseline_sigs is None:
             # First run: adopt current file as baseline, emit nothing.
-            state.store_baseline(new_sigs)
-            state.record({"event": "initialized", "at": _now()})
+            result = RunResult(initialized=True, profile=profile)
+            state.store_baseline(new_sigs, page_map.fingerprint)
+            state.record(
+                {
+                    "event": "initialized",
+                    "at": _now(),
+                    "fingerprint": page_map.fingerprint,
+                    "profile": profile,
+                }
+            )
+            _write_manifest(out_dir, result)
             state.save()
-            return RunResult(initialized=True)
+            return result
 
-        changed = changed_pages(baseline_sigs, new_sigs)
-        result = RunResult(changed=changed)
+        # A fingerprint change against an existing baseline means the
+        # planner file was replaced by another variant/year: its pages
+        # do not correspond to the baseline's, so diffing page-by-page
+        # would emit the whole template (or crash on a page-count
+        # change). A page-count mismatch alone is treated the same --
+        # with a matching fingerprint it cannot happen, so it means
+        # the stored baseline belongs to some other file.
+        swapped = (
+            baseline_fingerprint is not None and baseline_fingerprint != page_map.fingerprint
+        ) or len(baseline_sigs) != len(new_sigs)
+        ink_pages: set[int] = set()
+        if swapped:
+            # Catch-up: emit only pages carrying ink in the new file.
+            # Ink is annotation ink (the BOOX model); flattened ink
+            # cannot be told from the printed template without a
+            # same-template baseline, so it is not emitted here.
+            ink_pages = {
+                i for i, sig in enumerate(new_sigs) if sig.ink_points > 0 or stroke_rects(doc[i])
+            }
+            changed = sorted(ink_pages)
+            # Page-number-keyed records describe the old template's
+            # pages; date-keyed state (days, ranges) carries over.
+            state.data.pop("notes_index", None)
+            state.record(
+                {
+                    "event": "planner_swapped",
+                    "at": _now(),
+                    "previous_fingerprint": baseline_fingerprint,
+                    "fingerprint": page_map.fingerprint,
+                    "previous_profile": (
+                        previous_profile
+                        if baseline_pdf is None
+                        and previous_profile is not None
+                        and previous_profile.get("fingerprint") == baseline_fingerprint
+                        else None
+                    ),
+                    "profile": profile,
+                    "ink_pages": [p + 1 for p in changed],
+                }
+            )
+        else:
+            changed = changed_pages(baseline_sigs, new_sigs)
+        result = RunResult(changed=changed, swapped=swapped, profile=profile)
 
         by_date: dict[date, list[int]] = {}
         page_changed: list[int] = []
@@ -252,10 +349,15 @@ def process(
             # so the calendar attachment always shows the full day.
             day_pages = page_map.by_date(d)
             ink_now = sum(new_sigs[p.page].ink_points for p in day_pages)
-            ink_before = sum(baseline_sigs[p.page].ink_points for p in day_pages)
+            # On a swap the baseline pages are a different template:
+            # their ink totals (and the erasure guard below) must not
+            # suppress catch-up ink already in the new file. The
+            # per-day SEQUENCE still carries over, so the calendar
+            # event is updated, not duplicated.
+            ink_before = 0 if swapped else sum(baseline_sigs[p.page].ink_points for p in day_pages)
             day_state = state.day(d.isoformat())
 
-            gained = any(
+            gained = swapped or any(
                 new_sigs[p.page].ink_points > baseline_sigs[p.page].ink_points for p in day_pages
             )
             if not gained and ink_now < max(ink_before, day_state["ink_points"]):
@@ -274,9 +376,14 @@ def process(
                 state.record({"event": "skipped_erasure", "date": d.isoformat(), "at": _now()})
                 continue
 
-            include = [p for p in day_pages if new_sigs[p.page].ink_points > 0] or [
-                p for p in day_pages if p.page in by_date[d]
-            ]
+            if swapped:
+                # Exactly the day's ink-carrying pages in the new
+                # file, including ink with no vertices (rect/stamp).
+                include = [p for p in day_pages if p.page in ink_pages]
+            else:
+                include = [p for p in day_pages if new_sigs[p.page].ink_points > 0] or [
+                    p for p in day_pages if p.page in by_date[d]
+                ]
             kinds = [p.kind for p in include]
             page_numbers = [p.page for p in include]
 
@@ -371,7 +478,9 @@ def process(
             day_state["tasks"] = tasks
             reflect_secs: list[dict] = []
             for _p in day_pages:
-                if _p.kind == "reflect" and new_sigs[_p.page].ink_points > 0:
+                if _p.kind == "reflect" and (
+                    new_sigs[_p.page].ink_points > 0 or _p.page in ink_pages
+                ):
                     reflect_secs = reflect_records(doc[_p.page])
             day_state["reflect_sections"] = reflect_secs
             for rec in reflect_secs:
@@ -406,6 +515,14 @@ def process(
                         title=bracket_lines[0] if bracket_lines else None,
                         description_lines=bracket_lines[1:],
                         provenance=day_prov,
+                        extract_name=f"{d}-{g.row.hour:02d}{g.row.minute:02d}.pdf",
+                        extract_url=extract_url(
+                            extract_base_url,
+                            Path("extracts")
+                            / f"{d:%Y}"
+                            / f"{d:%m}"
+                            / f"{d}-{g.row.hour:02d}{g.row.minute:02d}.pdf",
+                        ),
                     )
                 )
                 timed_ics_paths.append(tp)
@@ -459,7 +576,7 @@ def process(
                 for p in day_pages
                 if p.kind in ("notes", "reflect")
                 and p.page in by_date[d]
-                and new_sigs[p.page].ink_points > 0
+                and (new_sigs[p.page].ink_points > 0 or p.page in ink_pages)
             ]
             if blocks and touched_aux and day_page is not None:
                 session_pages = [day_page.page, *touched_aux]
@@ -596,6 +713,10 @@ def process(
                 rec.setdefault("provenance", prov.record())
             if idx_records:
                 state.data.setdefault("notes_index", {})[str(idx + 1)] = idx_records
+            page_routing = resolve_routes(
+                routing_glyph_kinds(stroke_rects(doc[idx]), stroke_polylines(doc[idx])),
+                [kind],
+            )
             result.pages.append(
                 PageResult(
                     page=idx,
@@ -606,6 +727,8 @@ def process(
                     ranges=ranges,
                     index_records=idx_records,
                     provenance=prov.record(),
+                    routes=page_routing["routes"],
+                    route_reason=page_routing["reason"],
                 )
             )
             state.record(
@@ -623,7 +746,7 @@ def process(
                 }
             )
 
-        state.store_baseline(new_sigs)
+        state.store_baseline(new_sigs, page_map.fingerprint)
         _write_manifest(out_dir, result)
         state.save()
         return result
@@ -638,6 +761,9 @@ def _now() -> str:
 def _write_manifest(out_dir: Path, result: RunResult) -> None:
     manifest = {
         "at": _now(),
+        "initialized": result.initialized,
+        "swapped": result.swapped,
+        "profile": result.profile,
         "changed_pages": [p + 1 for p in result.changed],
         "unmapped_changed_pages": [p + 1 for p in result.unmapped_changed],
         "days": [

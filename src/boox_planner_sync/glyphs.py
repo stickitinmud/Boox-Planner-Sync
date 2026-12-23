@@ -1026,6 +1026,12 @@ def _find_routing_glyphs(margin, rects, strokes):
     return found, used
 
 
+def routing_glyph_kinds(rects, strokes) -> list[str]:
+    """Circle/circle-x kinds anywhere in *rects* (untied pages)."""
+    found, _used = _find_routing_glyphs(list(range(len(rects))), rects, strokes)
+    return [kind for kind, _combo in found]
+
+
 def detect_glyphs(
     rects: list[pymupdf.Rect],
     rows: list[HourRow],

@@ -259,6 +259,17 @@ Failures queue and retry next poll. Reset after testing with
 `boox-planner-sync google-cleanup --dry-run`, then `--yes`: it deletes
 only tagged events on that calendar. `google-status` shows the target.
 
+### Outbox, mapping, notes backends
+
+The output folder is an **outbox**: after successful delivery
+(email/calendar/tasks) delivered extracts/ICS are cleared from it
+(`BPS_OUTBOX_CLEAR`, default on); failures stay queued and in the
+outbox. Untied-note extracts stay on the server. Full page/zone ->
+object audit, Keep/OneNote/To Do research, and planner hot-swap
+behaviour: [MAPPING.md](MAPPING.md). Work route can also deliver via
+Microsoft Graph (`BPS_GRAPH_TOKEN_FILE`: calendar, To Do tasks,
+OneNote untied notes), parallel to Google on the personal route.
+
 ### Retention
 
 State history is pruned after `BPS_LOG_RETENTION_DAYS` (default 3;

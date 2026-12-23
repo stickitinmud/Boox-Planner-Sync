@@ -226,6 +226,8 @@ def build_block_ics(
     title: str | None = None,
     description_lines: list[str] | None = None,
     provenance: Provenance | dict | None = None,
+    extract_name: str | None = None,
+    extract_url: str | None = None,
 ) -> str:
     """Timed VEVENT blocking bracketed hours as an appointment.
 
@@ -248,6 +250,10 @@ def build_block_ics(
     extra = [line.strip() for line in description_lines or [] if line and line.strip()]
     if extra:
         description += "\n" + "\n".join(extra)
+    if extract_name:
+        description += f"\nExtract: {extract_name}"
+    if extract_url:
+        description += f"\n{extract_url}"
     description += "\n" + as_provenance(provenance, d).line()
     description += "\n" + tag_line(block_event_uid(d, start_hour, start_minute))
     lines = [
@@ -263,9 +269,10 @@ def build_block_ics(
         f"DTEND:{end.strftime('%Y%m%dT%H%M%S')}",
         f"SUMMARY:{_escape(summary)}",
         f"DESCRIPTION:{_escape(description)}",
-        "END:VEVENT",
-        "END:VCALENDAR",
     ]
+    if extract_url:
+        lines.append(f"ATTACH:{extract_url}")
+    lines += ["END:VEVENT", "END:VCALENDAR"]
     return "\r\n".join(_fold(line) for line in lines) + "\r\n"
 
 

@@ -325,7 +325,9 @@ def _day_payloads(days, pages) -> list[dict]:
     for page in pages or []:
         ics_texts = [Path(p).read_text() for p in page.range_ics_paths if Path(p).exists()]
         if ics_texts:
-            payloads.append({"date": None, "ics": ics_texts, "tasks": []})
+            payloads.append(
+                {"date": None, "ics": ics_texts, "tasks": [], "key": f"page-{page.page + 1}"}
+            )
     return payloads
 
 
@@ -363,15 +365,83 @@ def retry_pending_google(config, state, client=None) -> int:
 
 
 def _sync_or_queue(config, payloads, state, client) -> int:
-    if not payloads:
+    return _sync_or_queue_detailed(config, payloads, state, client)[0]
+
+
+def _sync_or_queue_detailed(config, payloads, state, client):
+    """Per-payload delivery: successes are not re-queued with failures."""
+    delivered_dates: set[str] = set()
+    delivered_pages: set[str] = set()
+    count = 0
+    google = client or GoogleClient(config)
+    for payload in payloads:
+        try:
+            count += sync_payloads(google, [payload])
+            if payload.get("date"):
+                delivered_dates.add(payload["date"])
+            if payload.get("key"):
+                delivered_pages.add(payload["key"])
+        except Exception as exc:
+            print(f"google sync failed, queued for retry: {exc}", file=sys.stderr)
+            if state is not None:
+                queue = state.data.setdefault("pending_google", [])
+                queue.append({**payload, "attempts": payload.get("attempts", 0) + 1})
+    return count, delivered_dates, delivered_pages
+
+
+def sync_google_detailed(config, days, pages=None, state=None, client=None):
+    """Returns (count, delivered_day_dates, delivered_page_keys)."""
+    if config is None or not config.enabled:
+        return 0, set(), set()
+    return _sync_or_queue_detailed(config, _day_payloads(days, pages), state, client)
+
+
+KEEP_BASE = "https://keep.googleapis.com/v1"
+
+
+def sync_keep_notes(config, pages, state=None, client=None) -> int:
+    """Untied notes -> Google Keep, ONLY when BPS_KEEP_ENABLED=1.
+
+    Research (2026-12): Keep API is Google Workspace enterprise only,
+    domain-wide delegation, not available to personal Gmail accounts,
+    and notes cannot be edited (create/delete only). So this is off
+    by default; untied notes stay on the WebDAV server regardless.
+    """
+    import os
+
+    if os.environ.get("BPS_KEEP_ENABLED") not in ("1", "true", "yes"):
         return 0
-    try:
-        return sync_payloads(client or GoogleClient(config), payloads)
-    except Exception as exc:  # never fail the poll; retry next poll
-        print(f"google sync failed, queued for retry: {exc}", file=sys.stderr)
-        if state is not None:
-            queue = state.data.setdefault("pending_google", [])
-            for payload in payloads:
-                payload = {**payload, "attempts": payload.get("attempts", 0) + 1}
-                queue.append(payload)
+    if config is None or not config.enabled:
         return 0
+    google = client or GoogleClient(config)
+    delivered = set()
+    if state is not None:
+        delivered = set(state.data.setdefault("keep_delivered", []))
+    count = 0
+    for page in pages or []:
+        if page.kind not in ("note", "notes-index"):
+            continue
+        if "personal" not in (getattr(page, "routes", None) or ["personal"]):
+            continue
+        key = f"note-page-{page.page + 1}"
+        if key in delivered:
+            continue
+        title = f"{PROJECT_TAG} Planner note page {page.page + 1}"
+        body = {
+            "title": title,
+            "body": {
+                "text": {
+                    "text": f"{title}\nExtract stays on server: "
+                    f"{page.extract_path.name if page.extract_path else ''}"
+                }
+            },
+        }
+        try:
+            google._call("POST", f"{KEEP_BASE}/notes", body)
+            delivered.add(key)
+            count += 1
+        except Exception as exc:
+            print(f"keep note failed (stays on server): {exc}", file=sys.stderr)
+    if state is not None:
+        state.data["keep_delivered"] = sorted(delivered)
+    return count

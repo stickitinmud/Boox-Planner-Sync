@@ -17,26 +17,70 @@ from pathlib import Path
 from .diff import PageSignature
 from .pagemap import PageMap
 
+_SCOPED_KEYS = (
+    "fingerprint",
+    "page_map",
+    "profile",
+    "baseline_signatures",
+    "baseline_fingerprint",
+    "webdav_etag",
+    "notes_index",
+)
+
+
+def _scoped_defaults() -> dict:
+    return {
+        "fingerprint": None,
+        "page_map": None,
+        "profile": None,  # derive_planner_profile() for "fingerprint"
+        "baseline_signatures": None,
+        # Template the baseline signatures belong to. Tracked
+        # separately from "fingerprint" (the adopted page map) so
+        # a failed hot-swap run retried with the same State object
+        # still detects the swap instead of diffing templates.
+        "baseline_fingerprint": None,
+        "webdav_etag": None,
+    }
+
 
 class State:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, _root: dict | None = None, _scope: dict | None = None):
         self.path = Path(path)
+        if _root is not None:
+            # Planner-scoped view: template/baseline/etag live in the
+            # scope, days/history/outbox/pending stay shared in root
+            # so outputs from several planners merge by date/UID.
+            self._root = _root
+            self.data = _scope if _scope is not None else _scoped_defaults()
+            return
         self.data: dict = {
-            "fingerprint": None,
-            "page_map": None,
-            "profile": None,  # derive_planner_profile() for "fingerprint"
-            "baseline_signatures": None,
-            # Template the baseline signatures belong to. Tracked
-            # separately from "fingerprint" (the adopted page map) so
-            # a failed hot-swap run retried with the same State object
-            # still detects the swap instead of diffing templates.
-            "baseline_fingerprint": None,
-            "webdav_etag": None,
+            **_scoped_defaults(),
             "days": {},  # iso date -> {sequence, ink_points, extract}
             "history": [],
+            "planners": {},  # planner path -> scoped state (multi-planner)
         }
         if self.path.exists():
             self.data.update(json.loads(self.path.read_text()))
+        self._root = self.data
+
+    def for_planner(self, key: str) -> State:
+        """Scoped view for one planner file (multi-planner polling).
+
+        The first planner scoped after single-planner use inherits the
+        top-level baseline/etag/profile, so adding a second planner to
+        BPS_PLANNER_PATH does not re-baseline (or re-emit) the first.
+        """
+        planners = self._root.setdefault("planners", {})
+        if key not in planners:
+            scope = _scoped_defaults()
+            if not planners and (
+                self._root.get("baseline_signatures") or self._root.get("webdav_etag")
+            ):
+                for name in _SCOPED_KEYS:
+                    if name in self._root:
+                        scope[name] = self._root.pop(name)
+            planners[key] = scope
+        return State(self.path, _root=self._root, _scope=planners[key])
 
     # -- current template -------------------------------------------------
     @property
@@ -103,19 +147,19 @@ class State:
 
     # -- per-day event state ---------------------------------------------
     def day(self, iso_date: str) -> dict:
-        return self.data["days"].setdefault(
+        return self._root.setdefault("days", {}).setdefault(
             iso_date, {"sequence": -1, "ink_points": 0, "extract": None}
         )
 
     def record(self, entry: dict) -> None:
-        self.data["history"].append(entry)
+        self._root.setdefault("history", []).append(entry)
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=self.path.parent, suffix=".tmp")
         try:
             with os.fdopen(fd, "w") as fh:
-                json.dump(self.data, fh, indent=1)
+                json.dump(self._root, fh, indent=1)
             os.replace(tmp, self.path)
         except BaseException:
             if os.path.exists(tmp):

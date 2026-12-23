@@ -1,6 +1,9 @@
 """WebDAV poller: the boring, robust trigger.
 
-Polls one planner file's ETag on the WebDAV server (or any WebDAV server). On a
+Polls the planner file(s)' ETags on the WebDAV server. BPS_PLANNER_PATH
+may list several comma-separated planners (e.g. last year's and this
+year's during the transition); each is diffed against its own
+baseline/profile/etag, outputs merge by date/UID. On a
 stable change it downloads the file, runs the pipeline, uploads extracts
 + ICS files, and only then records the new ETag -- failures leave state
 untouched and are retried on the next poll. No webhooks, no admin rights.
@@ -90,7 +93,7 @@ class Config:
     webdav_url: str  # e.g. https://cloud.example.com/remote.php/dav/files/USER
     username: str
     password: str  # WebDAV app password
-    planner_path: str  # path under webdav_url, e.g. Planner/planner-2027.pdf
+    planner_path: str  # path(s) under webdav_url, comma-separated for several
     output_path: str = "Planner/Extracts"  # upload target under webdav_url
     extract_base_url: str | None = None
     poll_interval: int = 120
@@ -108,6 +111,16 @@ class Config:
     graph: GraphConfig | None = None
     outbox: OutboxConfig | None = None
     retention: RetentionConfig | None = None
+
+    @property
+    def planner_paths(self) -> list[str]:
+        """Planner paths: BPS_PLANNER_PATH split on commas, deduped."""
+        seen: dict[str, None] = {}
+        for part in self.planner_path.split(","):
+            part = part.strip().strip("/")
+            if part:
+                seen.setdefault(part)
+        return list(seen)
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Config:
@@ -177,6 +190,13 @@ class Config:
                 errors.append(f"{name} must be >= {minimum} (got {value})")
                 return default
             return value
+
+        raw_planners = (env.get("BPS_PLANNER_PATH") or "").strip()
+        if raw_planners and any(not p.strip() for p in raw_planners.split(",")):
+            errors.append(
+                "BPS_PLANNER_PATH has an empty entry "
+                "(comma-separated planner paths, e.g. Planner/2026.pdf,Planner/2027.pdf)"
+            )
 
         webdav_url = check_url("BPS_WEBDAV_URL", env.get("BPS_WEBDAV_URL"))
         extract_base_url = check_url("BPS_EXTRACT_BASE_URL", env.get("BPS_EXTRACT_BASE_URL"))
@@ -474,8 +494,14 @@ class Poller:
         return cleared
 
     def poll_once(self) -> RunResult | None:
-        """One check. Returns the run result, or None if nothing changed."""
-        # Queued deliveries retry even when the planner is unchanged.
+        """One check of every configured planner.
+
+        Returns the merged run result (days merged by date, later
+        planner wins), or None if nothing changed. One planner failing
+        (e.g. not uploaded yet) does not block the others; its etag is
+        not advanced, so it retries next poll.
+        """
+        # Queued deliveries retry even when the planners are unchanged.
         retention = self.config.retention or RetentionConfig()
         try:
             retry_pending_deliveries(self.config.email, self.state, self.smtp_factory)
@@ -486,21 +512,62 @@ class Poller:
             self.state.save()
         except Exception as exc:
             print(f"pending-delivery retry failed: {exc}", file=sys.stderr)
-        etag = self.client.etag(self.config.planner_path)
-        if etag is None or etag == self.state.data.get("webdav_etag"):
+        paths = self.config.planner_paths
+        results: list[RunResult] = []
+        errors: list[Exception] = []
+        for path in paths:
+            # Single planner keeps the historical top-level state;
+            # several planners each get a scoped baseline/profile/etag.
+            pstate = self.state if len(paths) == 1 else self.state.for_planner(path)
+            try:
+                result = self._poll_planner(path, pstate, multi=len(paths) > 1)
+            except Exception as exc:
+                if len(paths) == 1:
+                    raise
+                errors.append(exc)
+                print(f"poll failed for {path}, will retry: {exc}", file=sys.stderr)
+                continue
+            if result is not None:
+                results.append(result)
+        if not results:
+            if errors and len(errors) == len(paths):
+                raise errors[0]
+            return None
+        merged = RunResult(
+            changed=[c for r in results for c in r.changed],
+            days=list({d.date: d for r in results for d in r.days}.values()),
+            pages=[pg for r in results for pg in r.pages],
+            unmapped_changed=[c for r in results for c in r.unmapped_changed],
+            initialized=all(r.initialized for r in results),
+            swapped=any(r.swapped for r in results),
+            profile=results[-1].profile,
+        )
+        merged.days.sort(key=lambda d: d.date)
+        return merged
+
+    def _poll_planner(
+        self, planner_path: str, pstate: State, multi: bool = False
+    ) -> RunResult | None:
+        retention = self.config.retention or RetentionConfig()
+        etag = self.client.etag(planner_path)
+        if etag is None or etag == pstate.data.get("webdav_etag"):
             return None
         # Stability wait: don't grab the file mid-upload from the BOOX.
         self.sleep(self.config.stability_wait)
-        if self.client.etag(self.config.planner_path) != etag:
+        if self.client.etag(planner_path) != etag:
             return None  # still changing; next poll will catch it
 
-        staging = self.work_dir / "staging" / "planner.pdf"
-        self.client.download(self.config.planner_path, staging)
+        if multi:
+            slug = "".join(c if c.isalnum() else "-" for c in planner_path).strip("-")
+            staging = self.work_dir / "staging" / f"{slug}.pdf"
+        else:
+            staging = self.work_dir / "staging" / "planner.pdf"
+        self.client.download(planner_path, staging)
         out_dir = self.work_dir / "out"
         result = process(
             staging,
             out_dir,
-            self.state,
+            pstate,
             extract_base_url=self.config.extract_base_url,
             ocr_cmd=self.config.ocr_cmd,
             ocr_enabled=self.config.ocr_enabled,
@@ -626,7 +693,7 @@ class Poller:
         except Exception as exc:
             print(f"retention pruning failed: {exc}", file=sys.stderr)
         # Advance the trigger only after everything above succeeded.
-        self.state.data["webdav_etag"] = etag
+        pstate.data["webdav_etag"] = etag
         self.state.save()
         return result
 

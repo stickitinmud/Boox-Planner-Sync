@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Multi-planner polling: `BPS_PLANNER_PATH` may list several
+  comma-separated planner files (e.g. `2026.pdf,2027.pdf` during the
+  year transition). Each is polled/diffed with its own
+  baseline/profile/etag in scoped state; days/history/outbox stay
+  shared so outputs merge by date/UID. Single path unchanged;
+  adding a second planner inherits the existing baseline for the
+  first. One planner failing does not block the others.
+
 ## 0.4.0
 
 Google delivery, personal+work SMTP, negative/retroactive routing, circled-X tolerance. 297 tests.

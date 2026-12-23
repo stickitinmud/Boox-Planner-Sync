@@ -183,6 +183,10 @@ current file and emits nothing.
    export BPS_WEBDAV_USER=YOURUSER
    export BPS_WEBDAV_PASSWORD=<app password>
    export BPS_PLANNER_PATH=Planner/planner-2027.pdf
+   # Several planners at once (year transition): comma-separated,
+   # e.g. BPS_PLANNER_PATH=Planner/2026.pdf,Planner/2027.pdf - each
+   # is polled/diffed with its own baseline/profile, outputs merge
+   # by date/UID. Adding one later does not re-baseline the first.
    export BPS_OUTPUT_PATH=Planner/Extracts
    ```
 

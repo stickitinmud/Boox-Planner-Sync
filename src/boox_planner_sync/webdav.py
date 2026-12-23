@@ -454,11 +454,22 @@ class HttpDavClient:
         token = base64.b64encode(f"{config.username}:{config.password}".encode()).decode()
         self._auth = f"Basic {token}"
 
+    def _url(self, path: str) -> str:
+        """Absolute URL for a server-relative path, each segment
+        percent-encoded. Variant planner filenames carry many dots
+        (rm2_ddvk_lh.mos.lined.default.ampm.dailycal.2027.pdf) plus
+        underscores -- unreserved, kept as-is -- while spaces or other
+        specials in a name must not break the request line."""
+        quoted = "/".join(
+            urllib.parse.quote(segment, safe="") for segment in path.strip("/").split("/")
+        )
+        return f"{self.config.webdav_url}/{quoted}"
+
     def _request_once(self, method: str, path: str, data: bytes | None = None):
         """One attempt; returns (headers, body) with the body fully read,
         so a connection drop mid-body is also retryable."""
         req = urllib.request.Request(
-            f"{self.config.webdav_url}/{path.lstrip('/')}",
+            self._url(path),
             data=data,
             method=method,
             headers={"Authorization": self._auth},
@@ -547,7 +558,7 @@ class HttpDavClient:
 
     def _propfind(self, path: str, depth: str):
         req = urllib.request.Request(
-            f"{self.config.webdav_url}/{path.lstrip('/')}",
+            self._url(path),
             data=b'<?xml version="1.0"?><propfind xmlns="DAV:"><prop>'
             b"<getlastmodified/><getcontentlength/><resourcetype/></prop></propfind>",
             method="PROPFIND",
@@ -782,7 +793,9 @@ class Poller:
             pstate.data["ignored_etag"] = etag
             pstate.data["ignored_reason"] = str(exc)
             self.state.save()
-            self._status(f"ignoring non-planner PDF in planner folder: {planner_path}")
+            self._status(
+                f"ignoring non-planner PDF in planner folder: {planner_path} ({exc})"
+            )
             return None
         email_config = self.config.email
         if override and email_config is not None:
@@ -941,6 +954,21 @@ class Poller:
                 self._status(f"retention: {verb} {len(removed)} old output file(s)")
         except Exception as exc:
             print(f"retention pruning failed: {exc}", file=sys.stderr)
+        # A planner that processes successfully is registered: drop
+        # any stale ignored marker from an earlier bad upload, and
+        # say so in the log -- in folder mode with many variant
+        # files, "no change" alone cannot show which planners the
+        # poller actually knows about.
+        pstate.data.pop("ignored_etag", None)
+        pstate.data.pop("ignored_reason", None)
+        if multi:
+            if result.initialized:
+                self._status(f"registered planner (baseline): {planner_path}")
+            elif result.days or result.pages:
+                self._status(
+                    f"processed planner: {planner_path} "
+                    f"({len(result.days)} day(s), {len(result.pages)} page(s))"
+                )
         # Advance the trigger only after everything above succeeded.
         pstate.data["webdav_etag"] = etag
         self.state.save()

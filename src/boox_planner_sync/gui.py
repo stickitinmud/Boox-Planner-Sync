@@ -150,6 +150,23 @@ class GuiApp:
                 seen.append(entry)
         return seen
 
+    def planner_details(self, state: dict) -> list[dict]:
+        """Per-planner registration state from scoped state: a
+        planner with an etag is registered (baseline taken); one
+        with ignored_reason was discovered but rejected as a
+        non-planner -- the reason must be visible, not silent."""
+        details = []
+        for path in sorted((state.get("planners") or {}).keys()):
+            scope = (state.get("planners") or {}).get(path) or {}
+            details.append(
+                {
+                    "path": path,
+                    "registered": bool(scope.get("webdav_etag")),
+                    "ignored_reason": scope.get("ignored_reason"),
+                }
+            )
+        return details
+
     def pending(self, state: dict) -> dict:
         queues: dict[str, dict] = {}
         total = 0
@@ -211,6 +228,7 @@ class GuiApp:
             "timer_active": timer or "unknown",
             "timer_next": next_run.splitlines()[0].strip() if next_run else None,
             "planners": self.planners(cfg, state),
+            "planner_details": self.planner_details(state),
             "output_path": cfg.get("BPS_OUTPUT_PATH") or None,
             "days_tracked": len(state.get("days") or {}),
             "outbox_objects": len(state.get("outbox") or {}),
@@ -473,8 +491,11 @@ async function refresh(){
     Object.entries(p.queues).filter(([,q])=>q.count)
       .map(([n,q])=>`<div class="bad">${esc(n)}: ${q.count}</div>`+
         `<pre>${esc(JSON.stringify(q.items,null,1))}</pre>`).join('');
-  $('planners').innerHTML=(s.planners||[])
-    .map(x=>`<div>${esc(x)}</div>`).join('')||'none configured';
+  $('planners').innerHTML=((s.planner_details&&s.planner_details.length)
+    ?s.planner_details.map(d=>`<div>${esc(d.path)} - `+
+      (d.ignored_reason?`<span class="bad">ignored: ${esc(d.ignored_reason)}</span>`
+        :d.registered?'<span class="good">registered</span>':'not yet polled')+'</div>')
+    :(s.planners||[]).map(x=>`<div>${esc(x)}</div>`)).join('')||'none configured';
   $('routes').textContent=JSON.stringify(s.routes,null,1);
   const l=await api('/api/logs?lines=100');
   $('logs').textContent=l.text||'';

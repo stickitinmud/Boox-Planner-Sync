@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Dotted variant filenames (e.g.
+  `rm2_ddvk_lh.mos.lined.default.ampm.dailycal.2027.pdf`) in folder
+  mode: WebDAV request URLs now percent-encode each path segment
+  (dots/underscores unchanged), multi/folder polls log each planner
+  registering its baseline / processing, ignored non-planner PDFs
+  log and store the rejection reason (GUI planner list shows
+  registered vs ignored + reason), and a stale ignored marker is
+  cleared once the file processes successfully.
+
 - LAN web GUI (`boox-planner-sync gui`, stdlib only, responsive):
   status, Pull+Poll (git pull, pip install -e ., poll --once) and
   Poll Now buttons, journal/state logs, pending queue, planner

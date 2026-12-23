@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Flood guard.** First registration and template swap now adopt
+  the planner as baseline and suppress historical ink instead of
+  emailing a catch-up of everything already written; backfill is
+  explicit opt-in only (`BPS_ALLOW_BACKFILL=on`, `poll --backfill`,
+  `process --backfill`). A per-poll cap (`BPS_MAX_DAYS_PER_POLL`,
+  default 10 distinct days across all planners) aborts/deferrs
+  over-cap planners before anything is sent, leaving baseline/ETag
+  unadvanced (queued). The same date/UID/route delivers once per
+  poll however many variants carry it; the pending-email queue
+  collapses per date/route. README documents tag/UID cleanup.
+
 - Hyperlink-graph page mapper is now primary, printed text
   fallback: More/Reflect/All-notes links define daily/reflect/
   notes/index pages, catalog anchors define year/quarter/month/

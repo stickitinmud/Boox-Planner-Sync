@@ -272,6 +272,27 @@ full URL goes on its own line in the event description and in the
 `https://cloud.example.com/s/XXXX/download?path=`) gets the relative
 path appended directly. Unset or empty means no link.
 
+### Flood guard: baseline adoption, per-poll cap, backfill opt-in
+
+Historical ink is **never emailed on first registration or template
+swap**. A newly seen planner -- or a known planner whose template
+fingerprint changed (variant/year replaced) -- is adopted as the
+baseline and ink already in it is suppressed (the log says how many
+historical days/pages were suppressed); only ink added afterwards
+emits. Emitting that historical ink is a backfill and is explicit
+opt-in only: `BPS_ALLOW_BACKFILL=on` (or `poll --backfill` /
+`process --backfill` for one run).
+
+Independently, one poll emits at most `BPS_MAX_DAYS_PER_POLL`
+distinct days across **all** planners (default 10). A planner that
+would exceed the remaining cap aborts before sending anything;
+its baseline/ETag do not advance, so the work stays queued and
+retries next poll -- raise the cap (and opt into backfill if the
+ink is historical) to release it deliberately. The same
+date/UID/route is delivered once per poll however many planner
+variants carry it, and the pending-email queue collapses to one
+record per date/route (newest SEQUENCE wins).
+
 ### Email delivery (optional)
 
 Set `BPS_SMTP_HOST` and `BPS_EMAIL_TO` (plus `BPS_SMTP_PORT`,
@@ -302,6 +323,21 @@ inbox set `BPS_EMAIL_FOLDER=boox-test`: recipients are plus-addressed
 that address (or subject `[boox-planner-sync]`) with **Skip Inbox**
 and **Apply label** `boox-test`. If `BPS_IMAP_*` is also configured, a
 copy is APPENDed to that folder/label directly.
+
+**Cleanup after a flood/test run:** everything this tool emits
+carries the tag `[boox-planner-sync]` and a deterministic UID --
+all-day `planner-YYYY-MM-DD@boox-planner-sync`, timed block
+`planner-YYYY-MM-DD-HHMM@boox-planner-sync`, attach
+`planner-YYYY-MM-DD-HHMM-attach@boox-planner-sync`. In mail, search
+`subject:[boox-planner-sync]` (body also has
+`[boox-planner-sync] UID: ...`; headers `X-Boox-Planner-Sync: 1`,
+`X-Planner-UID`, `X-Planner-Route`) and bulk-delete, or narrow by
+date in the subject (`Planner - YYYY-MM-DD`). Deleting the email
+does not delete a calendar event already accepted from it: for the
+Google adapter calendar use `boox-planner-sync google-cleanup
+--dry-run` first, then `--yes` (deletes only tagged events); in
+other calendars search `[boox-planner-sync]` / the UID. Nothing is
+auto-deleted by the poller.
 
 ### Work vs personal routing
 

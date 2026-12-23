@@ -1,8 +1,11 @@
 """Hot-swap: Sunday-start planner deleted, Monday variant loaded.
 
 The replacement template must be adopted without diffing old vs new
-page-by-page (page counts differ), emitting only pages that already
-carry ink in the new file; a clean new file emits nothing. The
+page-by-page (page counts differ). Historical ink already in the new
+file is suppressed by default (baseline adoption, flood guard);
+emitting it is a backfill and needs explicit allow_backfill=True,
+which then emits only ink-carrying pages. A clean new file emits
+nothing either way. The
 auto-derived planner profile (page count/size, day count, hour range,
 week start, zones) is recorded per file in result, manifest and state.
 """
@@ -193,7 +196,7 @@ def test_week_start_unknown_without_monday_or_sunday_order(tmp_path, variant_a):
     assert profile["hour_range"]["start"] == "10:00 AM"
 
 
-def test_sunday_deleted_monday_loaded_catch_up(tmp_path):
+def test_sunday_deleted_monday_loaded_backfill_catch_up(tmp_path):
     out, state_path = tmp_path / "out", tmp_path / "state" / "state.json"
     sunday = tmp_path / "sunday.pdf"
     sunday_idx = build_sunday(sunday)
@@ -239,7 +242,7 @@ def test_sunday_deleted_monday_loaded_catch_up(tmp_path):
     sunday.unlink()
     sunday_ink.unlink()
 
-    result = process(monday_ink, out, State(state_path), ocr_enabled=False)
+    result = process(monday_ink, out, State(state_path), ocr_enabled=False, allow_backfill=True)
     assert result.swapped and not result.initialized
     assert result.changed == ink_pages
     assert [d.date for d in result.days] == [JAN5, JAN7]
@@ -325,10 +328,10 @@ def test_failed_swap_retry_with_same_state_object(tmp_path, monkeypatch):
 
     monkeypatch.setattr(pipeline_module, "build_extract", boom)
     with pytest.raises(RuntimeError):
-        process(monday_ink, out, state, ocr_enabled=False)
+        process(monday_ink, out, state, ocr_enabled=False, allow_backfill=True)
     monkeypatch.undo()
 
-    result = process(monday_ink, out, state, ocr_enabled=False)
+    result = process(monday_ink, out, state, ocr_enabled=False, allow_backfill=True)
     assert result.swapped
     assert result.changed == [monday_idx["day"][JAN6]]
     assert [d.date for d in result.days] == [JAN6]
@@ -347,6 +350,7 @@ def test_swap_against_explicit_baseline_pdf(tmp_path):
         State(tmp_path / "state.json"),
         baseline_pdf=sunday,
         ocr_enabled=False,
+        allow_backfill=True,
     )
     assert result.swapped
     assert result.changed == [monday_idx["day"][JAN6]]

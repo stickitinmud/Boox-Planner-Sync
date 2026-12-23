@@ -222,7 +222,7 @@ def test_smtp_failure_logged_not_raised_and_continues(tmp_path, capsys):
             raise OSError("connection refused")
         return FakeSmtp(host, port, log)
 
-    days = [make_day(tmp_path), make_day(tmp_path)]
+    days = [make_day(tmp_path), make_day(tmp_path, date=date(2027, 1, 4))]
     sent = deliver_days(make_config(), days, smtp_factory=flaky_factory)
     assert sent == 1  # second day still attempted after the failure
     assert "email delivery failed for 2027-01-03" in capsys.readouterr().err

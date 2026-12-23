@@ -23,7 +23,7 @@ from . import __version__
 from .glyphs import configured_ocr_glyph, glyph_dump, page_glyphs, parse_time_labels
 from .ocr import ocr_disabled, ocr_page
 from .pagemap import derive_page_map
-from .pipeline import process
+from .pipeline import DEFAULT_MAX_DAYS_PER_RUN, FloodGuardError, process
 from .state import State
 from .webdav import Config, Poller, status_line
 
@@ -48,6 +48,14 @@ def main(argv: list[str] | None = None) -> int:
     p_proc.add_argument("--out", default="out")
     p_proc.add_argument("--state", default="state/state.json")
     p_proc.add_argument("--extract-base-url")
+    p_proc.add_argument(
+        "--backfill", action="store_true",
+        help="explicit opt-in: emit historical ink on swap/registration diff",
+    )
+    p_proc.add_argument(
+        "--max-days", type=int, default=DEFAULT_MAX_DAYS_PER_RUN,
+        help=f"flood-guard cap on days emitted in one run (default {DEFAULT_MAX_DAYS_PER_RUN})",
+    )
 
     p_ocr = sub.add_parser("ocr-test", help="show margin glyphs + OCR for one page (calibration)")
     p_ocr.add_argument("planner")
@@ -61,6 +69,14 @@ def main(argv: list[str] | None = None) -> int:
     p_poll.add_argument("--once", action="store_true")
     p_poll.add_argument("--state", default="state/state.json")
     p_poll.add_argument("--work-dir", default="state/work")
+    p_poll.add_argument(
+        "--backfill", action="store_true",
+        help="explicit opt-in for this run: emit historical ink (see BPS_ALLOW_BACKFILL)",
+    )
+    p_poll.add_argument(
+        "--max-days", type=int, default=None,
+        help="flood-guard cap for this run (default BPS_MAX_DAYS_PER_POLL or 10)",
+    )
 
     p_gauth = sub.add_parser(
         "google-auth", help="OAuth installed-app flow -> token file for Google adapter"
@@ -143,15 +159,27 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "process":
-        result = process(
-            Path(args.new_pdf),
-            Path(args.out),
-            State(Path(args.state)),
-            baseline_pdf=Path(args.baseline) if args.baseline else None,
-            extract_base_url=args.extract_base_url,
-        )
+        try:
+            result = process(
+                Path(args.new_pdf),
+                Path(args.out),
+                State(Path(args.state)),
+                baseline_pdf=Path(args.baseline) if args.baseline else None,
+                extract_base_url=args.extract_base_url,
+                allow_backfill=args.backfill,
+                max_days_per_run=args.max_days,
+            )
+        except FloodGuardError as exc:
+            print(str(exc))
+            return 2
         if result.initialized:
             print("initialized baseline; no extracts emitted")
+            if result.suppressed_historical_pages:
+                print(
+                    f"suppressed {result.suppressed_historical_days} historical day(s)/"
+                    f"{result.suppressed_historical_pages} ink page(s); "
+                    "backfill is opt-in (--backfill)"
+                )
         for day in result.days:
             if day.skipped_erasure:
                 print(f"{day.date}: erasure only, existing entry kept")
@@ -231,9 +259,17 @@ def main(argv: list[str] | None = None) -> int:
             level=logging.INFO,
             format="%(asctime)s %(levelname)s %(name)s: %(message)s",
         )
+        if args.backfill:
+            config.allow_backfill = True
+        if args.max_days is not None:
+            config.max_days_per_poll = args.max_days
         poller = Poller(config, State(Path(args.state)), Path(args.work_dir))
         if args.once:
-            result = poller.poll_once()
+            try:
+                result = poller.poll_once()
+            except FloodGuardError as exc:
+                print(str(exc))
+                return 2
             message = "no change" if result is None else f"processed {len(result.days)} day(s)"
             print(status_line(message, config.log_format))
         else:

@@ -68,7 +68,7 @@ from .outbox import (
     required_adapters,
 )
 from .pagemap import PAGEMAP_VERSION, PageMapError
-from .pipeline import RunResult, process
+from .pipeline import DEFAULT_MAX_DAYS_PER_RUN, FloodGuardError, RunResult, process
 from .retention import RetentionConfig, parse_propfind, prune_history, prune_local, prune_webdav
 from .state import State
 
@@ -170,6 +170,14 @@ class Config:
     extract_base_url: str | None = None
     poll_interval: int = 120
     stability_wait: int = 30
+    # Flood guard: max distinct days emitted across ALL planners in
+    # one poll (BPS_MAX_DAYS_PER_POLL, default 10). Over the cap the
+    # planner aborts before sending anything; baseline/ETag do not
+    # advance, so it stays queued. Historical ink on first
+    # registration / template swap is suppressed unless
+    # BPS_ALLOW_BACKFILL=on (explicit opt-in only).
+    max_days_per_poll: int = DEFAULT_MAX_DAYS_PER_RUN
+    allow_backfill: bool = False
     ocr_cmd: str | None = None  # BPS_OCR_CMD; None = tesseract default
     ocr_enabled: bool = True  # BPS_OCR=off (or BPS_OCR_CMD=off/none) disables OCR
     glyph_ocr: str | None = None  # BPS_GLYPH_OCR; None = plus
@@ -318,6 +326,15 @@ class Config:
         extract_base_url = check_url("BPS_EXTRACT_BASE_URL", env.get("BPS_EXTRACT_BASE_URL"))
         poll_interval = parse_int("BPS_POLL_INTERVAL", 120, minimum=1)
         stability_wait = parse_int("BPS_STABILITY_WAIT", 30, minimum=0)
+        max_days_per_poll = parse_int(
+            "BPS_MAX_DAYS_PER_POLL", DEFAULT_MAX_DAYS_PER_RUN, minimum=1
+        )
+        backfill_raw = (env.get("BPS_ALLOW_BACKFILL") or "").strip().lower()
+        if backfill_raw and backfill_raw not in (
+            "on", "off", "true", "false", "1", "0", "yes", "no"
+        ):
+            errors.append("BPS_ALLOW_BACKFILL must be on or off")
+        allow_backfill = backfill_raw in ("on", "true", "1", "yes")
         webdav_retries = parse_int("BPS_WEBDAV_RETRIES", 3, minimum=0)
 
         ocr_switch = (env.get("BPS_OCR") or "").strip().lower()
@@ -346,6 +363,8 @@ class Config:
             extract_base_url=extract_base_url,
             poll_interval=poll_interval,
             stability_wait=stability_wait,
+            max_days_per_poll=max_days_per_poll,
+            allow_backfill=allow_backfill,
             ocr_cmd=env.get("BPS_OCR_CMD") or None,
             ocr_enabled=not ocr_disabled(env=env),
             glyph_ocr=env.get("BPS_GLYPH_OCR") or None,
@@ -708,7 +727,22 @@ class Poller:
         # baseline/profile/etag and their own Extracts/<stem>/ tree.
         single = len(paths) == 1 and not self.config.planner_folders
         prefixes = {} if single else output_prefixes(paths)
+        # Flood guard across planners: one poll emits at most
+        # max_days_per_poll days total, and the same date/UID/route
+        # is delivered once per poll no matter how many planner
+        # variants carry it. Deferred planners keep their ETag, so
+        # they retry next poll (queued, not lost, not flooded).
+        emitted = 0
+        seen_delivery: set = set()
         for path in paths:
+            remaining = self.config.max_days_per_poll - emitted
+            if remaining < 1:
+                self._status(
+                    f"flood guard: per-poll cap {self.config.max_days_per_poll} "
+                    f"day(s) reached; deferring {path} to next poll",
+                    level="error",
+                )
+                continue
             pstate = self.state if single else self.state.for_planner(path)
             try:
                 result = self._poll_planner(
@@ -717,7 +751,15 @@ class Poller:
                     multi=not single,
                     output_prefix=prefixes.get(path),
                     ignore_nonplanner=path in discovered_paths,
+                    max_days=remaining,
+                    seen_delivery=seen_delivery,
                 )
+            except FloodGuardError as exc:
+                errors.append(exc)
+                self._status(f"flood guard: {path}: {exc}", level="error")
+                if single:
+                    raise
+                continue
             except Exception as exc:
                 if single:
                     raise
@@ -726,6 +768,9 @@ class Poller:
                 continue
             if result is not None:
                 results.append(result)
+                emitted += len([d for d in result.days if not d.skipped_erasure]) + len(
+                    result.pages
+                )
         if not results:
             if errors and len(errors) == len(paths):
                 raise errors[0]
@@ -749,6 +794,8 @@ class Poller:
         multi: bool = False,
         output_prefix: str | None = None,
         ignore_nonplanner: bool = False,
+        max_days: int | None = None,
+        seen_delivery: set | None = None,
     ) -> RunResult | None:
         retention = self.config.retention or RetentionConfig()
         etag = self.client.etag(planner_path)
@@ -787,7 +834,11 @@ class Poller:
                 force_work=bool(override and override[0] == "all"),
                 output_prefix=output_prefix,
                 planner_name=planner_path,
+                allow_backfill=self.config.allow_backfill,
+                max_days_per_run=max_days or self.config.max_days_per_poll,
             )
+        except FloodGuardError:
+            raise  # never an ignored non-planner; ETag stays queued
         except (PageMapError, RuntimeError) as exc:
             if not ignore_nonplanner:
                 raise
@@ -803,6 +854,53 @@ class Poller:
                 f"ignoring non-planner PDF in planner folder: {planner_path} ({exc})"
             )
             return None
+        # No duplicate same date/UID/route delivery in one poll:
+        # several planner variants carrying the same ink deliver
+        # once (the 99-email/66-date second-pass flood). First
+        # planner wins delivery; duplicate copies still upload to
+        # their own Extracts/<stem>/ tree and ledger in the outbox
+        # (marked delivered below, since the first copy delivered),
+        # and their baseline advanced in process(), so they do not
+        # re-fire next poll.
+        duplicate_day_ids: set[int] = set()
+        duplicate_page_ids: set[int] = set()
+        if seen_delivery is not None:
+            for day in result.days:
+                if day.skipped_erasure:
+                    continue
+                uids = list(getattr(day, "event_uids", None) or [])
+                keys = {
+                    (day.date.isoformat(), uid, route)
+                    for uid in uids
+                    for route in (day.routes or ["personal"])
+                } or {(day.date.isoformat(), "", route) for route in (day.routes or ["personal"])}
+                if keys and keys <= seen_delivery:
+                    duplicate_day_ids.add(id(day))
+                    self._status(
+                        f"duplicate delivery suppressed this poll: {day.date.isoformat()} "
+                        f"UID(s) {', '.join(uids) or '-'} already delivered "
+                        f"from another planner ({planner_path})"
+                    )
+                    continue
+                seen_delivery |= keys
+            for page in result.pages:
+                key = (
+                    "page",
+                    page.kind,
+                    page.page,
+                    tuple(page.routes or ["personal"]),
+                    tuple((r.get("start", ""), r.get("end", "")) for r in page.ranges),
+                )
+                if key in seen_delivery:
+                    duplicate_page_ids.add(id(page))
+                    self._status(
+                        f"duplicate page delivery suppressed this poll: {page.kind} "
+                        f"page {page.page + 1} ({planner_path})"
+                    )
+                    continue
+                seen_delivery.add(key)
+        deliver_days = [d for d in result.days if id(d) not in duplicate_day_ids]
+        deliver_pages = [pg for pg in result.pages if id(pg) not in duplicate_page_ids]
         email_config = self.config.email
         if override and email_config is not None:
             from dataclasses import replace as _replace
@@ -885,7 +983,7 @@ class Poller:
         try:
             detail = deliver_days_detailed(
                 email_config,
-                result.days,
+                deliver_days,
                 smtp_factory=self.smtp_factory,
                 extract_base_url=self.config.extract_base_url,
                 state=self.state,
@@ -903,8 +1001,8 @@ class Poller:
                         mark_delivered(self.state, key, f"email:{route}")
             _n, google_days, google_pages = sync_google_detailed(
                 self.config.google,
-                result.days,
-                result.pages,
+                deliver_days,
+                deliver_pages,
                 state=self.state,
                 client=self.google_client,
             )
@@ -913,12 +1011,12 @@ class Poller:
                     self.state, f"{output_prefix}:{key}" if output_prefix else key, "google"
                 )
             sync_keep_notes(
-                self.config.google, result.pages, state=self.state, client=self.google_client
+                self.config.google, deliver_pages, state=self.state, client=self.google_client
             )
             for iso in sync_graph_detailed(
                 self.config.graph,
-                result.days,
-                result.pages,
+                deliver_days,
+                deliver_pages,
                 state=self.state,
                 client=self.graph_client,
             ):
@@ -926,7 +1024,7 @@ class Poller:
                     self.state, f"{output_prefix}:{iso}" if output_prefix else iso, "graph"
                 )
             # Graph note pages: delivered markers mean page payload done.
-            for page in result.pages:
+            for page in deliver_pages:
                 if page.kind in ("note", "notes-index") and "work" in page.routes:
                     if not any(
                         entry.get("key") == f"page-{page.page + 1}"
@@ -940,13 +1038,35 @@ class Poller:
                         )
             for iso in sync_caldav_detailed(
                 self.config.caldav,
-                result.days,
+                deliver_days,
                 state=self.state,
                 client=self.caldav_client,
             ):
                 mark_delivered(
                     self.state, f"{output_prefix}:{iso}" if output_prefix else iso, "caldav"
                 )
+            # Duplicate copies: first copy delivered (or queued
+            # once), so their outbox entries count as delivered and
+            # clear normally instead of pinning the server copies.
+            ledger = self.state.data.get("outbox") or {}
+            for day in result.days:
+                if id(day) in duplicate_day_ids:
+                    key = (
+                        f"{output_prefix}:{day.date.isoformat()}"
+                        if output_prefix
+                        else day.date.isoformat()
+                    )
+                    for adapter in (ledger.get(key) or {}).get("required", []):
+                        mark_delivered(self.state, key, adapter)
+            for page in result.pages:
+                if id(page) in duplicate_page_ids:
+                    key = (
+                        f"{output_prefix}:page-{page.page + 1}"
+                        if output_prefix
+                        else f"page-{page.page + 1}"
+                    )
+                    for adapter in (ledger.get(key) or {}).get("required", []):
+                        mark_delivered(self.state, key, adapter)
             self._clear_outbox()
         except Exception as exc:  # adapters already swallow per-item
             print(f"delivery failed: {exc}", file=sys.stderr)
@@ -970,7 +1090,14 @@ class Poller:
         pstate.data.pop("ignored_version", None)
         if multi:
             if result.initialized:
-                self._status(f"registered planner (baseline): {planner_path}")
+                extra = (
+                    f"; suppressed {result.suppressed_historical_days} historical "
+                    f"day(s)/{result.suppressed_historical_pages} ink page(s), "
+                    "no email (backfill is opt-in: BPS_ALLOW_BACKFILL=on)"
+                    if result.suppressed_historical_pages
+                    else ""
+                )
+                self._status(f"registered planner (baseline): {planner_path}{extra}")
             elif result.days or result.pages:
                 self._status(
                     f"processed planner: {planner_path} "

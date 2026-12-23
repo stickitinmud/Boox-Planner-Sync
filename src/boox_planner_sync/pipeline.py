@@ -9,12 +9,20 @@ entry moves instead of duplicating. Erasing ALL ink is the one
 exception: it never deletes the existing entry (a blank page is not an
 explicit delete instruction), and the skip is recorded.
 
-Hot-swap: when the planner template fingerprint changes against an
+Hot-swap / first registration: historical ink is NEVER emitted by
+default. When the planner template fingerprint changes against an
 existing baseline (the old planner was deleted and a different variant
 or year loaded), old and new pages are not comparable, so there is no
-page-by-page diff. The new template is adopted and exactly the pages
-carrying ink in the new file are emitted as a catch-up; a clean new
-file emits nothing. Either way the new file becomes the baseline.
+page-by-page diff: the new file is adopted as the baseline and ink
+already in it is suppressed, exactly like a first registration.
+Emitting that historical ink is a backfill and requires explicit
+opt-in (``allow_backfill=True`` / ``BPS_ALLOW_BACKFILL=on`` /
+``process --backfill``). A per-run cap (default 10 distinct days)
+additionally aborts any run that would emit more days than that --
+baseline/ETag do not advance, so the work stays queued for a later
+poll once the operator raises the cap or opts into backfill. This is
+the flood guard: a template swap, a long-offline planner, or several
+planners registering at once must not email a year of ink.
 """
 
 from __future__ import annotations
@@ -169,6 +177,34 @@ class RunResult:
     # (pagemap.derive_planner_profile); also in manifest and state.
     profile: dict = field(default_factory=dict)
     output_prefix: str = ""
+    # Baseline adopted without emitting historical ink (first
+    # registration or template swap without backfill opt-in).
+    baseline_adopted: bool = False
+    suppressed_historical_days: int = 0
+    suppressed_historical_pages: int = 0
+
+
+DEFAULT_MAX_DAYS_PER_RUN = 10
+
+
+class FloodGuardError(RuntimeError):
+    """Run would emit more days than the per-poll cap; aborted.
+
+    Nothing is emitted and the baseline does not advance, so the
+    change stays queued. Raising the cap / opting into backfill is
+    an explicit operator decision, never automatic.
+    """
+
+    def __init__(self, days: int, cap: int):
+        self.days = days
+        self.cap = cap
+        super().__init__(
+            f"flood guard: {days} day(s) would be emitted in one run, "
+            f"over the per-poll cap of {cap}; nothing sent, baseline/ETag "
+            "not advanced (queued). If this backfill is intended, set "
+            "BPS_ALLOW_BACKFILL=on and raise BPS_MAX_DAYS_PER_POLL, "
+            "or run process --backfill --max-days N."
+        )
 
 
 def extract_url(base_url: str | None, extract_rel: Path) -> str | None:
@@ -610,6 +646,8 @@ def process(
     force_work: bool = False,
     output_prefix: str | None = None,
     planner_name: str | None = None,
+    allow_backfill: bool = False,
+    max_days_per_run: int = DEFAULT_MAX_DAYS_PER_RUN,
 ) -> RunResult:
     """Process *new_pdf* against the stored baseline (or *baseline_pdf*).
 
@@ -653,14 +691,19 @@ def process(
     (stored state, or *baseline_pdf* when given) the new planner is a
     different variant/year and its pages are not diffed against the
     old file page-by-page -- a page-count change is expected, not an
-    error. The new template is adopted and only pages carrying ink
-    in the new file are emitted (catch-up, so ink written before the
-    first sync of the new file is not missed); a clean new file emits
-    nothing. ``RunResult.swapped`` flags the run, and the new file's
+    error. By default the new template is adopted as baseline and
+    ink already in it is suppressed (historical ink is never emailed
+    on registration/swap); only explicit *allow_backfill* emits it
+    as a catch-up. Either way a run emitting more than
+    *max_days_per_run* distinct days aborts with FloodGuardError
+    before emitting anything, leaving the baseline unadvanced.
+    ``RunResult.swapped`` flags the run, and the new file's
     auto-derived profile (``RunResult.profile``) is recorded in the
     manifest and state on every run.
     Advances state only on success.
     """
+    if max_days_per_run < 1:
+        raise ValueError("max_days_per_run must be >= 1")
     today = today or date.today()
     ocr_off = ocr_enabled is False or ocr_disabled(cmd=ocr_cmd)
     if ocr_off:
@@ -723,7 +766,10 @@ def process(
                     )
         if baseline_sigs is None:
             # First run: adopt current file as baseline, emit nothing.
-            result = RunResult(initialized=True, profile=profile, output_prefix=prefix)
+            result = RunResult(
+                initialized=True, profile=profile,
+                output_prefix=prefix, baseline_adopted=True,
+            )
             state.store_baseline(new_sigs, page_map.fingerprint)
             state.record(
                 {
@@ -749,14 +795,75 @@ def process(
         ) or len(baseline_sigs) != len(new_sigs)
         ink_pages: set[int] = set()
         if swapped:
-            # Catch-up: emit only pages carrying ink in the new file.
-            # Ink is annotation ink (the BOOX model); flattened ink
-            # cannot be told from the printed template without a
-            # same-template baseline, so it is not emitted here.
+            # Ink already in the new file is historical. Default:
+            # adopt as baseline, emit none of it (flood guard).
+            # Explicit allow_backfill only: catch-up emits exactly
+            # the ink-carrying pages. Ink is annotation ink (the
+            # BOOX model); flattened ink cannot be told from the
+            # printed template without a same-template baseline.
             ink_pages = {
                 i for i, sig in enumerate(new_sigs) if sig.ink_points > 0 or stroke_rects(doc[i])
             }
+            if not allow_backfill:
+                suppressed_dates = {
+                    page_map.pages[i].date
+                    for i in ink_pages
+                    if i in page_map.pages and page_map.pages[i].date is not None
+                }
+                result = RunResult(
+                    changed=[],
+                    swapped=True,
+                    initialized=True,
+                    profile=profile,
+                    output_prefix=prefix,
+                    baseline_adopted=True,
+                    suppressed_historical_days=len(suppressed_dates),
+                    suppressed_historical_pages=len(ink_pages),
+                )
+                state.data.pop("notes_index", None)
+                state.store_baseline(new_sigs, page_map.fingerprint)
+                state.record(
+                    {
+                        "event": "planner_swapped_baseline",
+                        "at": _now(),
+                        "previous_fingerprint": baseline_fingerprint,
+                        "fingerprint": page_map.fingerprint,
+                        "profile": profile,
+                        "suppressed_historical_days": len(suppressed_dates),
+                        "suppressed_historical_pages": len(ink_pages),
+                        "backfill": False,
+                    }
+                )
+                _write_manifest(out_dir, result)
+                state.save()
+                return result
             changed = sorted(ink_pages)
+        else:
+            changed = changed_pages(baseline_sigs, new_sigs)
+        result = RunResult(changed=changed, swapped=swapped, profile=profile, output_prefix=prefix)
+
+        by_date: dict[date, list[int]] = {}
+        page_changed: list[int] = []
+        for idx in changed:
+            info = page_map.pages.get(idx)
+            if info is None or info.kind == "other":
+                result.unmapped_changed.append(idx)
+                page_changed.append(idx)  # undated fallback extract, flagged
+            elif info.date is None:
+                page_changed.append(idx)
+            else:
+                by_date.setdefault(info.date, []).append(idx)
+
+        # Flood guard, before emitting anything or mutating day
+        # state: too many distinct days in one run aborts the whole
+        # run. Baseline/ETag stay put, so it retries (queued) until
+        # the operator explicitly raises the cap / opts into
+        # backfill. Non-day pages count too: a notes-index flood is
+        # still a flood.
+        emit_units = len(by_date) + len(page_changed)
+        if emit_units > max_days_per_run:
+            raise FloodGuardError(emit_units, max_days_per_run)
+        if swapped:
             # Page-number-keyed records describe the old template's
             # pages; date-keyed state (days, ranges) carries over.
             state.data.pop("notes_index", None)
@@ -775,23 +882,9 @@ def process(
                     ),
                     "profile": profile,
                     "ink_pages": [p + 1 for p in changed],
+                    "backfill": True,
                 }
             )
-        else:
-            changed = changed_pages(baseline_sigs, new_sigs)
-        result = RunResult(changed=changed, swapped=swapped, profile=profile, output_prefix=prefix)
-
-        by_date: dict[date, list[int]] = {}
-        page_changed: list[int] = []
-        for idx in changed:
-            info = page_map.pages.get(idx)
-            if info is None or info.kind == "other":
-                result.unmapped_changed.append(idx)
-                page_changed.append(idx)  # undated fallback extract, flagged
-            elif info.date is None:
-                page_changed.append(idx)
-            else:
-                by_date.setdefault(info.date, []).append(idx)
 
         for d in sorted(by_date):
             # Extract contains ALL of the day's mapped pages that carry ink
@@ -1366,6 +1459,9 @@ def _write_manifest(out_dir: Path, result: RunResult) -> None:
         "output_prefix": result.output_prefix,
         "initialized": result.initialized,
         "swapped": result.swapped,
+        "baseline_adopted": result.baseline_adopted,
+        "suppressed_historical_days": result.suppressed_historical_days,
+        "suppressed_historical_pages": result.suppressed_historical_pages,
         "profile": result.profile,
         "changed_pages": [p + 1 for p in result.changed],
         "unmapped_changed_pages": [p + 1 for p in result.unmapped_changed],

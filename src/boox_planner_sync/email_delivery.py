@@ -591,22 +591,18 @@ def _queue_pending(state, record: dict) -> None:
     if state is None:
         return
     queue = state.data.setdefault("pending_deliveries", [])
+    # One queued record per date/route/cancellation, newest wins:
+    # a flood of revisions of the same UID must not queue a flood
+    # of retry emails for the same event.
     key = (
         record["date"],
-        record["sequence"],
         record.get("route", "personal"),
         bool(record.get("cancellation")),
     )
     queue[:] = [
         r
         for r in queue
-        if (
-            r.get("date"),
-            r.get("sequence"),
-            r.get("route", "personal"),
-            bool(r.get("cancellation")),
-        )
-        != key
+        if (r.get("date"), r.get("route", "personal"), bool(r.get("cancellation"))) != key
     ]
     record = {**record, "attempts": record.get("attempts", 0) + 1}
     queue.append(record)
@@ -625,6 +621,19 @@ def retry_pending_deliveries(
     pending = list(state.data.get("pending_deliveries") or [])
     if not pending:
         return 0
+    # Collapse a pre-existing flooded queue: same date/route/
+    # cancellation (same UID) retries once, highest SEQUENCE wins.
+    collapsed: dict = {}
+    for record in pending:
+        key = (
+            record.get("date"),
+            record.get("route", "personal"),
+            bool(record.get("cancellation")),
+        )
+        prior = collapsed.get(key)
+        if prior is None or record.get("sequence", 0) >= prior.get("sequence", 0):
+            collapsed[key] = record
+    pending = list(collapsed.values())
     state.data["pending_deliveries"] = []
     sent = 0
     for record in pending:
@@ -690,6 +699,7 @@ def _deliver_days(
     if config is None or not config.enabled:
         return 0, detail
     sent = 0
+    seen_jobs: set = set()
     for day in days:
         if day.skipped_erasure:
             continue
@@ -698,6 +708,12 @@ def _deliver_days(
         jobs = [(route, True) for route in getattr(day, "removed_routes", None) or []]
         jobs += [(route, False) for route in getattr(day, "routes", None) or ["personal"]]
         for route, cancellation in jobs:
+            # Same date/UID/route once per delivery run, however
+            # many planner variants produced it.
+            job_key = (day.date.isoformat(), event_uid(day.date), route, cancellation)
+            if job_key in seen_jobs:
+                continue
+            seen_jobs.add(job_key)
             if not config.recipients_for(route):
                 continue
             detail_key = f"cancel:{route}" if cancellation else route

@@ -9,8 +9,40 @@ never cancelled by this tool (one-way sync).
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, time, timedelta
+from typing import Protocol
 
 UID_DOMAIN = "boox-planner-sync"
+
+#: Value of the X-PLANNER-INTENT property on a minus-glyph stub event:
+#: the ink/extract for that hour belongs on the meeting already in the
+#: calendar then, not on a new event.
+ATTACH_INTENT = "attach-existing"
+
+
+class _HourMinute(Protocol):
+    """Structural type for a planner hour row (see glyphs.HourRow)."""
+
+    hour: int
+    minute: int
+
+
+class ExistingEventLookup(Protocol):
+    """Future calendar-lookup interface for the minus glyph. STUB.
+
+    A real implementation (calendar API client, not implemented here
+    and deliberately no network code in this module) would find the
+    event already scheduled at the planner hour so the caller can
+    attach the day's ink/extract to *that* event instead of creating
+    a new one. It returns the existing event's UID, or ``None`` when
+    nothing is scheduled then. The planner hour is floating local
+    wall-clock time; converting it to the calendar's timezone, and
+    deciding whether "at that hour" means starting then or merely
+    covering it, are the implementation's job.
+    """
+
+    def find_existing_event(self, d: date, hour: int) -> str | None:
+        """Return the UID of the event at *hour* on *d*, or None."""
+        ...
 
 
 def event_uid(d: date) -> str:
@@ -47,6 +79,11 @@ def _fold(line: str) -> str:
 
 def _escape(text: str) -> str:
     return text.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n")
+
+
+def _display_time(hour: int, minute: int) -> str:
+    """12-hour display form, e.g. ``1:00 PM``."""
+    return f"{hour % 12 or 12}:{minute:02d} {'AM' if hour < 12 else 'PM'}"
 
 
 def build_ics(
@@ -131,8 +168,7 @@ def build_timed_ics(
     now = now or datetime.now(UTC)
     start = datetime.combine(d, time(hour, minute))
     end = start + timedelta(minutes=duration_minutes)
-    suffix = "AM" if hour < 12 else "PM"
-    display = f"{hour % 12 or 12}:{minute:02d} {suffix}"
+    display = _display_time(hour, minute)
     lines = [
         "BEGIN:VCALENDAR",
         "VERSION:2.0",
@@ -181,10 +217,7 @@ def build_block_ics(
     if end <= start:
         end = start + timedelta(hours=1)
 
-    def disp(h: int, m: int) -> str:
-        return f"{h % 12 or 12}:{m:02d} {'AM' if h < 12 else 'PM'}"
-
-    label = f"{disp(start_hour, start_minute)}-{disp(end.hour, end.minute)}"
+    label = f"{_display_time(start_hour, start_minute)}-{_display_time(end.hour, end.minute)}"
     generic = f"Planner block - {d.isoformat()} {label}"
     summary = title.strip() if title and title.strip() else generic
     description = f"Bracketed time block {label} from planner margin."
@@ -207,4 +240,115 @@ def build_block_ics(
         "END:VEVENT",
         "END:VCALENDAR",
     ]
+    return "\r\n".join(_fold(line) for line in lines) + "\r\n"
+
+
+def attach_event_uid(d: date, hour: int, minute: int = 0) -> str:
+    """Deterministic UID of a minus-glyph attach-intent stub event."""
+    return f"planner-{d.isoformat()}-{hour:02d}{minute:02d}-attach@{UID_DOMAIN}"
+
+
+def _resolve_hour_minute(hour: int | time | _HourMinute, minute: int) -> tuple[int, int]:
+    """Normalise an int hour, a ``time``, or an hour row to (hour, minute).
+
+    *minute* only applies to the int-hour form; passing it alongside a
+    ``time``/hour row that already carries a minute is a caller error.
+    """
+    if isinstance(hour, int):
+        resolved = (hour, minute)
+    elif isinstance(hour, time):
+        if minute:
+            raise ValueError("minute must not be given with a time start")
+        resolved = (hour.hour, hour.minute)
+    else:
+        if minute:
+            raise ValueError("minute must not be given with an hour-row start")
+        resolved = (hour.hour, hour.minute)
+    time(*resolved)  # range-check; raises ValueError like the other builders
+    return resolved
+
+
+def build_attach_ics(
+    d: date,
+    hour: int | time | _HourMinute,
+    minute: int = 0,
+    *,
+    sequence: int = 0,
+    title: str | None = None,
+    description_lines: list[str] | None = None,
+    extract_name: str | None = None,
+    extract_url: str | None = None,
+    existing_event_uid: str | None = None,
+    now: datetime | None = None,
+) -> str:
+    """One-hour VEVENT recording a minus glyph's attach-existing intent.
+
+    STUB / interface only: this does not look up or modify any real
+    calendar event (see :class:`ExistingEventLookup` for the future
+    lookup seam). It emits a self-describing intent record -- marked
+    ``X-PLANNER-INTENT:attach-existing`` -- saying the planner
+    ink/extract for that hour should be attached to the meeting
+    already scheduled then, so a later calendar step (or a human
+    importing the file) can act on it. Importing it as-is creates a
+    placeholder event at that hour, not an attachment.
+
+    *hour* is the planner hour row: an int hour (with *minute*), a
+    ``datetime.time``, or any object with ``hour``/``minute``
+    attributes such as ``glyphs.HourRow``. DTSTART/DTEND are the
+    floating local hour block, like the other timed builders, and
+    the UID is deterministic per date+hour so re-sending with a
+    bumped *sequence* updates the same stub. *title* (OCR of the
+    first line at that hour) is prefixed in SUMMARY so the stub
+    never masquerades as the meeting itself; remaining OCR lines go
+    in DESCRIPTION after the intent note. *extract_name* /
+    *extract_url* identify the ink extract to attach (the URL also
+    becomes ATTACH), and *existing_event_uid*, when a lookup has
+    already matched a meeting, is recorded as
+    X-PLANNER-EXISTING-UID without changing this stub's own UID.
+    """
+    start_hour, start_minute = _resolve_hour_minute(hour, minute)
+    now = now or datetime.now(UTC)
+    start = datetime.combine(d, time(start_hour, start_minute))
+    end = start + timedelta(hours=1)
+    display = _display_time(start_hour, start_minute)
+    clean_title = title.strip() if title and title.strip() else None
+    summary = (
+        f"Attach to existing - {clean_title}"
+        if clean_title
+        else f"Planner attach-existing - {d.isoformat()} {display}"
+    )
+    description = (
+        f"Attach the planner ink/extract for {d.isoformat()} {display} "
+        "to the existing meeting at that hour. Intent only (stub): "
+        "no calendar lookup or attachment has been performed."
+    )
+    if extract_name:
+        description += f"\nExtract: {extract_name}"
+    if extract_url:
+        description += f"\n{extract_url}"
+    if existing_event_uid:
+        description += f"\nExisting event UID: {existing_event_uid}"
+    extra = [line.strip() for line in description_lines or [] if line and line.strip()]
+    if extra:
+        description += "\n" + "\n".join(extra)
+    lines = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//boox-planner-sync//EN",
+        "METHOD:PUBLISH",
+        "BEGIN:VEVENT",
+        f"UID:{attach_event_uid(d, start_hour, start_minute)}",
+        f"SEQUENCE:{sequence}",
+        f"DTSTAMP:{now.strftime('%Y%m%dT%H%M%SZ')}",
+        f"DTSTART:{start.strftime('%Y%m%dT%H%M%S')}",
+        f"DTEND:{end.strftime('%Y%m%dT%H%M%S')}",
+        f"SUMMARY:{_escape(summary)}",
+        f"DESCRIPTION:{_escape(description)}",
+        f"X-PLANNER-INTENT:{ATTACH_INTENT}",
+    ]
+    if existing_event_uid:
+        lines.append(f"X-PLANNER-EXISTING-UID:{_escape(existing_event_uid)}")
+    if extract_url:
+        lines.append(f"ATTACH:{extract_url}")
+    lines += ["END:VEVENT", "END:VCALENDAR"]
     return "\r\n".join(_fold(line) for line in lines) + "\r\n"

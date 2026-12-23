@@ -69,10 +69,13 @@ glyph in the margin strip left of a time label:
 | Glyph | Draw it as | Default action | Status |
 |---|---|---|---|
 | plus `+` | narrow-tall stroke crossing a wide-short stroke | `ocr-create` | implemented: that hour's handwritten block is cropped (300 dpi) and OCR'd; rows without the OCR glyph are never OCR'd |
-| minus `-` | one wide-short stroke | `attach-existing` | record-only: noted in the manifest/state for a later step that attaches the ink to the existing meeting at that hour |
+| minus `-` | one wide-short stroke | `attach-existing` | timed attach-intent ICS (`-attach.ics`, `X-PLANNER-INTENT:attach-existing`) for the existing meeting at that hour; calendar lookup itself is a stub, no Outlook yet |
 | bracket `]` | tall vertical stroke spanning hours, optional horizontal caps top/bottom | `block-time` | timed ICS event blocking start-end hours (snapped to rows), alongside the all-day event; bracketed writing is OCR'd best-effort, first line becomes the event title, rest the description, failure keeps a generic summary |
+| envelope | rectangle with a descending triangle flap | `email-draft` | that hour's block is OCR'd into an email draft via IMAP APPEND to Drafts (off unless `BPS_IMAP_*` set, never auto-sent; future hour noted as scheduled-send for review) |
 | triangle `△` | point-up triangle: two diagonals + base, a chevron over a base, or one closed stroke | `flag-followup` | record-only: noted in the manifest/state as a follow-up flag for that hour |
 | square `□` | one compact, roughly square stroke | `none` | recognised, no action |
+
+A bracket is also a session boundary: notes/reflect pages touched in the same sync are attached to a per-bracket session extract (`extracts/YYYY/MM/YYYY-MM-DD-HHMM.pdf`). Multiple brackets per day each get a timed event and session extract; identical spans dedupe, overlapping/nested spans are all recorded.
 
 Glyph detection is stroke geometry, no OCR involved in telling glyphs
 apart. Every glyph found on a day page is recorded per day in

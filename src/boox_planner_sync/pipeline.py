@@ -16,6 +16,7 @@ from pathlib import Path
 import pymupdf
 
 from .diff import changed_pages, document_signatures
+from .envelope import ImapConfig, append_envelope_draft, page_envelopes
 from .extract import build_extract
 from .glyphs import (
     configured_glyph_actions,
@@ -25,10 +26,25 @@ from .glyphs import (
     parse_time_labels,
     resolve_glyph_actions,
 )
-from .ics import build_block_ics, build_ics, event_uid
-from .ocr import OcrFn, default_ocr, ocr_bracket_rows, ocr_page
+from .ics import build_attach_ics, build_block_ics, build_ics, event_uid
+from .ocr import OcrFn, default_ocr, ocr_bracket_rows, ocr_page, ocr_row
 from .pagemap import PageMap, derive_page_map, planner_fingerprint
 from .state import State
+
+
+@dataclass
+class SessionResult:
+    """One bracket-delimited session extract for a day.
+
+    ``start``/``end`` are 24-hour ``HH:MM`` (matching the extract
+    filename); ``pages`` are 0-based planner pages, day page first.
+    """
+
+    date: date
+    start: str
+    end: str
+    extract_path: Path
+    pages: list[int]
 
 
 @dataclass
@@ -45,6 +61,11 @@ class DayResult:
     # [{"glyph": ..., "hour": "1:00 PM", "action": ...}] for the day page
     glyph_actions: list[dict] = field(default_factory=list)
     timed_ics_paths: list[Path] = field(default_factory=list)
+    # Per-bracket session extracts (see SessionResult); the flat path
+    # list mirrors timed_ics_paths so uploaders can splat it directly.
+    sessions: list[SessionResult] = field(default_factory=list)
+    session_extract_paths: list[Path] = field(default_factory=list)
+    email_drafts_appended: int = 0
 
 
 @dataclass
@@ -75,6 +96,17 @@ def extract_url(base_url: str | None, extract_rel: Path) -> str | None:
     return f"{base}/{rel}"
 
 
+def _session_record(session: SessionResult, out_dir: Path) -> dict:
+    """JSON record for manifest/state; pages 1-based, path relative."""
+    return {
+        "date": session.date.isoformat(),
+        "start": session.start,
+        "end": session.end,
+        "extract": session.extract_path.relative_to(out_dir).as_posix(),
+        "pages": [p + 1 for p in session.pages],
+    }
+
+
 def _get_page_map(doc: pymupdf.Document, state: State) -> PageMap:
     fingerprint = planner_fingerprint(doc)
     cached = state.cached_page_map(fingerprint)
@@ -95,6 +127,8 @@ def process(
     ocr_cmd: str | None = None,
     glyph_ocr: str | None = None,
     glyph_actions: str | dict | None = None,
+    imap_config: ImapConfig | None = None,
+    imap_factory=None,
 ) -> RunResult:
     """Process *new_pdf* against the stored baseline (or *baseline_pdf*).
 
@@ -111,6 +145,18 @@ def process(
     first line titles the timed block event, rest go in its
     description, failure keeps the generic summary. An explicit *glyph_ocr* /
     ``BPS_GLYPH_OCR`` overrides which glyph gates OCR, as before.
+    A bracket is also a session boundary: when a day has block-time
+    bracket(s) and this sync touched that day's notes/reflect pages
+    (still carrying ink), each bracket additionally gets a flattened
+    session extract at ``extracts/YYYY/MM/YYYY-MM-DD-HHMM.pdf``
+    (HHMM = bracket start) holding the day schedule page plus the
+    touched notes/reflect pages. With multiple brackets the same
+    touched pages are attached to every bracket's extract - the sync
+    cannot tell which session a notes page belongs to. The day
+    extract, all-day ICS and timed bracket ICS are unchanged.
+    Sessions are exposed as ``DayResult.sessions`` /
+    ``session_extract_paths`` and recorded in the manifest and state
+    as ``{date, start, end, extract, pages}``.
     Advances state only on success.
     """
     if ocr_fn is None and ocr_cmd is not None:
@@ -195,12 +241,29 @@ def process(
             ocr_path: Path | None = None
             glyph_records: list[dict] = []
             brackets = []  # (glyph, ocr_lines) per bracket
+            minus_glyphs = []
+            envelope_glyphs = []
             day_page = next((p for p in day_pages if p.kind == "day"), None)
             if day_page is not None:
                 page = doc[day_page.page]
                 rows = parse_time_labels(page)
                 glyphs = page_glyphs(page, rows)
+                # Envelopes claim their strokes first: their outline/flap
+                # strokes would otherwise read as minus/square/triangle.
+                envelope_glyphs = page_envelopes(page, rows)
+                if envelope_glyphs:
+                    claimed = [r for g in envelope_glyphs for r in g.rects]
+                    glyphs = [
+                        g
+                        for g in glyphs
+                        if not any(r.intersects(c) for r in g.rects for c in claimed)
+                    ] + envelope_glyphs
                 glyph_records = glyph_action_records(glyphs, actions_map)
+                minus_glyphs = [
+                    g
+                    for g in glyphs
+                    if g.kind == "minus" and actions_map.get("minus") == "attach-existing"
+                ]
                 brackets = [
                     (
                         g,
@@ -253,6 +316,79 @@ def process(
                     )
                 )
                 timed_ics_paths.append(tp)
+            for g in minus_glyphs:
+                tp = out_dir / "ics" / f"{d}-{g.row.hour:02d}{g.row.minute:02d}-attach.ics"
+                tp.write_text(
+                    build_attach_ics(
+                        d,
+                        g.row,
+                        sequence=day_state["sequence"],
+                        extract_name=extract_rel.name,
+                        extract_url=url,
+                    )
+                )
+                timed_ics_paths.append(tp)
+            # Envelope glyph: OCR that hour's block into an email DRAFT
+            # (IMAP APPEND, off unless BPS_IMAP_* configured, never sent).
+            email_drafts_appended = 0
+            if envelope_glyphs and actions_map.get("envelope") == "email-draft":
+                cfg = imap_config if imap_config is not None else ImapConfig.from_env()
+                if cfg.enabled:
+                    page = doc[day_page.page]
+                    for g in envelope_glyphs:
+                        try:
+                            text = ocr_row(page, g.row, ocr_fn)
+                        except Exception:
+                            text = ""
+                        if append_envelope_draft(
+                            cfg,
+                            [text] if text else [],
+                            planner_date=d,
+                            row=g.row,
+                            imap_factory=imap_factory,
+                        ):
+                            email_drafts_appended += 1
+
+            # Session grouping: bracket(s) + notes/reflect touched in
+            # this same sync -> one extract per bracket, day page plus
+            # the touched notes/reflect pages (same pages for every
+            # bracket). Brackets are read from the current day page, so
+            # a bracket drawn in an earlier sync still bounds a session
+            # whose notes arrive later; a bracket with no notes/reflect
+            # touched this sync emits no session extract.
+            sessions: list[SessionResult] = []
+            touched_aux = [
+                p.page
+                for p in day_pages
+                if p.kind in ("notes", "reflect")
+                and p.page in by_date[d]
+                and new_sigs[p.page].ink_points > 0
+            ]
+            if brackets and touched_aux and day_page is not None:
+                session_pages = [day_page.page, *touched_aux]
+                for g, _bracket_lines in brackets:
+                    start = f"{g.row.hour:02d}:{g.row.minute:02d}"
+                    session_rel = (
+                        Path("extracts")
+                        / f"{d:%Y}"
+                        / f"{d:%m}"
+                        / f"{d}-{g.row.hour:02d}{g.row.minute:02d}.pdf"
+                    )
+                    sessions.append(
+                        SessionResult(
+                            date=d,
+                            start=start,
+                            end=f"{g.end_row.hour:02d}:{g.end_row.minute:02d}",
+                            extract_path=build_extract(doc, session_pages, out_dir / session_rel),
+                            pages=list(session_pages),
+                        )
+                    )
+            session_records = [_session_record(s, out_dir) for s in sessions]
+            if session_records:
+                # Latest emitted set wins; a later sync emitting no
+                # session leaves the previous extracts on record
+                # (one-way: nothing is deleted or shrunk).
+                day_state["sessions"] = session_records
 
             result.days.append(
                 DayResult(
@@ -266,6 +402,9 @@ def process(
                     ocr_lines=ocr_lines,
                     glyph_actions=glyph_records,
                     timed_ics_paths=timed_ics_paths,
+                    sessions=sessions,
+                    session_extract_paths=[s.extract_path for s in sessions],
+                    email_drafts_appended=email_drafts_appended,
                 )
             )
             state.record(
@@ -277,6 +416,7 @@ def process(
                     "pages": [p + 1 for p in page_numbers],
                     "ocr_lines": ocr_lines,
                     "glyph_actions": glyph_records,
+                    "sessions": session_records,
                     "at": _now(),
                 }
             )
@@ -308,6 +448,8 @@ def _write_manifest(out_dir: Path, result: RunResult) -> None:
                 "ocr_lines": d.ocr_lines,
                 "glyph_actions": d.glyph_actions,
                 "timed_ics": [p.name for p in d.timed_ics_paths],
+                "sessions": [_session_record(s, out_dir) for s in d.sessions],
+                "email_drafts_appended": d.email_drafts_appended,
             }
             for d in result.days
         ],

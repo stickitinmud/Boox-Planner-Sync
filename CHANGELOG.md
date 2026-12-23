@@ -2,6 +2,15 @@
 
 ## Unreleased (0.2.0 sprint)
 
+- Wave 2 glyphs: multiple brackets per day (identical spans dedupe,
+  overlapping/nested recorded, caps assigned per bracket); bracket
+  session grouping (notes/reflect touched in the same sync attach to
+  a per-bracket session extract, uploaded with the day outputs);
+  envelope glyph OCRs its hour block into an IMAP Drafts email draft
+  (off unless configured, never auto-sent, future hour noted as
+  scheduled-send); minus emits an attach-intent timed ICS stub for
+  the existing meeting at that hour (no calendar lookup yet).
+
 - Bracket title: writing inside a corner bracket is OCR'd
   best-effort; first line titles the timed block event, remaining
   lines go in the description, OCR failure keeps generic summary.

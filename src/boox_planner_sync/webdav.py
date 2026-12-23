@@ -367,7 +367,13 @@ class Poller:
         for day in result.days:
             if day.skipped_erasure:
                 continue
-            for local in (day.extract_path, day.ics_path, day.ocr_path, *day.timed_ics_paths):
+            for local in (
+                day.extract_path,
+                day.ics_path,
+                day.ocr_path,
+                *day.timed_ics_paths,
+                *day.session_extract_paths,
+            ):
                 if local is not None:
                     rel = local.relative_to(out_dir).as_posix()
                     self.client.upload(local, f"{self.config.output_path}/{rel}")

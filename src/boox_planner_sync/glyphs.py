@@ -11,7 +11,8 @@ is a signal, and telling glyphs apart is pure stroke geometry -- no OCR:
   available -- one/two strokes tracing the three corners
 - square   = one compact, roughly square stroke (checkbox-style)
 - bracket  = tall vertical stroke spanning hours, optional caps:
-  block that time as an appointment (start/end snapped to rows)
+  block that time as an appointment (start/end snapped to rows);
+  several per day are fine, identical spans dedupe to one
 
 Glyph-to-action mapping is configurable (``BPS_GLYPH_ACTIONS``, e.g.
 ``plus=ocr-create,minus=attach-existing,triangle=flag-followup``)
@@ -35,16 +36,24 @@ from dataclasses import dataclass, field
 
 import pymupdf
 
-GLYPH_KINDS = ("plus", "minus", "triangle", "square", "bracket")
+GLYPH_KINDS = ("plus", "minus", "triangle", "square", "bracket", "envelope")
 DEFAULT_GLYPH_OCR = "plus"
 
-GLYPH_ACTIONS = ("ocr-create", "attach-existing", "flag-followup", "block-time", "none")
+GLYPH_ACTIONS = (
+    "ocr-create",
+    "attach-existing",
+    "flag-followup",
+    "block-time",
+    "email-draft",
+    "none",
+)
 DEFAULT_GLYPH_ACTIONS = {
     "plus": "ocr-create",
     "minus": "attach-existing",
     "triangle": "flag-followup",
     "square": "none",
     "bracket": "block-time",
+    "envelope": "email-draft",
 }
 
 # "8 AM", "12 PM" (spans may split number and AM/PM; lines are rejoined
@@ -494,6 +503,116 @@ def _find_triangles(
     return triangles
 
 
+@dataclass
+class _BracketCandidate:
+    index: int  # position in the rects list
+    rect: pymupdf.Rect  # the tall vertical stroke
+    start: HourRow
+    end: HourRow
+
+    @property
+    def span(self) -> tuple[int, int, int, int]:
+        return (self.start.hour, self.start.minute, self.end.hour, self.end.minute)
+
+    @property
+    def sort_key(self) -> tuple:
+        # Span first, then leftmost vertical: keeper choice and glyph
+        # order never depend on annotation order in the file.
+        return (
+            self.start.center_y,
+            self.end.center_y,
+            (self.rect.x0 + self.rect.x1) / 2,
+            self.rect.y0,
+            self.rect.x0,
+            self.index,
+        )
+
+
+def _find_brackets(
+    margin: list[int],
+    rects: list[pymupdf.Rect],
+    rows: list[HourRow],
+    spacing: float,
+) -> tuple[list[Glyph], set[int]]:
+    """Bracket glyphs from tall margin verticals, plus consumed strokes.
+
+    Multiple brackets per day are independent glyphs. Overlapping or
+    nested brackets with distinct spans are all recorded, never
+    merged: each is a deliberate block, and merging would silently
+    drop one. Brackets snapping to the identical start/end rows are
+    deduped to one (a double-drawn or retraced vertical is one
+    appointment, and downstream it would collide on the same event
+    identity anyway); the leftmost vertical is kept. Deduped
+    verticals and their caps are still consumed, so a retrace never
+    leaks stray minus glyphs.
+
+    A horizontal stroke is a cap when it sits at a bracket's top or
+    bottom height and horizontally touches (or nearly touches) that
+    bracket's vertical; a minus further away in x stays a minus.
+    Each cap is assigned to exactly one bracket -- the nearest end,
+    then the vertical nearest a cap endpoint, which is how a cap is
+    drawn -- considering deduped candidates too, with the cap
+    landing on the kept bracket of that span. Caps are optional and
+    unlimited per end, so shared or double-drawn caps cannot split
+    or duplicate a bracket.
+    """
+    candidates: list[_BracketCandidate] = []
+    for i in margin:
+        r = rects[i]
+        if not (_is_vertical(r) and r.height >= 1.5 * spacing):
+            continue
+        start = _nearest_row(rows, r.y0)
+        end = _nearest_row(rows, r.y1)
+        if start is None or end is None or end.center_y <= start.center_y:
+            continue
+        candidates.append(_BracketCandidate(index=i, rect=r, start=start, end=end))
+    if not candidates:
+        return [], set()
+    candidates.sort(key=lambda c: c.sort_key)
+
+    keeper_by_span: dict[tuple[int, int, int, int], _BracketCandidate] = {}
+    for candidate in candidates:
+        keeper_by_span.setdefault(candidate.span, candidate)
+    keepers = sorted(keeper_by_span.values(), key=lambda c: c.sort_key)
+    caps_by_keeper: dict[int, list[pymupdf.Rect]] = {c.index: [] for c in keepers}
+    used = {c.index for c in candidates}
+
+    for j in margin:
+        if j in used or not _is_horizontal(rects[j]):
+            continue
+        cap = rects[j]
+        cap_cy = (cap.y0 + cap.y1) / 2
+        best: tuple[tuple, _BracketCandidate] | None = None
+        for candidate in candidates:
+            v = candidate.rect
+            gap = max(v.x0 - cap.x1, cap.x0 - v.x1, 0.0)
+            if gap > 8:
+                continue  # not touching this vertical: not its cap
+            dy = min(abs(cap_cy - v.y0), abs(cap_cy - v.y1))
+            if dy > 8:
+                continue
+            vx = (v.x0 + v.x1) / 2
+            endpoint = min(abs(cap.x0 - vx), abs(cap.x1 - vx))
+            score = (dy, endpoint, gap, candidate.sort_key)
+            if best is None or score < best[0]:
+                best = (score, candidate)
+        if best is not None:
+            used.add(j)
+            keeper = keeper_by_span[best[1].span]
+            caps_by_keeper[keeper.index].append(cap)
+
+    glyphs = []
+    for keeper in keepers:
+        caps = sorted(
+            caps_by_keeper[keeper.index],
+            key=lambda c: ((c.y0 + c.y1) / 2, c.x0, c.x1, c.y0),
+        )
+        glyphs.append(
+            Glyph(kind="bracket", row=keeper.start, rects=[keeper.rect, *caps], end_row=keeper.end)
+        )
+    return glyphs, used
+
+
 def detect_glyphs(
     rects: list[pymupdf.Rect],
     rows: list[HourRow],
@@ -518,25 +637,9 @@ def detect_glyphs(
     glyphs: list[Glyph] = []
     used: set[int] = set()
     spacing = statistics.median(r.spacing for r in rows)
-    for i in margin:
-        r = rects[i]
-        if _is_vertical(r) and (r.y1 - r.y0) >= 1.5 * spacing:
-            start = _nearest_row(rows, r.y0)
-            end = _nearest_row(rows, r.y1)
-            if start is None or end is None:
-                continue
-            cluster = [r]
-            used.add(i)
-            for j in margin:  # optional horizontal caps at top/bottom
-                c = rects[j]
-                if (
-                    j not in used
-                    and _is_horizontal(c)
-                    and (abs((c.y0 + c.y1) / 2 - r.y0) <= 8 or abs((c.y0 + c.y1) / 2 - r.y1) <= 8)
-                ):
-                    cluster.append(c)
-                    used.add(j)
-            glyphs.append(Glyph(kind="bracket", row=start, rects=cluster, end_row=end))
+    bracket_glyphs, bracket_used = _find_brackets(margin, rects, rows, spacing)
+    glyphs.extend(bracket_glyphs)
+    used.update(bracket_used)
     for combo in _find_triangles([i for i in margin if i not in used], rects, strokes):
         used.update(combo)
         cluster = [rects[i] for i in combo]
@@ -589,7 +692,15 @@ def detect_glyphs(
         if row is not None:
             glyphs.append(Glyph(kind="square", row=row, rects=[s]))
 
-    glyphs.sort(key=lambda g: (g.row.center_y, g.kind))
+    # End-row tiebreak: same-start nested brackets order shortest
+    # first, deterministically, regardless of annotation order.
+    glyphs.sort(
+        key=lambda g: (
+            g.row.center_y,
+            g.kind,
+            g.end_row.center_y if g.end_row is not None else g.row.center_y,
+        )
+    )
     return glyphs
 
 

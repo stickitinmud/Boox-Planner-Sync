@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Bracket extrapolation 7:30 AM-10:00 PM, May/August shift.**
+  Bracket endpoints may extrapolate past the printed hour labels
+  at quarter-hour precision inside a bounded window (7:30 AM to
+  10:00 PM on the 8 AM-8 PM months-on-side dailycal; the
+  right-hand variant's gutter left of the labels is the bracket
+  strip). Previously the nearest-row gate dropped 7:30 AM starts
+  and 9:15-10:00 PM ends entirely. Tight extrapolated brackets
+  work too, endpoints outside the window reject the bracket and
+  consume its caps (no spurious minus), and a circled-X beside an
+  extrapolated span routes it. Per-page geometry wins: May/August
+  pages print the schedule 2.36 pt higher, and median-map
+  fallback rows are aligned to the page's shift before filling
+  obscured labels. Synthetic ink on measured geometry; real-ink
+  verification on the right-hand variant pending.
+
 - **Blank touched pages, provenance dedupe.** A touched/erased
   page with zero ink and no prior emitted entry creates no new
   entry (no extract, ICS, or email); revision/cancel handling

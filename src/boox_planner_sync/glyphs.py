@@ -105,6 +105,15 @@ for _d in [
     register_detector(_d)
 DEFAULT_GLYPH_OCR = "plus"
 
+# Bracket endpoints may extrapolate past the printed hour labels at
+# quarter-hour precision, but only inside this window: on the
+# months-on-side dailycal layout (printed 8:00 AM-8:00 PM, gutter
+# left of the labels on the right-hand variant) that is 7:30 AM to
+# 10:00 PM. Printed rows outside the window still count; the window
+# only bounds the extrapolation, it never shrinks the printed range.
+BRACKET_EARLIEST_MINUTES = 7 * 60 + 30
+BRACKET_LATEST_MINUTES = 22 * 60
+
 GLYPH_ACTIONS = (
     "ocr-create",
     "attach-existing",
@@ -365,7 +374,35 @@ def parse_time_labels(page: pymupdf.Page, fallback: list[HourRow] | None = None)
     rows.sort(key=lambda r: r.center_y)
     if fallback:
         have = {(r.hour, r.minute) for r in rows}
-        rows += [r for r in fallback if (r.hour, r.minute) not in have]
+        # Align fallback rows to THIS page before filling gaps: some
+        # months print the whole schedule shifted (May/August on the
+        # months-on-side dailycal sit 2.36 pt higher), and an
+        # unshifted median-map row mixed into a shifted page is
+        # ~5 minutes off -- enough to break quarter-hour snapping.
+        # The page's own labels are the truth; fallback inherits
+        # their median offset.
+        fallback_by_time = {(r.hour, r.minute): r for r in fallback}
+        common = [
+            (r, fallback_by_time[(r.hour, r.minute)])
+            for r in rows
+            if (r.hour, r.minute) in fallback_by_time
+        ]
+        dx = (
+            statistics.median(a.label_rect.x0 - b.label_rect.x0 for a, b in common)
+            if common
+            else 0.0
+        )
+        dy = statistics.median(a.center_y - b.center_y for a, b in common) if common else 0.0
+        for r in fallback:
+            if (r.hour, r.minute) in have:
+                continue
+            rect = pymupdf.Rect(
+                r.label_rect.x0 + dx,
+                r.label_rect.y0 + dy,
+                r.label_rect.x1 + dx,
+                r.label_rect.y1 + dy,
+            )
+            rows.append(replace(r, label_rect=rect, center_y=r.center_y + dy))
         rows.sort(key=lambda r: r.center_y)
     if len(rows) >= 2:
         spacing = statistics.median(
@@ -451,32 +488,24 @@ def snap_to_quarter_hour(total_minutes: float) -> int:
     return int(round(total_minutes / 15) * 15)
 
 
-def _snap_bracket_endpoint(y: float, rows: list[HourRow]) -> HourRow | None:
-    """Quarter-hour row for a long bracket's endpoint at height *y*.
+def _bracket_window(rows: list[HourRow]) -> tuple[int, int]:
+    """Earliest/latest bracket endpoint, minutes since midnight.
 
-    Time is interpolated linearly between row centres (extrapolated
-    past the ends at the row spacing), then quarter-snapped. The
-    returned row's centre is the snapped time's height, so masking
-    and OCR row selection stay consistent with the event times.
+    Extrapolation past the printed labels is bounded by
+    BRACKET_EARLIEST/LATEST_MINUTES (7:30 AM-10:00 PM on the
+    8 AM-8 PM dailycal); printed rows beyond that still count.
     """
-    if not rows:
-        return None
-    spacing = statistics.median(r.spacing for r in rows)
-    minutes_per_pt = 60.0 / spacing if spacing else 0.0
-    anchor = min(rows, key=lambda r: abs(r.center_y - y))
-    # Caps sit above the row centre they enclose (~0.35 spacing on
-    # the real device), so correct for that before reading a minute.
-    raw = anchor.hour * 60 + anchor.minute + (y + 0.35 * spacing - anchor.center_y) * minutes_per_pt
-    snapped = snap_to_quarter_hour(raw)
-    if abs(raw - snapped) > 5:
-        return None  # endpoint carries no clear quarter signal
-    if not 0 <= snapped < 24 * 60:
-        return None
-    center_y = anchor.center_y + (snapped - (anchor.hour * 60 + anchor.minute)) / minutes_per_pt
+    printed = [r.hour * 60 + r.minute for r in rows]
+    return min(min(printed), BRACKET_EARLIEST_MINUTES), max(max(printed), BRACKET_LATEST_MINUTES)
+
+
+def _row_at_minutes(anchor: HourRow, minutes: int, spacing: float) -> HourRow:
+    """Synthetic row for *minutes*, extrapolated from *anchor*."""
+    center_y = anchor.center_y + (minutes - (anchor.hour * 60 + anchor.minute)) * spacing / 60.0
     return replace(
         anchor,
-        hour=snapped // 60,
-        minute=snapped % 60,
+        hour=minutes // 60,
+        minute=minutes % 60,
         center_y=center_y,
         label_rect=pymupdf.Rect(
             anchor.label_rect.x0,
@@ -485,6 +514,58 @@ def _snap_bracket_endpoint(y: float, rows: list[HourRow]) -> HourRow | None:
             center_y + anchor.label_rect.height / 2,
         ),
     )
+
+
+def _snap_bracket_endpoint(y: float, rows: list[HourRow]) -> HourRow | None:
+    """Quarter-hour row for a bracket's endpoint at height *y*.
+
+    Time is interpolated linearly between row centres (extrapolated
+    past the ends at the row spacing, inside the bracket window),
+    then quarter-snapped. The returned row's centre is the snapped
+    time's height, so masking and OCR row selection stay consistent
+    with the event times. Per-page rows carry any month shift
+    (May/August print 2.36 pt higher), so extrapolation from them
+    inherits the shift; a median-map fallback is aligned to the
+    page in parse_time_labels before it reaches here.
+    """
+    if not rows:
+        return None
+    spacing = statistics.median(r.spacing for r in rows)
+    if not spacing:
+        return None
+    minutes_per_pt = 60.0 / spacing
+    anchor = min(rows, key=lambda r: abs(r.center_y - y))
+    # Caps sit above the row centre they enclose (~0.35 spacing on
+    # the real device), so correct for that before reading a minute.
+    raw = anchor.hour * 60 + anchor.minute + (y + 0.35 * spacing - anchor.center_y) * minutes_per_pt
+    snapped = snap_to_quarter_hour(raw)
+    if abs(raw - snapped) > 5:
+        return None  # endpoint carries no clear quarter signal
+    earliest, latest = _bracket_window(rows)
+    if not earliest <= snapped <= latest:
+        return None  # outside the extrapolation window: not a bracket
+    return _row_at_minutes(anchor, snapped, spacing)
+
+
+def _extrapolated_row(y: float, rows: list[HourRow]) -> HourRow | None:
+    """Quarter-hour row for a glyph CENTRE at height *y*.
+
+    For routing glyphs beside an extrapolated bracket (a circled-X
+    at 9:30 PM next to an 8-10 PM bracket): no cap offset, the
+    centre is the time. Inside the bracket window only.
+    """
+    if not rows:
+        return None
+    spacing = statistics.median(r.spacing for r in rows)
+    if not spacing:
+        return None
+    anchor = min(rows, key=lambda r: abs(r.center_y - y))
+    raw = anchor.hour * 60 + anchor.minute + (y - anchor.center_y) * 60.0 / spacing
+    snapped = snap_to_quarter_hour(raw)
+    earliest, latest = _bracket_window(rows)
+    if not earliest <= snapped <= latest:
+        return None
+    return _row_at_minutes(anchor, snapped, spacing)
 
 
 def _is_vertical(rect: pymupdf.Rect) -> bool:
@@ -839,6 +920,7 @@ def _find_brackets(
         return any(t != b for t in top for b in bottom)
 
     candidates: list[_BracketCandidate] = []
+    rejected: set[int] = set()  # bracket-shaped, endpoint invalid: consume, emit nothing
 
     def _add(indices: tuple[int, ...], r: pymupdf.Rect, caps_built_in: bool = False) -> None:
         # Small single-hour bracket drawn tight (real device: ~0.6
@@ -856,21 +938,20 @@ def _find_brackets(
             return
         start = _nearest_row(rows, r.y0)
         end = _nearest_row(rows, r.y1)
-        if start is None or end is None:
-            return
-        if end.center_y <= start.center_y:
-            # Tight bracket: bottom cap still above the next row's
-            # centre, so nearest-row snapping collapses the span.
-            # A proven bracket spans at least to the next hour row.
-            following = [row for row in rows if row.center_y > start.center_y]
-            if not following:
-                return
-            end = following[0]
-        if r.height >= 1.2 * spacing:
-            # Long bracket: endpoints are deliberate, snap them to
-            # the nearest quarter hour (4:30-5:45 works). Tight
-            # single-hour brackets keep row snapping -- their caps
-            # enclose the row and carry no minute information.
+        # Quarter-hour endpoints decide whenever row snapping cannot:
+        # a long bracket (endpoints are deliberate, 4:30-5:45 works),
+        # an endpoint extrapolated past the printed labels (7:30 AM
+        # start / 9:15-10:00 PM end on the 8 AM-8 PM dailycal, where
+        # _nearest_row's 0.75-spacing gate used to drop the whole
+        # bracket), or a tight span row-snapping collapses. Tight
+        # in-range brackets keep row snapping -- their caps enclose
+        # the row and carry no minute information.
+        if (
+            r.height >= 1.2 * spacing
+            or start is None
+            or end is None
+            or end.center_y <= start.center_y
+        ):
             q_start = _snap_bracket_endpoint(r.y0, rows)
             q_end = _snap_bracket_endpoint(r.y1, rows)
             if (
@@ -879,6 +960,28 @@ def _find_brackets(
                 and (q_end.hour, q_end.minute) > (q_start.hour, q_start.minute)
             ):
                 start, end = q_start, q_end
+
+        def _reject() -> None:
+            # Bracket-shaped but unusable (endpoint outside the
+            # window): consume spine + caps so a cap never leaks
+            # out as a spurious minus glyph.
+            if has_caps or r.height >= 1.5 * spacing:
+                rejected.update(indices)
+                rejected.update(_cap_indices(r, r.y0))
+                rejected.update(_cap_indices(r, r.y1))
+
+        if start is None or end is None:
+            _reject()
+            return  # endpoint outside the bracket window
+        if end.center_y <= start.center_y:
+            # Tight bracket: bottom cap still above the next row's
+            # centre, so nearest-row snapping collapses the span.
+            # A proven bracket spans at least to the next hour row.
+            following = [row for row in rows if row.center_y > start.center_y]
+            if not following:
+                _reject()
+                return
+            end = following[0]
         candidates.append(
             _BracketCandidate(index=indices[0], rect=r, start=start, end=end, indices=indices)
         )
@@ -920,7 +1023,7 @@ def _find_brackets(
                 continue
             _add(tuple(combo), union)
     if not candidates:
-        return [], set()
+        return [], rejected
     candidates.sort(key=lambda c: c.sort_key)
 
     keeper_by_span: dict[tuple[int, int, int, int], _BracketCandidate] = {}
@@ -928,7 +1031,7 @@ def _find_brackets(
         keeper_by_span.setdefault(candidate.span, candidate)
     keepers = sorted(keeper_by_span.values(), key=lambda c: c.sort_key)
     caps_by_keeper: dict[int, list[pymupdf.Rect]] = {c.index: [] for c in keepers}
-    used = {i for c in candidates for i in c.indices}
+    used = {i for c in candidates for i in c.indices} | rejected
 
     for j in cap_pool:
         if j in used or not _is_horizontal(rects[j]):
@@ -1352,20 +1455,27 @@ def detect_glyphs(
     # overlapping the label/writing edge still counts (circle-x only
     # there -- see _find_routing_glyphs), so the pool reaches into
     # the writing area's left edge.
+    # Routing glyphs may sit beside an extrapolated bracket endpoint
+    # (circled-X at 9:30 PM), so the pool spans the bracket window,
+    # not just the printed rows.
+    earliest, latest = _bracket_window(rows)
+    pool_top = _row_at_minutes(rows[0], earliest, spacing).center_y - spacing
+    pool_bottom = _row_at_minutes(rows[-1], latest, spacing).center_y + spacing
     routing_pool = [
         i
         for i, r in enumerate(rects)
         if i not in used
         and r.x0 <= label_x1 + 12
         and r.x1 <= label_x1 + 48
-        and rows[0].center_y - spacing <= (r.y0 + r.y1) / 2 <= rows[-1].center_y + spacing
+        and pool_top <= (r.y0 + r.y1) / 2 <= pool_bottom
     ]
     routing, routing_used = _find_routing_glyphs(routing_pool, rects, strokes, margin_x=margin_x)
     used.update(routing_used)
     for kind, combo in routing:
         cluster = [rects[i] for i in combo]
         u = _union(cluster)
-        row = _nearest_row(rows, (u.y0 + u.y1) / 2)
+        cy = (u.y0 + u.y1) / 2
+        row = _nearest_row(rows, cy) or _extrapolated_row(cy, rows)
         if row is not None:
             glyphs.append(Glyph(kind=kind, row=row, rects=cluster))
     bracket_pool = [

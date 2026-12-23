@@ -61,6 +61,22 @@ Session grouping is action-based too: any `block-time` glyph bounds
 a session, and notes/reflect pages touched in the same sync attach
 to its session extract, whatever shape the glyph was.
 
+## Bracket endpoints past the printed labels
+
+Long brackets snap endpoints to the quarter hour. Endpoints may
+extrapolate past the printed hour labels inside a bounded window -
+7:30 AM to 10:00 PM on the months-on-side dailycal (printed
+8:00 AM-8:00 PM; the right-hand variant leaves a gutter left of the
+labels for the `[`). Tight extrapolated brackets (7:30-8:30 AM,
+9:00-10:00 PM) work too; endpoints outside the window reject the
+bracket and consume its caps, so no spurious minus leaks out. A
+circled-X beside an extrapolated span (e.g. 9:30 PM) routes it.
+Per-page label geometry is authoritative: May/August dailycal
+pages print the schedule 2.36 pt higher, and median-map fallback
+rows are aligned to the page's own shift before filling gaps.
+Verified on measured page geometry with synthetic ink; real-ink
+verification on the right-hand variant is still pending.
+
 ## Shape Perfection tolerance
 
 BOOX Smart Scribe Shape Perfection may turn a hand-drawn square,

@@ -61,6 +61,8 @@ from .ics import (
     build_range_ics,
     event_summary,
     event_uid,
+    route_event_uid,
+    work_variant_uid,
 )
 from .ocr import OcrFn, default_ocr, ocr_bracket_rows, ocr_disabled, ocr_page, ocr_row
 from .pagemap import PageMap, derive_page_map, derive_planner_profile, planner_fingerprint
@@ -85,6 +87,7 @@ class SessionResult:
     extract_path: Path
     pages: list[int]
     provenance: dict = field(default_factory=dict)
+    page_provenance: list[dict] = field(default_factory=list)
 
 
 @dataclass
@@ -137,6 +140,17 @@ class DayResult:
     cancellations: list[dict] = field(default_factory=list)
     cancellation_ics_paths: list[Path] = field(default_factory=list)
     event_uids: list[str] = field(default_factory=list)
+    # Route-split copies are distinct calendar objects: per-route
+    # all-day UID / ICS file / provenance. The work copy of a split
+    # day carries a -work UID (see ics.route_event_uid); single-route
+    # days keep the historical UID. ics_path is the personal copy
+    # when present, else the work copy (back-compat single path).
+    route_event_uids: dict = field(default_factory=dict)
+    route_ics_paths: dict = field(default_factory=dict)
+    route_provenance: dict = field(default_factory=dict)
+    # True per-page provenance for every page in the extract, in
+    # extract order (notes-only extract -> notes page, not day page).
+    page_provenance: list[dict] = field(default_factory=list)
     erasure_revision: bool = False
     # Per-section routes: schedule / notes / reflect / tasks (union).
     section_routes: dict = field(default_factory=dict)
@@ -236,6 +250,7 @@ def _session_record(session: SessionResult, out_dir: Path) -> dict:
         "extract": session.extract_path.relative_to(out_dir).as_posix(),
         "pages": [p + 1 for p in session.pages],
         "provenance": session.provenance,
+        "page_provenance": session.page_provenance,
     }
 
 
@@ -285,6 +300,43 @@ def _timed_event(
         f"{d:%Y%m%d}T{end[0]:02d}{end[1]:02d}00",
         routes=routes,
     )
+
+
+def _current_events(d: date, routes: list[str], timed_specs: list[dict]) -> list[dict]:
+    """Current event records, one per route copy.
+
+    A route-split day is two distinct calendar objects (personal
+    extract vs work extract), so each route gets its own record and
+    the work copy its own UID; sharing UID+SEQUENCE across routes
+    made clients drop one copy as a duplicate revision. Timed
+    events follow the same rule whenever one base UID would land on
+    both routes (a bracket routed to both, or duplicate brackets at
+    the same start split across routes): the work copy is suffixed.
+    Single-route events keep their historical UID.
+    """
+    events = [
+        _event_record(
+            route_event_uid(d, route, routes),
+            event_summary(d),
+            d.strftime("%Y%m%d"),
+            (d + timedelta(days=1)).strftime("%Y%m%d"),
+            True,
+            routes=[route],
+        )
+        for route in routes
+    ]
+    span: dict[str, set[str]] = {}
+    for spec in timed_specs:
+        span.setdefault(spec["uid"], set()).update(spec["routes"])
+    for spec in timed_specs:
+        for route in spec["routes"]:
+            uid = spec["uid"]
+            if route == "work" and "personal" in span[uid]:
+                uid = work_variant_uid(uid)
+            events.append(
+                _timed_event(d, spec["start"], spec["end"], uid, spec["summary"], routes=[route])
+            )
+    return events
 
 
 def _timed_glyph_routes(glyphs, timed_glyphs, force_work=False):
@@ -592,32 +644,32 @@ def _baseline_day_info(
             schedule_override=schedule_override,
         )
         _apply_task_routes(tasks, section_routes["schedule"])
-        events = [_all_day_event(d, routes=routes)]
+        timed_specs = []
         for g in glyphs:
             if g.row is None:
                 continue
+            glyph_routes = (per_glyph or {}).get(id(g), section_routes["schedule"])
             if g.end_row is not None and actions_map.get(g.kind) == "block-time":
-                events.append(
-                    _timed_event(
-                        d,
-                        (g.row.hour, g.row.minute),
-                        (g.end_row.hour, g.end_row.minute),
-                        block_event_uid(d, g.row.hour, g.row.minute),
-                        f"Planner block - {d.isoformat()}",
-                        routes=(per_glyph or {}).get(id(g), section_routes["schedule"]),
-                    )
+                timed_specs.append(
+                    {
+                        "uid": block_event_uid(d, g.row.hour, g.row.minute),
+                        "summary": f"Planner block - {d.isoformat()}",
+                        "start": (g.row.hour, g.row.minute),
+                        "end": (g.end_row.hour, g.end_row.minute),
+                        "routes": list(glyph_routes),
+                    }
                 )
             elif actions_map.get(g.kind) == "attach-existing":
-                events.append(
-                    _timed_event(
-                        d,
-                        (g.row.hour, g.row.minute),
-                        (g.row.hour + 1, g.row.minute),
-                        attach_event_uid(d, g.row.hour, g.row.minute),
-                        f"Planner attach-existing - {d.isoformat()}",
-                        routes=(per_glyph or {}).get(id(g), section_routes["schedule"]),
-                    )
+                timed_specs.append(
+                    {
+                        "uid": attach_event_uid(d, g.row.hour, g.row.minute),
+                        "summary": f"Planner attach-existing - {d.isoformat()}",
+                        "start": (g.row.hour, g.row.minute),
+                        "end": (g.row.hour + 1, g.row.minute),
+                        "routes": list(glyph_routes),
+                    }
                 )
+        events = _current_events(d, routes, timed_specs)
         info[d.isoformat()] = {
             "routes": routes,
             "section_routes": section_routes,
@@ -731,6 +783,7 @@ def process(
 
     def claim(rel: Path) -> Path:
         return unique_output_path(rel, taken_outputs)
+
     # Hard rule: a planner filename containing AMPM/ampm is a
     # 12-hour planner -- summaries/titles/records use 12-hour
     # display, never 24-hour. (ICS SUMMARYs already do; session
@@ -767,8 +820,10 @@ def process(
         if baseline_sigs is None:
             # First run: adopt current file as baseline, emit nothing.
             result = RunResult(
-                initialized=True, profile=profile,
-                output_prefix=prefix, baseline_adopted=True,
+                initialized=True,
+                profile=profile,
+                output_prefix=prefix,
+                baseline_adopted=True,
             )
             state.store_baseline(new_sigs, page_map.fingerprint)
             state.record(
@@ -1008,13 +1063,20 @@ def process(
                 ocr_path.parent.mkdir(parents=True, exist_ok=True)
                 ocr_path.write_text("\n".join(ocr_lines) + "\n")
 
-            day_prov = dated(
+            # True per-page provenance: the extract's provenance is
+            # the pages actually in it. A notes-only extract is
+            # provenanced to the notes page (link-target), never
+            # claimed as the schedule day page it does not contain.
+            page_prov_objs = [page_provenance(p, today) for p in include]
+            page_provs = [prov.record() for prov in page_prov_objs]
+            day_prov = page_prov_objs[0] if page_prov_objs else dated(d, "printed-date")
+            # Glyph/task records live on the schedule page itself.
+            schedule_prov = dated(
                 d, "printed-date", page=day_page.page if day_page else None, kind="day"
             )
-            page_provs = [page_provenance(p, today).record() for p in include]
             for rec in glyph_records + tasks:
                 rec.setdefault("date", d.isoformat())
-                rec.setdefault("provenance", day_prov.record())
+                rec.setdefault("provenance", schedule_prov.record())
             timed_glyphs = [g for g, _lines in blocks] + list(attach_glyphs)
             per_glyph, schedule_override = _timed_glyph_routes(glyphs, timed_glyphs, force_work)
             _routes, section_routes, _work_kinds, _reason = _resolve_section_routes(
@@ -1050,29 +1112,53 @@ def process(
             previous_routes = list(prior.get("routes") or [])
             prior_events = _prior_events(prior, d) if prior else []
             prior_tasks = list(prior.get("tasks") or [])
-            current_events = [_all_day_event(d, routes=_routes)]
-            for g, bracket_lines in blocks:
-                current_events.append(
-                    _timed_event(
-                        d,
-                        (g.row.hour, g.row.minute),
-                        (g.end_row.hour, g.end_row.minute),
-                        block_event_uid(d, g.row.hour, g.row.minute),
-                        bracket_lines[0] if bracket_lines else f"Planner block - {d.isoformat()}",
-                        routes=_glyph_routes(g),
-                    )
-                )
-            for g in attach_glyphs:
-                current_events.append(
-                    _timed_event(
-                        d,
-                        (g.row.hour, g.row.minute),
-                        (g.row.hour + 1, g.row.minute),
-                        attach_event_uid(d, g.row.hour, g.row.minute),
-                        f"Planner attach-existing - {d.isoformat()}",
-                        routes=_glyph_routes(g),
-                    )
-                )
+            timed_specs = [
+                {
+                    "uid": block_event_uid(d, g.row.hour, g.row.minute),
+                    "summary": bracket_lines[0]
+                    if bracket_lines
+                    else f"Planner block - {d.isoformat()}",
+                    "start": (g.row.hour, g.row.minute),
+                    "end": (g.end_row.hour, g.end_row.minute),
+                    "routes": list(_glyph_routes(g)),
+                }
+                for g, bracket_lines in blocks
+            ] + [
+                {
+                    "uid": attach_event_uid(d, g.row.hour, g.row.minute),
+                    "summary": f"Planner attach-existing - {d.isoformat()}",
+                    "start": (g.row.hour, g.row.minute),
+                    "end": (g.row.hour + 1, g.row.minute),
+                    "routes": list(_glyph_routes(g)),
+                }
+                for g in attach_glyphs
+            ]
+            current_events = _current_events(d, _routes, timed_specs)
+            # Timed UID actually emitted per glyph+route (work copy
+            # suffixed when the base UID spans both routes).
+            _timed_span: dict[str, set[str]] = {}
+            for _spec in timed_specs:
+                _timed_span.setdefault(_spec["uid"], set()).update(_spec["routes"])
+
+            def _timed_uid(base_uid: str, route: str, _span=_timed_span) -> str:
+                if route == "work" and "personal" in _span.get(base_uid, set()):
+                    return work_variant_uid(base_uid)
+                return base_uid
+
+            # Per-route provenance: personal copy = full extract,
+            # work copy = work-safe pages only (notes-only work copy
+            # is provenanced to the notes page).
+            route_prov_objs = {}
+            for _route in _routes:
+                if _route == "work":
+                    _objs = [
+                        prov
+                        for info, prov in zip(include, page_prov_objs, strict=True)
+                        if info.kind in _work_kinds
+                    ]
+                else:
+                    _objs = page_prov_objs
+                route_prov_objs[_route] = _objs[0] if _objs else day_prov
             removed_routes, added_routes, cancellations = _cancellations(
                 d,
                 previous_routes,
@@ -1132,30 +1218,61 @@ def process(
             day_state["removed_routes"] = removed_routes
             day_state["cancellations"] = cancellations
             reflect_secs: list[dict] = []
+            reflect_prov = day_prov
             for _p in day_pages:
                 if _p.kind == "reflect" and (
                     new_sigs[_p.page].ink_points > 0 or _p.page in ink_pages
                 ):
                     reflect_secs = reflect_records(doc[_p.page])
+                    reflect_prov = page_provenance(_p, today)
             day_state["reflect_sections"] = reflect_secs
             for rec in reflect_secs:
                 rec.setdefault("date", d.isoformat())
-                rec.setdefault("provenance", day_prov.record())
+                rec.setdefault("provenance", reflect_prov.record())
             day_state["provenance"] = day_prov.record()
             day_state["page_provenance"] = page_provs
+            day_state["route_provenance"] = {
+                route: prov.record() for route, prov in route_prov_objs.items()
+            }
+            day_state["route_event_uids"] = {
+                route: route_event_uid(d, route, _routes) for route in _routes
+            }
             url = extract_url(extract_base_url, extract_rel)
-            ics_text = build_ics(
-                d,
-                day_state["sequence"],
-                extract_rel.name,
-                kinds,
-                extract_url=url,
-                ocr_lines=ocr_lines,
-                provenance=day_prov,
-            )
-            ics_path = out_dir / claim(root / "ics" / f"{d}.ics")
-            ics_path.parent.mkdir(parents=True, exist_ok=True)
-            ics_path.write_text(ics_text)
+            # One all-day ICS per route copy: split copies differ in
+            # UID, kinds, extract and provenance, so they cannot
+            # share one file (adapters/email pick their route's).
+            route_ics_paths: dict[str, Path] = {}
+            for route in _routes:
+                if route == "work":
+                    route_kinds = list(_work_kinds) or kinds
+                    route_extract_name = (
+                        work_extract_path.name if work_extract_path else extract_rel.name
+                    )
+                    route_url = url if work_extract_path == extract_path else None
+                    route_ocr: list[str] = []
+                    ics_name = f"{d}-work.ics" if "personal" in _routes else f"{d}.ics"
+                else:
+                    route_kinds = kinds
+                    route_extract_name = extract_rel.name
+                    route_url = url
+                    route_ocr = ocr_lines
+                    ics_name = f"{d}.ics"
+                route_path = out_dir / claim(root / "ics" / ics_name)
+                route_path.parent.mkdir(parents=True, exist_ok=True)
+                route_path.write_text(
+                    build_ics(
+                        d,
+                        day_state["sequence"],
+                        route_extract_name,
+                        route_kinds,
+                        extract_url=route_url,
+                        ocr_lines=route_ocr,
+                        provenance=route_prov_objs[route],
+                        uid=route_event_uid(d, route, _routes),
+                    )
+                )
+                route_ics_paths[route] = route_path
+            ics_path = route_ics_paths.get("personal") or route_ics_paths[_routes[0]]
             timed_ics_paths = []
             timed_ics_routes: dict[str, list[str]] = {}
             # Session extract names are claimed up front (duplicate
@@ -1172,40 +1289,52 @@ def process(
                 for g, _lines in blocks
             ]
             for (g, bracket_lines), session_rel in zip(blocks, session_rels, strict=True):
-                tp = out_dir / claim(root / "ics" / f"{d}-{g.row.hour:02d}{g.row.minute:02d}.ics")
-                tp.write_text(
-                    build_block_ics(
-                        d,
-                        g.row.hour,
-                        g.row.minute,
-                        g.end_row.hour,
-                        g.end_row.minute,
-                        sequence=day_state["sequence"],
-                        title=bracket_lines[0] if bracket_lines else None,
-                        description_lines=bracket_lines[1:],
-                        provenance=day_prov,
-                        extract_name=session_rel.name,
-                        extract_url=extract_url(extract_base_url, session_rel),
+                base_uid = block_event_uid(d, g.row.hour, g.row.minute)
+                for route in _glyph_routes(g):
+                    uid = _timed_uid(base_uid, route)
+                    suffix = "-work" if uid != base_uid else ""
+                    tp = out_dir / claim(
+                        root / "ics" / f"{d}-{g.row.hour:02d}{g.row.minute:02d}{suffix}.ics"
                     )
-                )
-                timed_ics_paths.append(tp)
-                timed_ics_routes[tp.name] = list(_glyph_routes(g))
+                    tp.write_text(
+                        build_block_ics(
+                            d,
+                            g.row.hour,
+                            g.row.minute,
+                            g.end_row.hour,
+                            g.end_row.minute,
+                            sequence=day_state["sequence"],
+                            title=bracket_lines[0] if bracket_lines else None,
+                            description_lines=bracket_lines[1:],
+                            provenance=schedule_prov,
+                            extract_name=session_rel.name,
+                            extract_url=extract_url(extract_base_url, session_rel),
+                            uid=uid,
+                        )
+                    )
+                    timed_ics_paths.append(tp)
+                    timed_ics_routes[tp.name] = [route]
             for g in attach_glyphs:
-                tp = out_dir / claim(
-                        root / "ics" / f"{d}-{g.row.hour:02d}{g.row.minute:02d}-attach.ics"
+                base_uid = attach_event_uid(d, g.row.hour, g.row.minute)
+                for route in _glyph_routes(g):
+                    uid = _timed_uid(base_uid, route)
+                    suffix = "-work" if uid != base_uid else ""
+                    tp = out_dir / claim(
+                        root / "ics" / f"{d}-{g.row.hour:02d}{g.row.minute:02d}-attach{suffix}.ics"
                     )
-                tp.write_text(
-                    build_attach_ics(
-                        d,
-                        g.row,
-                        sequence=day_state["sequence"],
-                        extract_name=extract_rel.name,
-                        extract_url=url,
-                        provenance=day_prov,
+                    tp.write_text(
+                        build_attach_ics(
+                            d,
+                            g.row,
+                            sequence=day_state["sequence"],
+                            extract_name=extract_rel.name,
+                            extract_url=url,
+                            provenance=schedule_prov,
+                            uid=uid,
+                        )
                     )
-                )
-                timed_ics_paths.append(tp)
-                timed_ics_routes[tp.name] = list(_glyph_routes(g))
+                    timed_ics_paths.append(tp)
+                    timed_ics_routes[tp.name] = [route]
             cancellation_ics_paths = []
             for route in sorted({c["route"] for c in cancellations}):
                 route_events = [
@@ -1257,9 +1386,7 @@ def process(
             ]
             if blocks and touched_aux and day_page is not None:
                 session_pages = [day_page.page, *touched_aux]
-                for (g, _bracket_lines), session_rel in zip(
-                    blocks, session_rels, strict=True
-                ):
+                for (g, _bracket_lines), session_rel in zip(blocks, session_rels, strict=True):
                     start = g.row.display if ampm else f"{g.row.hour:02d}:{g.row.minute:02d}"
                     sessions.append(
                         SessionResult(
@@ -1272,7 +1399,12 @@ def process(
                             ),
                             extract_path=build_extract(doc, session_pages, out_dir / session_rel),
                             pages=list(session_pages),
-                            provenance=day_prov.record(),
+                            provenance=schedule_prov.record(),
+                            page_provenance=[
+                                page_provenance(info, today).record()
+                                for info in day_pages
+                                if info.page in session_pages
+                            ],
                         )
                     )
             session_records = [_session_record(s, out_dir) for s in sessions]
@@ -1312,6 +1444,10 @@ def process(
                     cancellations=cancellations,
                     cancellation_ics_paths=cancellation_ics_paths,
                     event_uids=[e["uid"] for e in current_events],
+                    route_event_uids=dict(day_state["route_event_uids"]),
+                    route_ics_paths=dict(route_ics_paths),
+                    route_provenance=dict(day_state["route_provenance"]),
+                    page_provenance=list(page_provs),
                     erasure_revision=erasure_revision,
                     section_routes=section_routes,
                     output_prefix=prefix,
@@ -1322,6 +1458,8 @@ def process(
                     "event": "extract",
                     "date": d.isoformat(),
                     "uid": event_uid(d),
+                    "route_event_uids": dict(day_state["route_event_uids"]),
+                    "route_provenance": dict(day_state["route_provenance"]),
                     "sequence": day_state["sequence"],
                     "pages": [p + 1 for p in page_numbers],
                     "ocr_lines": ocr_lines,
@@ -1489,6 +1627,10 @@ def _write_manifest(out_dir: Path, result: RunResult) -> None:
                 "cancellations": d.cancellations,
                 "cancellation_ics": [p.name for p in d.cancellation_ics_paths],
                 "event_uids": d.event_uids,
+                "route_event_uids": d.route_event_uids,
+                "route_ics": {r: p.name for r, p in d.route_ics_paths.items()},
+                "route_provenance": d.route_provenance,
+                "page_provenance": d.page_provenance,
                 "erasure_revision": d.erasure_revision,
                 "section_routes": d.section_routes,
                 "work_extract": d.work_extract_path.name if d.work_extract_path else None,

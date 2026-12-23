@@ -63,6 +63,28 @@ def event_uid(d: date) -> str:
     return f"planner-{d.isoformat()}@{UID_DOMAIN}"
 
 
+def work_variant_uid(uid: str) -> str:
+    """Work-copy variant of a planner UID (``...-work@domain``)."""
+    local, sep, domain = uid.partition("@")
+    return f"{local}-work@{domain}" if sep else f"{uid}-work"
+
+
+def route_event_uid(d: date, route: str, routes) -> str:
+    """All-day UID for one route copy of a day.
+
+    Single-route days keep the historical UID on whichever route
+    they land. A route-split day (personal schedule + work notes,
+    say) emits two distinct copies with different extracts, so the
+    work copy gets its own UID -- sharing UID+SEQUENCE would make
+    calendar clients treat the second copy as a duplicate/revision
+    of the first and drop one extract.
+    """
+    uid = event_uid(d)
+    if route == "work" and "personal" in (routes or []):
+        return work_variant_uid(uid)
+    return uid
+
+
 def event_summary(d: date) -> str:
     """The event SUMMARY; also used as the email subject when delivered."""
     return f"Planner - {d.isoformat()}"
@@ -112,6 +134,7 @@ def build_ics(
     method: str = "PUBLISH",
     organizer: str | None = None,
     attendees: list[str] | None = None,
+    uid: str | None = None,
 ) -> str:
     """Build the ICS text for one planner date.
 
@@ -131,14 +154,14 @@ def build_ics(
     if ocr_lines:
         description += "\nOCR:\n" + "\n".join(ocr_lines)
     description += "\n" + as_provenance(provenance, d).line()
-    description += "\n" + tag_line(event_uid(d))
+    description += "\n" + tag_line(uid or event_uid(d))
     lines = [
         "BEGIN:VCALENDAR",
         "VERSION:2.0",
         "PRODID:-//boox-planner-sync//EN",
         f"METHOD:{method}",
         "BEGIN:VEVENT",
-        f"UID:{event_uid(d)}",
+        f"UID:{uid or event_uid(d)}",
         f"SEQUENCE:{sequence}",
         f"DTSTAMP:{now.strftime('%Y%m%dT%H%M%SZ')}",
         f"DTSTART;VALUE=DATE:{d.strftime('%Y%m%d')}",
@@ -229,6 +252,7 @@ def build_block_ics(
     provenance: Provenance | dict | None = None,
     extract_name: str | None = None,
     extract_url: str | None = None,
+    uid: str | None = None,
 ) -> str:
     """Timed VEVENT blocking bracketed hours as an appointment.
 
@@ -256,14 +280,14 @@ def build_block_ics(
     if extract_url:
         description += f"\n{extract_url}"
     description += "\n" + as_provenance(provenance, d).line()
-    description += "\n" + tag_line(block_event_uid(d, start_hour, start_minute))
+    description += "\n" + tag_line(uid or block_event_uid(d, start_hour, start_minute))
     lines = [
         "BEGIN:VCALENDAR",
         "VERSION:2.0",
         "PRODID:-//boox-planner-sync//EN",
         "METHOD:PUBLISH",
         "BEGIN:VEVENT",
-        f"UID:{block_event_uid(d, start_hour, start_minute)}",
+        f"UID:{uid or block_event_uid(d, start_hour, start_minute)}",
         f"SEQUENCE:{sequence}",
         f"DTSTAMP:{now.strftime('%Y%m%dT%H%M%SZ')}",
         f"DTSTART:{start.strftime('%Y%m%dT%H%M%S')}",
@@ -315,6 +339,7 @@ def build_attach_ics(
     existing_event_uid: str | None = None,
     now: datetime | None = None,
     provenance: Provenance | dict | None = None,
+    uid: str | None = None,
 ) -> str:
     """One-hour VEVENT recording a minus glyph's attach-existing intent.
 
@@ -367,14 +392,14 @@ def build_attach_ics(
     if extra:
         description += "\n" + "\n".join(extra)
     description += "\n" + as_provenance(provenance, d).line()
-    description += "\n" + tag_line(attach_event_uid(d, start_hour, start_minute))
+    description += "\n" + tag_line(uid or attach_event_uid(d, start_hour, start_minute))
     lines = [
         "BEGIN:VCALENDAR",
         "VERSION:2.0",
         "PRODID:-//boox-planner-sync//EN",
         "METHOD:PUBLISH",
         "BEGIN:VEVENT",
-        f"UID:{attach_event_uid(d, start_hour, start_minute)}",
+        f"UID:{uid or attach_event_uid(d, start_hour, start_minute)}",
         f"SEQUENCE:{sequence}",
         f"DTSTAMP:{now.strftime('%Y%m%dT%H%M%SZ')}",
         f"DTSTART:{start.strftime('%Y%m%dT%H%M%S')}",

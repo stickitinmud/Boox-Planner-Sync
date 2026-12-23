@@ -14,8 +14,13 @@ under Tuesday), and emits for each touched day:
   in multi-planner/folder mode,
 - an all-day calendar event (`ics/YYYY-MM-DD.ics`) with a
   deterministic UID (`planner-YYYY-MM-DD@boox-planner-sync`) and a
-  SEQUENCE that increments per revision, so re-sending updates the
-  same event instead of duplicating it,
+  SEQUENCE that increments per revision (and on an email re-send
+  from the pending queue), so re-sending updates the same event
+  instead of duplicating it. A route-split day (e.g. personal
+  schedule + work notes) is two distinct copies: the work copy
+  carries its own UID (`planner-YYYY-MM-DD-work@boox-planner-sync`,
+  `ics/YYYY-MM-DD-work.ics`) so clients cannot drop one extract as
+  a duplicate revision of the other;
 - timed ICS events for bracketed hour blocks (see glyphs below),
 - and, only when the matching adapter is configured, delivery by
   email (ICS + extract PDF attached), Google Calendar / Google
@@ -326,7 +331,8 @@ copy is APPENDed to that folder/label directly.
 
 **Cleanup after a flood/test run:** everything this tool emits
 carries the tag `[boox-planner-sync]` and a deterministic UID --
-all-day `planner-YYYY-MM-DD@boox-planner-sync`, timed block
+all-day `planner-YYYY-MM-DD@boox-planner-sync` (route-split work
+copy: `planner-YYYY-MM-DD-work@boox-planner-sync`), timed block
 `planner-YYYY-MM-DD-HHMM@boox-planner-sync`, attach
 `planner-YYYY-MM-DD-HHMM-attach@boox-planner-sync`. In mail, search
 `subject:[boox-planner-sync]` (body also has
@@ -583,7 +589,11 @@ symbol layer, and scheduled-send email drafts.
 ## Provenance rule
 
 Every emitted object (extract, ICS, task/reflect/index/range record,
-email, draft) carries `provenance: {date, source, undated, page, kind}`.
+email, draft) carries `provenance: {date, source, undated, page, kind}`
+for the page actually extracted -- a notes-only extract is
+provenanced to its notes page, never claimed as the schedule page --
+plus `page_provenance` listing every page in the extract, per route
+where a day is route-split.
 Date comes from the page: printed date (day), hyperlink target
 (notes/reflect), or enclosed date cells (overview ranges). Pages that
 cannot be tied to a date (cover, notes index, numbered note,

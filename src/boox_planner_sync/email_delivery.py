@@ -64,7 +64,16 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .extract import windows_unique_name
-from .ics import PROJECT_TAG, build_cancel_ics, build_ics, event_summary, event_uid, tag_line
+from .ics import (
+    PROJECT_TAG,
+    build_cancel_ics,
+    build_ics,
+    event_summary,
+    event_uid,
+    route_event_uid,
+    tag_line,
+    work_variant_uid,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, avoids a cycle
     from .pipeline import DayResult
@@ -240,7 +249,31 @@ def _timed_paths_for_route(day: DayResult, route: str) -> list:
     return paths
 
 
-def _timed_ics_for_email(path: Path, organizer: str, attendees: list[str]) -> bytes | None:
+def _route_uid(day: DayResult, route: str) -> str:
+    """All-day UID of this route's copy (split work copy differs)."""
+    stored = getattr(day, "route_event_uids", None) or {}
+    if stored.get(route):
+        return stored[route]
+    return route_event_uid(day.date, route, getattr(day, "routes", None) or [route])
+
+
+def _route_provenance(day: DayResult, route: str) -> dict:
+    stored = getattr(day, "route_provenance", None) or {}
+    return stored.get(route) or getattr(day, "provenance", None) or {}
+
+
+def _route_page_provenance(day: DayResult, route: str) -> list[dict]:
+    """Per-page provenance for the pages on this route's extract."""
+    pages = list(getattr(day, "page_provenance", None) or [])
+    if route == "work":
+        kinds = set(getattr(day, "work_kinds", None) or [])
+        pages = [rec for rec in pages if rec.get("kind") in kinds]
+    return pages
+
+
+def _timed_ics_for_email(
+    path: Path, organizer: str, attendees: list[str], sequence: int | None = None
+) -> bytes | None:
     """Uploaded timed ICS (METHOD:PUBLISH) as an emailed REQUEST invite."""
     try:
         text = path.read_text()
@@ -248,6 +281,15 @@ def _timed_ics_for_email(path: Path, organizer: str, attendees: list[str]) -> by
         return None
     if "BEGIN:VEVENT" not in text:
         return None
+    if sequence is not None:
+        # Re-send: SEQUENCE must advance past the copy already sent
+        # or clients ignore the invite as a duplicate revision.
+        import re
+
+        def _bump(match):
+            return f"SEQUENCE:{max(sequence, int(match.group(1)))}"
+
+        text = re.sub(r"^SEQUENCE:(\d+)", _bump, text, count=1, flags=re.MULTILINE)
     text = text.replace("METHOD:PUBLISH", "METHOD:REQUEST", 1)
     if "METHOD:REQUEST" not in text:
         text = text.replace("BEGIN:VEVENT", "METHOD:REQUEST\r\nBEGIN:VEVENT", 1)
@@ -313,14 +355,18 @@ def build_message(
     body_lines.append("Attached: " + ", ".join(attached) + ".")
     from .provenance import as_provenance
 
-    body_lines += ["", as_provenance(day.provenance or None, d).line(), tag_line(event_uid(d))]
+    uid = _route_uid(day, route)
+    body_lines += ["", as_provenance(_route_provenance(day, route) or None, d).line()]
+    for rec in _route_page_provenance(day, route):
+        body_lines.append(as_provenance(rec, d).line())
+    body_lines.append(tag_line(uid))
 
     msg = EmailMessage()
     msg["From"] = config.sender_for(route)
     msg["To"] = ", ".join(recipients)
     msg["Subject"] = f"{PROJECT_TAG} {event_summary(d)}"
     msg["X-Boox-Planner-Sync"] = "1"
-    msg["X-Planner-UID"] = event_uid(d)
+    msg["X-Planner-UID"] = uid
     msg["X-Planner-Route"] = route
     if config.email_folder:
         msg["X-Planner-Folder"] = config.email_folder
@@ -336,6 +382,8 @@ def build_message(
         method="REQUEST",
         organizer=_bare_address(config.sender_for(route)),
         attendees=[_bare_address(a) for a in recipients],
+        provenance=_route_provenance(day, route) or None,
+        uid=uid,
     )
     msg.add_attachment(
         ics_text.encode(),
@@ -349,6 +397,7 @@ def build_message(
             Path(timed),
             _bare_address(config.sender_for(route)),
             [_bare_address(a) for a in recipients],
+            sequence=day.sequence,
         )
         if payload is not None:
             msg.add_attachment(
@@ -377,11 +426,12 @@ def build_cancellation_message(config: SmtpConfig, day: DayResult, route: str) -
     """METHOD:CANCEL for the all-day UID on the route it moved away from."""
     d = day.date
     recipients = config.recipients_for(route)
+    all_day_uids = {event_uid(d), work_variant_uid(event_uid(d))}
     event = next(
         (
             c
             for c in (getattr(day, "cancellations", None) or [])
-            if c.get("route") == route and c.get("kind") == "event" and c.get("uid") == event_uid(d)
+            if c.get("route") == route and c.get("kind") == "event" and c.get("uid") in all_day_uids
         ),
         None,
     )
@@ -400,14 +450,14 @@ def build_cancellation_message(config: SmtpConfig, day: DayResult, route: str) -
     msg["To"] = ", ".join(recipients)
     msg["Subject"] = f"{PROJECT_TAG} Cancelled: {event_summary(d)}"
     msg["X-Boox-Planner-Sync"] = "1"
-    msg["X-Planner-UID"] = event_uid(d)
+    msg["X-Planner-UID"] = event["uid"]
     msg["X-Planner-Route"] = route
     msg["X-Planner-Cancel"] = "1"
     if config.email_folder:
         msg["X-Planner-Folder"] = config.email_folder
     msg.set_content(
         f"Planner entry for {d.isoformat()} moved off the {route} route; "
-        f"this copy is cancelled.\n\n{tag_line(event_uid(d))}\n"
+        f"this copy is cancelled.\n\n{tag_line(event['uid'])}\n"
     )
     ics_text = build_cancel_ics(
         [event],
@@ -554,6 +604,9 @@ def _pending_record(day: DayResult, extract_base_url=None, route="personal", con
         "timed_ics_paths": [str(t) for t in getattr(day, "timed_ics_paths", []) or []],
         "section_routes": dict(getattr(day, "section_routes", {}) or {}),
         "timed_ics_routes": dict(getattr(day, "timed_ics_routes", {}) or {}),
+        "route_event_uids": dict(getattr(day, "route_event_uids", {}) or {}),
+        "route_provenance": dict(getattr(day, "route_provenance", {}) or {}),
+        "page_provenance": list(getattr(day, "page_provenance", []) or []),
         # Per-planner work-recipient override must survive retries.
         "email_to_work": getattr(config, "email_to_work", None),
         "attempts": 0,
@@ -584,6 +637,9 @@ def _day_from_record(record: dict) -> DayResult:
         timed_ics_paths=[Path(t) for t in record.get("timed_ics_paths") or []],
         section_routes=record.get("section_routes") or {},
         timed_ics_routes=record.get("timed_ics_routes") or {},
+        route_event_uids=record.get("route_event_uids") or {},
+        route_provenance=record.get("route_provenance") or {},
+        page_provenance=record.get("page_provenance") or [],
     )
 
 
@@ -637,6 +693,15 @@ def retry_pending_deliveries(
     state.data["pending_deliveries"] = []
     sent = 0
     for record in pending:
+        # Re-send is a new revision: SEQUENCE increments so a client
+        # that already processed the first attempt applies this copy
+        # instead of ignoring it as a duplicate. The bump is written
+        # back to day state so the next pipeline revision continues
+        # above it, never reusing this SEQUENCE for new content.
+        record = {**record, "sequence": int(record.get("sequence", 0)) + 1}
+        day_state = (state.data.get("days") or {}).get(record.get("date"))
+        if isinstance(day_state, dict):
+            day_state["sequence"] = max(int(day_state.get("sequence", -1)), record["sequence"])
         day = _day_from_record(record)
         retry_config = config
         if record.get("email_to_work"):
@@ -705,12 +770,24 @@ def _deliver_days(
             continue
         # Cancellations to removed routes first, then invites to the
         # current routes. Detail keys: "<route>" invite, "cancel:<route>".
-        jobs = [(route, True) for route in getattr(day, "removed_routes", None) or []]
+        cancel_routes = list(getattr(day, "removed_routes", None) or [])
+        all_day_uids = {event_uid(day.date), work_variant_uid(event_uid(day.date))}
+        for cancel in getattr(day, "cancellations", None) or []:
+            # A split appearing/disappearing changes the work copy's
+            # UID within the work route: the old UID must be
+            # cancelled there even though the route itself remains.
+            if (
+                cancel.get("kind") == "event"
+                and cancel.get("uid") in all_day_uids
+                and cancel.get("route") not in cancel_routes
+            ):
+                cancel_routes.append(cancel["route"])
+        jobs = [(route, True) for route in cancel_routes]
         jobs += [(route, False) for route in getattr(day, "routes", None) or ["personal"]]
         for route, cancellation in jobs:
             # Same date/UID/route once per delivery run, however
             # many planner variants produced it.
-            job_key = (day.date.isoformat(), event_uid(day.date), route, cancellation)
+            job_key = (day.date.isoformat(), _route_uid(day, route), route, cancellation)
             if job_key in seen_jobs:
                 continue
             seen_jobs.add(job_key)

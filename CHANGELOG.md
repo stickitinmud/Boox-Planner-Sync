@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Route-split identity.** A day split across routes (personal
+  schedule + work notes) no longer shares one UID+SEQUENCE across
+  both copies: the work copy gets `planner-<date>-work@...` and
+  `ics/<date>-work.ics` with its own kinds/extract/provenance, and
+  email/Google/Graph each receive their route's copy. Single-route
+  days keep the historical UID; a split appearing cancels the old
+  legacy work UID. Provenance is true per page: a notes-only
+  extract is provenanced to the notes page (manifest/state/email
+  carry `page_provenance` for every extracted page, per route).
+  An email re-send from the pending queue increments SEQUENCE (and
+  records the bump in day state) so clients apply it instead of
+  ignoring a duplicate revision.
+
 - **Flood guard.** First registration and template swap now adopt
   the planner as baseline and suppress historical ink instead of
   emailing a catch-up of everything already written; backfill is

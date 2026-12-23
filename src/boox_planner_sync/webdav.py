@@ -929,6 +929,7 @@ class Poller:
                 day.extract_path,
                 day.work_extract_path,
                 day.ics_path,
+                *getattr(day, "route_ics_paths", {}).values(),
                 day.ocr_path,
                 *day.timed_ics_paths,
                 *day.session_extract_paths,

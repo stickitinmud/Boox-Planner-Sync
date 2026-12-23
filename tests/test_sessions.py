@@ -94,6 +94,29 @@ def test_bracket_plus_notes_and_reflect_emits_session_extract(variant_a, tmp_pat
             "page": session.pages[0] + 1,
             "kind": "day",
         },
+        "page_provenance": [
+            {
+                "date": "2027-01-02",
+                "source": "printed-date",
+                "undated": False,
+                "page": session.pages[0] + 1,
+                "kind": "day",
+            },
+            {
+                "date": "2027-01-02",
+                "source": "link-target",
+                "undated": False,
+                "page": session.pages[1] + 1,
+                "kind": "notes",
+            },
+            {
+                "date": "2027-01-02",
+                "source": "link-target",
+                "undated": False,
+                "page": session.pages[2] + 1,
+                "kind": "reflect",
+            },
+        ],
     }
     manifest = json.loads((tmp_path / "out" / "manifest.json").read_text())
     assert manifest["days"][0]["sessions"] == [record]

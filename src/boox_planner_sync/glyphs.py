@@ -141,6 +141,20 @@ class Glyph:
     end_row: HourRow | None = None  # bracket only: snapped end hour
     zone: str = "margin"  # margin | schedule | top-priorities | ...
     item_index: int | None = None  # Top Priorities task slot (1-based)
+    # Bullet-journal multi-line item: a glyph drawn tall beside a
+    # two-line note spans both lines; its height defines the item
+    # extent, so the item covers item_index..item_end_index.
+    item_end_index: int | None = None
+
+    @property
+    def line_span(self) -> int:
+        if self.item_index is None:
+            return 1
+        return (self.item_end_index or self.item_index) - self.item_index + 1
+
+    @property
+    def extent(self) -> pymupdf.Rect | None:
+        return _union(self.rects) if self.rects else None
 
     @property
     def center_y(self) -> float:
@@ -264,6 +278,9 @@ def glyph_action_records(glyphs: list[Glyph], actions: dict[str, str]) -> list[d
             record["hour"] = g.row.display
         if g.item_index is not None:
             record["item"] = g.item_index
+        if g.line_span > 1:
+            record["item_end"] = g.item_end_index
+            record["line_span"] = g.line_span
         if g.end_row is not None:
             record["end_hour"] = g.end_row.display
         records.append(record)
@@ -383,11 +400,11 @@ def _union(rects: list[pymupdf.Rect]) -> pymupdf.Rect:
     return union
 
 
-def _triangle_bounds(union: pymupdf.Rect) -> bool:
+def _triangle_bounds(union: pymupdf.Rect, max_height: float = 28) -> bool:
     return (
         10 <= union.width <= 32
-        and 9 <= union.height <= 28
-        and 0.55 <= union.width / union.height <= 2.0
+        and 9 <= union.height <= max_height
+        and 0.4 <= union.width / union.height <= 2.0
     )
 
 
@@ -396,7 +413,7 @@ def _is_diagonal(rect: pymupdf.Rect) -> bool:
     return 4 <= w <= 22 and 7 <= h <= 26 and 0.3 <= w / h <= 2.2 and not _is_horizontal(rect)
 
 
-def _triangle_rect_score(rects: list[pymupdf.Rect]) -> float | None:
+def _triangle_rect_score(rects: list[pymupdf.Rect], max_height: float = 28) -> float | None:
     """Score a 2-3 stroke cluster as a triangle from rects alone.
 
     This is the BOOX path: ink there is Stamp annotations with tight
@@ -409,7 +426,7 @@ def _triangle_rect_score(rects: list[pymupdf.Rect]) -> float | None:
     from a square, so it never qualifies here. Higher is better.
     """
     union = _union(rects)
-    if not _triangle_bounds(union):
+    if not _triangle_bounds(union, max_height):
         return None
     cx = (union.x0 + union.x1) / 2
     bases = [
@@ -487,7 +504,9 @@ def _hull_area(points: list[Point]) -> float:
     )
 
 
-def _triangle_points_score(points: list[Point], union: pymupdf.Rect) -> float | None:
+def _triangle_points_score(
+    points: list[Point], union: pymupdf.Rect, max_height: float = 28
+) -> float | None:
     """Score a 1-3 stroke cluster as a triangle from stroke vertices.
 
     Ink must reach all three triangle corners (apex top-center, both
@@ -495,7 +514,7 @@ def _triangle_points_score(points: list[Point], union: pymupdf.Rect) -> float | 
     outline fails here), and the convex hull must fill roughly half
     the bounding box (a triangle), not nearly all of it (a square).
     """
-    if len(points) < 3 or not _triangle_bounds(union):
+    if len(points) < 3 or not _triangle_bounds(union, max_height):
         return None
     cx = (union.x0 + union.x1) / 2
     tol = max(4.0, 0.28 * min(union.width, union.height))
@@ -515,6 +534,7 @@ def _find_triangles(
     margin: list[int],
     rects: list[pymupdf.Rect],
     strokes: list[list[Point] | None] | None,
+    max_height: float = 28,
 ) -> list[tuple[int, ...]]:
     """Non-overlapping margin-stroke clusters forming a triangle.
 
@@ -531,7 +551,7 @@ def _find_triangles(
         i
         for i in margin
         if rects[i].width <= 32
-        and rects[i].height <= 28
+        and rects[i].height <= max_height
         and max(rects[i].width, rects[i].height) >= 7
     ]
     candidates: list[tuple[int, float, tuple[int, ...]]] = []
@@ -542,16 +562,16 @@ def _find_triangles(
             ]
             if max(c[0] for c in centers) - min(c[0] for c in centers) > 32:
                 continue
-            if max(c[1] for c in centers) - min(c[1] for c in centers) > 30:
+            if max(c[1] for c in centers) - min(c[1] for c in centers) > max_height + 2:
                 continue
             cluster = [rects[i] for i in combo]
             points: list[Point] | None = None
             if strokes is not None and all(strokes[i] for i in combo):
                 points = [p for i in combo for p in strokes[i] or []]
             if points is not None:
-                score = _triangle_points_score(points, _union(cluster))
+                score = _triangle_points_score(points, _union(cluster), max_height)
             elif size >= 2:
-                score = _triangle_rect_score(cluster)
+                score = _triangle_rect_score(cluster, max_height)
             else:
                 score = None
             if score is not None:
@@ -1194,8 +1214,43 @@ def _is_check_stroke(rect, points, box) -> bool:
     return 0.5 <= rect.width / rect.height <= 3.0 and not _is_square(rect)
 
 
+def line_span(rect: pymupdf.Rect, line_centers: list[float]) -> tuple[int, int] | None:
+    """(first, last) 0-based line indices a glyph's height spans.
+
+    Digital bullet journal: a glyph drawn tall beside a multi-line
+    note defines the item extent -- every line whose centre falls
+    inside the glyph's vertical extent belongs to that one item.
+    A normal-height glyph spans only its nearest line.
+    """
+    if not line_centers:
+        return None
+    spacing = (
+        statistics.median(b - a for a, b in zip(line_centers, line_centers[1:], strict=False))
+        if len(line_centers) >= 2
+        else rect.height
+    )
+    inside = [i for i, cy in enumerate(line_centers) if rect.y0 - 2 <= cy <= rect.y1 + 2]
+    if rect.height >= 1.4 * spacing and len(inside) >= 2:
+        return inside[0], inside[-1]
+    nearest = min(
+        range(len(line_centers)), key=lambda i: abs(line_centers[i] - (rect.y0 + rect.y1) / 2)
+    )
+    return nearest, nearest
+
+
+def _task_span(page_zones, union: pymupdf.Rect) -> tuple[int, int] | None:
+    span = line_span(union, [t.center_y for t in page_zones.tasks])
+    if span is None:
+        return None
+    return page_zones.tasks[span[0]].index, page_zones.tasks[span[1]].index
+
+
 def detect_task_glyphs(rects, strokes, page_zones) -> tuple[list[Glyph], set[int]]:
-    """Checked-task + triangle/square glyphs in Top Priorities."""
+    """Checked-task + triangle/square glyphs in Top Priorities.
+
+    A glyph drawn tall spanning two (or more) task lines is one
+    multi-line bullet-journal item: item_index..item_end_index.
+    """
     glyphs: list[Glyph] = []
     used: set[int] = set()
     if not page_zones.tasks:
@@ -1207,6 +1262,27 @@ def detect_task_glyphs(rects, strokes, page_zones) -> tuple[list[Glyph], set[int
         if zone_rect.x0 <= (r.x0 + r.x1) / 2 <= zone_rect.x1
         and zone_rect.y0 <= (r.y0 + r.y1) / 2 <= zone_rect.y1
     ]
+    centers = [t.center_y for t in page_zones.tasks]
+    spacing = (
+        statistics.median(b - a for a, b in zip(centers, centers[1:], strict=False))
+        if len(centers) >= 2
+        else 14.0
+    )
+
+    def add(kind, cluster):
+        span = _task_span(page_zones, _union(cluster))
+        if span is not None:
+            glyphs.append(
+                Glyph(
+                    kind,
+                    None,
+                    cluster,
+                    zone="top-priorities",
+                    item_index=span[0],
+                    item_end_index=span[1],
+                )
+            )
+
     # Checks first: they claim their stroke over the printed box.
     for item in page_zones.tasks:
         for i in pool:
@@ -1215,66 +1291,79 @@ def detect_task_glyphs(rects, strokes, page_zones) -> tuple[list[Glyph], set[int
             pts = strokes[i] if strokes else None
             if _is_check_stroke(rects[i], pts, item.checkbox_rect):
                 used.add(i)
-                glyphs.append(
-                    Glyph(
-                        kind="checked-task",
-                        row=None,
-                        rects=[rects[i]],
-                        zone="top-priorities",
-                        item_index=item.index,
-                    )
-                )
+                add("checked-task", [rects[i]])
                 break
     free = [i for i in pool if i not in used]
-    for combo in _find_triangles(free, rects, strokes):
-        cluster = [rects[i] for i in combo]
-        item = page_zones.task_at_y((_union(cluster).y0 + _union(cluster).y1) / 2)
-        if item is not None:
-            used.update(combo)
-            glyphs.append(
-                Glyph("triangle", None, cluster, zone="top-priorities", item_index=item.index)
-            )
+    for combo in _find_triangles(free, rects, strokes, max_height=3.2 * spacing):
+        used.update(combo)
+        add("triangle", [rects[i] for i in combo])
     free = [i for i in pool if i not in used]
     for combo in _find_squares(free, rects, strokes)[0]:
-        cluster = [rects[i] for i in combo]
-        item = page_zones.task_at_y((_union(cluster).y0 + _union(cluster).y1) / 2)
-        if item is not None:
-            used.update(combo)
-            glyphs.append(
-                Glyph("square", None, cluster, zone="top-priorities", item_index=item.index)
-            )
+        used.update(combo)
+        add("square", [rects[i] for i in combo])
+    # Tall square/rectangle bullet spanning multiple lines: closed
+    # stroke, bullet width, height up to ~3 lines. Normal squares
+    # above already claimed theirs.
+    for i in [i for i in pool if i not in used]:
+        r = rects[i]
+        if not (10 <= r.width <= 32 and 1.4 * spacing <= r.height <= 3.2 * spacing):
+            continue
+        pts = strokes[i] if strokes else None
+        if pts and not _perimeter_points(pts, r):
+            continue
+        used.add(i)
+        add("square", [r])
     glyphs.sort(key=lambda g: (g.item_index or 0, g.kind))
     return glyphs, used
 
 
 def task_records(rects, glyphs, page_zones, actions) -> list[dict]:
-    """Record-only task list: one record per touched Top Priorities slot.
+    """Record-only task list: one record per touched Top Priorities item.
 
-    A slot becomes a task when its row carries ink, a zone glyph, or
-    a check. Empty slots are not tasks. ``text`` stays None until
-    task OCR lands (deliberately off for now).
+    A multi-line item (glyph spanning several lines) is ONE record
+    covering all its lines: ``items`` lists every slot, ``line_span``
+    the count, ``extent`` the glyph's vertical extent. Covered slots
+    never emit a second record. Empty slots are not tasks. ``text``
+    stays None until task OCR lands (deliberately off for now).
     """
     records = []
+    covered: set[int] = set()
     for item in page_zones.tasks:
-        item_glyphs = [g for g in glyphs if g.item_index == item.index]
+        if item.index in covered:
+            continue
+        item_glyphs = [
+            g
+            for g in glyphs
+            if g.item_index is not None
+            and g.item_index <= item.index <= (g.item_end_index or g.item_index)
+        ]
+        span_end = max([item.index] + [(g.item_end_index or g.item_index) for g in item_glyphs])
+        slots = [t for t in page_zones.tasks if item.index <= t.index <= span_end]
         has_ink = any(
-            item.row_rect.x0 <= (r.x0 + r.x1) / 2 <= item.row_rect.x1
-            and item.row_rect.y0 <= (r.y0 + r.y1) / 2 <= item.row_rect.y1
+            t.row_rect.x0 <= (r.x0 + r.x1) / 2 <= t.row_rect.x1
+            and t.row_rect.y0 <= (r.y0 + r.y1) / 2 <= t.row_rect.y1
+            for t in slots
             for r in rects
         )
         if not has_ink and not item_glyphs:
             continue
-        records.append(
-            {
-                "item": item.index,
-                "zone": "top-priorities",
-                "checked": any(g.kind == "checked-task" for g in item_glyphs),
-                "glyphs": [g.kind for g in item_glyphs],
-                "actions": [actions.get(g.kind, "none") for g in item_glyphs],
-                "has_ink": has_ink,
-                "text": None,
-            }
-        )
+        covered.update(t.index for t in slots)
+        record = {
+            "item": item.index,
+            "items": [t.index for t in slots],
+            "line_span": len(slots),
+            "zone": "top-priorities",
+            "checked": any(g.kind == "checked-task" for g in item_glyphs),
+            "glyphs": [g.kind for g in item_glyphs],
+            "actions": [actions.get(g.kind, "none") for g in item_glyphs],
+            "has_ink": has_ink,
+            "text": None,
+        }
+        extents = [g.extent for g in item_glyphs if g.extent is not None]
+        if extents:
+            u = _union(extents)
+            record["extent"] = [round(u.y0, 1), round(u.y1, 1)]
+        records.append(record)
     return records
 
 

@@ -62,7 +62,11 @@ coordinates. Annotation ink wins over printed lines/checkboxes.
   each checkbox is a task slot, a hand check over the printed box =
   done, glyphs in the zone mark the task. Record-only for now
   (manifest/state, `text: null`); task-text OCR and a task backend
-  come later.
+  come later. **Multi-line items (digital bullet journal):** a glyph
+  drawn tall beside a two-line note spans both lines - glyph height
+  defines the item extent, so it is one item (`items: [3, 4]`,
+  `line_span: 2`, glyph `extent`), never two tasks. Same rule for
+  daily-notes lines generally (`line_span()`).
 - `mini-calendar` - printed month grid; no semantics yet.
 
 Glyph logic keys off mapped **action**, never glyph kind

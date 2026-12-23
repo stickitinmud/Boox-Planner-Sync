@@ -190,3 +190,68 @@ def test_pipeline_tasks_in_manifest_and_state(tmp_path):
     manifest = json.loads((out / "manifest.json").read_text())
     assert manifest["days"][0]["tasks"] == day.tasks
     assert state.day("2027-01-01")["tasks"] == day.tasks
+
+
+def test_multiline_glyph_spans_both_lines_one_item():
+    """Bullet journal: tall glyph beside a two-line note = one item."""
+    doc = pymupdf.open()
+    page = day_page(doc)
+    zones = derive_zones(page)
+    top, bottom = zones.tasks[2], zones.tasks[3]  # items 3 and 4
+    # Tall triangle spanning both lines, ink on both lines.
+    ink(
+        page,
+        [
+            (300, top.center_y - 6),
+            (290, bottom.center_y + 6),
+            (310, bottom.center_y + 6),
+            (300, top.center_y - 6),
+        ],
+    )
+    ink(page, [(190, top.center_y), (260, top.center_y - 2)])
+    ink(page, [(190, bottom.center_y), (240, bottom.center_y - 2)])
+    glyphs = page_glyphs(page)
+    tri = next(g for g in glyphs if g.kind == "triangle")
+    assert (tri.item_index, tri.item_end_index, tri.line_span) == (3, 4, 2)
+    records = task_records(
+        [
+            pymupdf.Rect(190, top.center_y - 3, 260, top.center_y + 3),
+            pymupdf.Rect(190, bottom.center_y - 3, 240, bottom.center_y + 3),
+        ],
+        glyphs,
+        zones,
+        configured_glyph_actions({}),
+    )
+    assert len(records) == 1
+    assert records[0]["item"] == 3 and records[0]["items"] == [3, 4]
+    assert records[0]["line_span"] == 2 and records[0]["has_ink"] is True
+    assert records[0]["extent"][0] <= top.center_y < bottom.center_y <= records[0]["extent"][1]
+    rec = next(
+        r
+        for r in glyph_action_records(glyphs, configured_glyph_actions({}))
+        if r["glyph"] == "triangle"
+    )
+    assert rec["item"] == 3 and rec["item_end"] == 4 and rec["line_span"] == 2
+
+
+def test_tall_square_bullet_multiline_and_single_line_unchanged():
+    doc = pymupdf.open()
+    page = day_page(doc)
+    zones = derive_zones(page)
+    a, b = zones.tasks[0], zones.tasks[1]
+    # Tall rectangle bullet over items 1-2.
+    ink(
+        page,
+        [
+            (290, a.center_y - 6),
+            (308, a.center_y - 6),
+            (308, b.center_y + 6),
+            (290, b.center_y + 6),
+            (290, a.center_y - 6),
+        ],
+    )
+    # Normal square on item 5 stays single-line.
+    cy = zones.tasks[4].center_y
+    ink(page, [(290, cy - 6), (302, cy - 6), (302, cy + 6), (290, cy + 6), (290, cy - 6)])
+    glyphs = [g for g in page_glyphs(page) if g.kind == "square"]
+    assert [(g.item_index, g.line_span) for g in glyphs] == [(1, 2), (5, 1)]

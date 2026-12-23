@@ -80,3 +80,10 @@ manifest/state (`item`, `checked`, `glyphs`, `has_ink`,
 `text: null`); task text OCR and any task backend come later.
 Annotation ink takes priority over printed lines/checkboxes: the
 printed box is the task anchor, never a competing glyph.
+
+## Multi-line items
+
+A glyph drawn tall beside a multi-line note/task spans every line
+whose centre falls inside its vertical extent: one bullet-journal
+item covering both lines (`item`..`item_end`, `line_span`), with the
+glyph extent recorded. Covered lines never emit a second item.

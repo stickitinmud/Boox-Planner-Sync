@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Multi-line bullet-journal items: a glyph drawn tall beside a
+  two-line task/note spans both lines (glyph height = item extent),
+  one merged record with `items`/`line_span`/`extent`.
+
 - All page types/sections recognised (`sections.py`): cover, year,
   quarter, month, week, day, reflect, notes, notes-index, numbered
   notes - derived from printed headings/links, reference planner

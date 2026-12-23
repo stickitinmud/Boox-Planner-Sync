@@ -91,10 +91,10 @@ glyph in the margin strip left of a time label:
 
 | Glyph | Draw it as | Default action | Status |
 |---|---|---|---|
-| plus `+` | narrow-tall stroke crossing a wide-short stroke | `ocr-create` | implemented: that hour's handwritten block is cropped (300 dpi) and OCR'd; rows without the OCR glyph are never OCR'd |
+| plus `+` | narrow-tall stroke crossing a wide-short stroke | `ocr-create` | that hour's block is cropped (300 dpi) and OCR'd **only when OCR is enabled and an engine is installed**; rows without the glyph are never OCR'd |
 | minus `-` | one wide-short stroke | `attach-existing` | timed attach-intent ICS (`-attach.ics`, `X-PLANNER-INTENT:attach-existing`) for the existing meeting at that hour; calendar lookup itself is a stub, no Outlook yet |
 | bracket `[` | opening bracket drawn in the margin left of the schedule: tall vertical stroke spanning the hours, optional short horizontal caps top/bottom pointing right, toward the writing | `block-time` | timed ICS event blocking start-end hours (snapped to rows), alongside the all-day event; bracketed writing is OCR'd best-effort when OCR is enabled (first line = title, rest = description); with OCR off or on failure the title stays generic |
-| envelope | rectangle with a descending triangle flap | `email-draft` (TODO: does nothing unless IMAP configured) | that hour's block is OCR'd into an email draft via IMAP APPEND to Drafts (off unless `BPS_IMAP_*` set, never auto-sent; future hour noted as scheduled-send for review) |
+| envelope | rectangle with a descending triangle flap | `email-draft` (TODO: does nothing unless IMAP configured) | that hour's block is OCR'd into an email draft via IMAP APPEND to Drafts (off unless `BPS_IMAP_*` set, never auto-sent; future hour noted in the draft for review; scheduled send is **TODO, not implemented**) |
 | triangle `△` | point-up triangle: two diagonals + base, a chevron over a base, or one closed stroke | `flag-followup` (TODO: does nothing yet) | record-only: noted in the manifest/state as a follow-up flag for that hour |
 | square `□` | one compact, roughly square stroke | `none` (TODO: does nothing yet) | recognised, no action |
 
@@ -286,8 +286,8 @@ copy is APPENDed to that folder/label directly.
 Top-level deciding glyph: **empty circle = personal only, circle
 with X (X may exceed the circle) = work only, no circle = personal**
 (`BPS_GLYPH_ROUTES` remaps, `BPS_DEFAULT_ROUTE` sets no-glyph route).
-Personal goes to `BPS_EMAIL_TO` + Google Calendar/Tasks; work goes to
-`BPS_EMAIL_TO_WORK` (only when set) + Microsoft Graph calendar/To Do.
+Personal goes to `BPS_EMAIL_TO` + Google Calendar/Tasks (when configured); work goes to
+`BPS_EMAIL_TO_WORK` (only when set), with CalDAV tasks and/or Microsoft Graph (below) when configured.
 The glyph works per section: schedule margin (event), beside a Top
 Priorities task (that task only), on the notes page (notes section),
 and on the reflect page. **Reflect/journal never routes to work from
@@ -342,9 +342,9 @@ Failures queue and retry next poll. Reset after testing with
 `boox-planner-sync google-cleanup --dry-run`, then `--yes`: it deletes
 only tagged events on that calendar. `google-status` shows the target.
 
-### Microsoft Graph / Exchange (optional, work route)
+### Microsoft Graph / Exchange (optional, work route; **untested against a real tenant** - code and unit tests exist, but tenant consent may block it entirely)
 
-No SMTP AUTH needed: work mail can send via Graph `sendMail` as you.
+No SMTP AUTH needed in principle: work mail can send via Graph `sendMail` as you.
 One-time setup:
 
 1. Azure portal > **App registrations > New registration** (any name,
@@ -402,9 +402,9 @@ The output folder is an **outbox**: after successful delivery
 (`BPS_OUTBOX_CLEAR`, default on); failures stay queued and in the
 outbox. Untied-note extracts stay on the server. Full page/zone ->
 object audit, Keep/OneNote/To Do research, and planner hot-swap
-behaviour: [MAPPING.md](MAPPING.md). Work route can also deliver via
-Microsoft Graph (`BPS_GRAPH_TOKEN_FILE`: calendar, To Do tasks,
-OneNote untied notes), parallel to Google on the personal route.
+behaviour: [MAPPING.md](MAPPING.md). Work route can also attempt Microsoft Graph delivery
+(`BPS_GRAPH_TOKEN_FILE`: calendar, To Do tasks, OneNote untied
+notes) - **untested against a real tenant**, see above.
 
 ### Retention
 
@@ -414,9 +414,10 @@ journald equivalent in deploy/README.md). Extracts/ICS/OCR pruning
 `BPS_RETENTION_DRY_RUN=1` to preview; planner and manifest are never
 pruned.
 
-**WARNING:** extracts can contain personal/reflect pages. Deliver to a
-**personal mailbox only -- never a work mailbox.** Work-mail delivery,
-if added later, must be restricted to work-routed pages only.
+**WARNING:** extracts can contain personal/reflect pages. Personal-route
+mail belongs in a personal mailbox; work-route mail carries only
+work-routed pages (reflect only with its own circled-X). Check your
+routing config before pointing either at a real mailbox.
 
 ## Run it always-on
 
@@ -496,29 +497,28 @@ the interval, and uninstalling are covered in
 .venv/bin/python -m pytest
 ```
 
-Tests generate two structurally different synthetic planners (different
-layouts, date formats, page sizes) to prove hot-swapping, and cover
+Tests generate synthetic planners (different layouts, date formats,
+page sizes) covering hot-swap mapping, and cover
 delta grouping by page date, extract contents, ICS UID/SEQUENCE
 revision behavior, retroactive routing/erasure handling, and the poller cycle with
 a mocked WebDAV client.
 
 ## Roadmap
 
-See [ROADMAP.md](ROADMAP.md). In short: always-on service (systemd
-timer, see `deploy/`) and ICS email delivery are implemented, then
-margin glyphs as calendar actions (minus
-attaches ink to an existing meeting, plus creates an entry, OCR
-titles fuzzy-matched against Outlook), a bullet-journal symbol
-layer, and an envelope glyph that turns handwriting into email
-drafts.
+See [ROADMAP.md](ROADMAP.md). Implemented today: polling, extracts,
+ICS, email/Google/CalDAV delivery, bracket timed events, routing.
+**Planned / TODO, not working yet:** minus attaching ink to an
+existing meeting (currently an ICS stub), square/triangle/envelope
+actions, OCR titles fuzzy-matched against Outlook, a bullet-journal
+symbol layer, and scheduled-send email drafts.
 
 ## Open questions
 
 - Planner file growth over a year (tens to hundreds of MB) vs BOOX
   auto-upload size limits; the source file is never modified
   server-side.
-- Whether Outlook delivery can use Microsoft Graph in a work tenant
-  or has to stay with emailed ICS.
+- Whether Outlook delivery can use Microsoft Graph in a given work
+  tenant (consent permitting) or has to stay with emailed ICS.
 
 ## Provenance rule
 

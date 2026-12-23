@@ -90,6 +90,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     sub.add_parser("graph-status", help="resolve Graph calendar/tasks target (env config)")
 
+    sub.add_parser("caldav-status", help="check CalDAV task-list collection (env config)")
     sub.add_parser("google-status", help="resolve Google calendar/tasks target (env config)")
     p_cleanup = sub.add_parser(
         "google-cleanup",
@@ -259,6 +260,26 @@ def main(argv: list[str] | None = None) -> int:
         except GraphError as exc:
             print(f"graph-status failed: {exc}")
             return 2
+        return 0
+
+    if args.command == "caldav-status":
+        from .caldav_adapter import CaldavClient, CaldavConfig, CaldavError
+
+        config = CaldavConfig.from_env()
+        if not config.enabled:
+            print(
+                "CalDAV adapter off: set BPS_CALDAV_URL, BPS_CALDAV_USER, "
+                "BPS_CALDAV_PASSWORD (BPS_CALDAV_LIST optional)"
+            )
+            return 2
+        client = CaldavClient(config)
+        try:
+            exists = client.check_collection()
+        except CaldavError as exc:
+            print(f"caldav-status failed: {exc}")
+            return 2
+        print(f"collection: {client.collection_url()}")
+        print("exists" if exists else "missing (created on first work task)")
         return 0
 
     if args.command in ("google-status", "google-cleanup"):

@@ -29,7 +29,7 @@ extracts are the exception: they stay on the server (see Notes).
 | Minus at hour | attach-intent timed ICS | Google/email as placeholder | Graph/email placeholder; real meeting lookup still open |
 | Plus at hour | OCR gate (OCR off currently) | OCR lines in event/email when on | same, work-safe kinds only |
 | Envelope | email draft (IMAP APPEND, never auto-send) | personal Drafts | not work-routed |
-| Top Priorities checkbox row | task, checked = completed | Google Tasks | Microsoft To Do via Graph (`Tasks.ReadWrite` delegated) |
+| Top Priorities checkbox row | task, checked = completed | Google Tasks | Microsoft To Do via Graph (`Tasks.ReadWrite` delegated), or a CalDAV task list (VTODO) (`BPS_CALDAV_*`, no tenant consent needed) |
 | Reflect sections | section records in day extract | personal by default | only with circled-X on reflect page itself (explicit override) |
 | Year/quarter/month/week box/circle over dates | multi-day all-day range event (vacation block), extract linked | Google Calendar | Graph calendar when circled-X route applies to page |
 | Notes page (day-linked) | part of day/session extract; glyph on notes page routes this section | with day event | with work extract when notes section is work-routed |

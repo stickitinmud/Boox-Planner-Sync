@@ -38,6 +38,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol, TypeVar
 
+from .caldav_adapter import (
+    CaldavConfig,
+    has_work_tasks,
+    retry_pending_caldav,
+    sync_caldav_detailed,
+)
 from .email_delivery import (
     SmtpConfig,
     SmtpFactory,
@@ -175,6 +181,7 @@ class Config:
     email: SmtpConfig | None = None
     google: GoogleConfig | None = None
     graph: GraphConfig | None = None
+    caldav: CaldavConfig | None = None
     outbox: OutboxConfig | None = None
     retention: RetentionConfig | None = None
 
@@ -297,6 +304,17 @@ class Config:
             errors.append(str(exc))
 
         webdav_url = check_url("BPS_WEBDAV_URL", env.get("BPS_WEBDAV_URL"))
+        caldav_url = check_url("BPS_CALDAV_URL", env.get("BPS_CALDAV_URL"))
+        caldav_set = [
+            name
+            for name in ("BPS_CALDAV_URL", "BPS_CALDAV_USER", "BPS_CALDAV_PASSWORD")
+            if (env.get(name) or "").strip()
+        ]
+        if caldav_set and len(caldav_set) < 3:
+            errors.append(
+                "CalDAV tasks adapter needs BPS_CALDAV_URL, BPS_CALDAV_USER "
+                "and BPS_CALDAV_PASSWORD together (BPS_CALDAV_LIST optional)"
+            )
         extract_base_url = check_url("BPS_EXTRACT_BASE_URL", env.get("BPS_EXTRACT_BASE_URL"))
         poll_interval = parse_int("BPS_POLL_INTERVAL", 120, minimum=1)
         stability_wait = parse_int("BPS_STABILITY_WAIT", 30, minimum=0)
@@ -336,6 +354,12 @@ class Config:
             email=SmtpConfig.from_env(env),
             google=GoogleConfig.from_env(env),
             graph=GraphConfig.from_env(env),
+            caldav=CaldavConfig(
+                url=caldav_url,
+                username=(env.get("BPS_CALDAV_USER") or "").strip() or None,
+                password=env.get("BPS_CALDAV_PASSWORD") or None,
+                list_name=(env.get("BPS_CALDAV_LIST") or "").strip() or None,
+            ),
             outbox=OutboxConfig.from_env(env),
             retention=RetentionConfig.from_env(env),
         )
@@ -553,6 +577,7 @@ class Poller:
         smtp_factory: SmtpFactory | None = None,
         google_client=None,
         graph_client=None,
+        caldav_client=None,
     ):
         self.config = config
         self.state = state
@@ -563,6 +588,7 @@ class Poller:
         self.smtp_factory = smtp_factory  # injectable for tests
         self.google_client = google_client
         self.graph_client = graph_client
+        self.caldav_client = caldav_client
 
     def _status(self, message: str, level: str = "info") -> None:
         self.log(status_line(message, self.config.log_format, level=level))
@@ -574,6 +600,7 @@ class Poller:
             "email_work": bool(email and email.enabled and email.recipients_for("work")),
             "google": bool(self.config.google and self.config.google.enabled),
             "graph": bool(self.config.graph and self.config.graph.enabled),
+            "caldav": bool(self.config.caldav and self.config.caldav.enabled),
         }
 
     def _clear_outbox(self) -> int:
@@ -589,6 +616,9 @@ class Poller:
             else None,
             pending_graph=self.state.data.get("pending_graph") or []
             if configured["graph"]
+            else None,
+            pending_caldav=self.state.data.get("pending_caldav") or []
+            if configured["caldav"]
             else None,
         )
         cleared = 0
@@ -623,6 +653,7 @@ class Poller:
             retry_pending_deliveries(self.config.email, self.state, self.smtp_factory)
             retry_pending_google(self.config.google, self.state, self.google_client)
             retry_pending_graph(self.config.graph, self.state, self.graph_client)
+            retry_pending_caldav(self.config.caldav, self.state, self.caldav_client)
             self._clear_outbox()
             prune_history(self.state, retention.log_days)
             self.state.save()
@@ -800,6 +831,12 @@ class Poller:
                     ]
                 )
             )
+            # CalDAV carries work tasks only: require it solely when
+            # this day actually has work tasks / task cancellations,
+            # else a task-free work day would pin the outbox forever.
+            day_configured = dict(configured)
+            if not has_work_tasks(day):
+                day_configured["caldav"] = False
             add_entry(
                 self.state,
                 f"{output_prefix}:{day.date.isoformat()}"
@@ -808,7 +845,7 @@ class Poller:
                 files=rels,
                 local_files=[str(local) for local in locals_ if local is not None],
                 routes=all_routes,
-                required=required_adapters(all_routes, configured),
+                required=required_adapters(all_routes, day_configured),
             )
         for page in result.pages:
             locals_ = [page.extract_path, *page.range_ics_paths]
@@ -882,6 +919,15 @@ class Poller:
                             f"{output_prefix}:{key}" if output_prefix else key,
                             "graph",
                         )
+            for iso in sync_caldav_detailed(
+                self.config.caldav,
+                result.days,
+                state=self.state,
+                client=self.caldav_client,
+            ):
+                mark_delivered(
+                    self.state, f"{output_prefix}:{iso}" if output_prefix else iso, "caldav"
+                )
             self._clear_outbox()
         except Exception as exc:  # adapters already swallow per-item
             print(f"delivery failed: {exc}", file=sys.stderr)

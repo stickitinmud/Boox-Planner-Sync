@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- CalDAV tasks adapter (`BPS_CALDAV_URL/USER/PASSWORD/
+  LIST`, `caldav-status`): work-route Top Priorities tasks as VTODO
+  in one collection (MKCALENDAR-created if missing), same
+  deterministic UID as Google/Graph tasks, checked = completed,
+  route move back to personal deletes the VTODO, failures queue in
+  `pending_caldav` and retry. Personal tasks stay Google Tasks.
+  Outbox requires CalDAV only on days with work tasks.
+
 - Per-bracket routing: a circled-X beside one bracket routes that
   bracket alone to work; an unmarked bracket on the same day stays
   personal (email attachments, Google, Graph all filter per

@@ -37,8 +37,8 @@ Safety rules:
 
 Adapter names: ``email:personal`` and ``email:work`` are distinct
 because each route is a separate send to a separate recipient with a
-separate extract; ``google`` serves the personal route and ``graph``
-the work route.
+separate extract; ``google`` serves the personal route, ``graph`` and
+``caldav`` (work tasks only) the work route.
 """
 
 from __future__ import annotations
@@ -52,7 +52,7 @@ from pathlib import Path
 LEDGER_KEY = "outbox"
 
 # Canonical adapter order, also the order required_adapters returns.
-ADAPTERS = ("email:personal", "google", "email:work", "graph")
+ADAPTERS = ("email:personal", "google", "email:work", "graph", "caldav")
 
 # Accepted spellings -> canonical adapter name. "email" alone means the
 # personal mailbox (the original, always-personal delivery); it never
@@ -67,6 +67,7 @@ _ADAPTER_ALIASES = {
     "work_email": "email:work",
     "google": "google",
     "graph": "graph",
+    "caldav": "caldav",
 }
 
 _ON_VALUES = frozenset({"on", "true", "yes", "1", "enabled"})
@@ -137,7 +138,7 @@ def required_adapters(routes: Iterable[str] | str, configured: Mapping) -> list[
     if "personal" in wanted:
         required += [a for a in ("email:personal", "google") if a in on]
     if "work" in wanted:
-        required += [a for a in ("email:work", "graph") if a in on]
+        required += [a for a in ("email:work", "graph", "caldav") if a in on]
     return required
 
 
@@ -269,7 +270,9 @@ def _record_key(record) -> str | None:
     return None
 
 
-def _pending_adapters(key: str, pending_email, pending_google, pending_graph) -> dict:
+def _pending_adapters(
+    key: str, pending_email, pending_google, pending_graph, pending_caldav=None
+) -> dict:
     """{adapter: still_pending} for the queues that were supplied.
 
     A queue passed as None means "unknown / not applicable" and its
@@ -293,10 +296,14 @@ def _pending_adapters(key: str, pending_email, pending_google, pending_graph) ->
         pending["google"] = any(_key_matches(_record_key(r), key) for r in pending_google)
     if pending_graph is not None:
         pending["graph"] = any(_key_matches(_record_key(r), key) for r in pending_graph)
+    if pending_caldav is not None:
+        pending["caldav"] = any(_key_matches(_record_key(r), key) for r in pending_caldav)
     return pending
 
 
-def reconcile(state, pending_email=None, pending_google=None, pending_graph=None) -> int:
+def reconcile(
+    state, pending_email=None, pending_google=None, pending_graph=None, pending_caldav=None
+) -> int:
     """Update delivered flags from the pending-delivery queues.
 
     For each entry, a required adapter still present in its queue is
@@ -312,7 +319,9 @@ def reconcile(state, pending_email=None, pending_google=None, pending_graph=None
     for key, entry in _ledger(state).items():
         if not isinstance(entry, dict):
             continue
-        pending = _pending_adapters(str(key), pending_email, pending_google, pending_graph)
+        pending = _pending_adapters(
+            str(key), pending_email, pending_google, pending_graph, pending_caldav
+        )
         if not pending:
             continue
         flags = _delivered_flags(entry)

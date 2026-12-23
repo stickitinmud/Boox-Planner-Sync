@@ -353,6 +353,30 @@ One-time setup:
    instead of `BPS_SMTP_WORK_*`; calendar/To Do/OneNote sync uses the
    same token. Personal mail stays SMTP.
 
+### CalDAV tasks (optional, work checklist)
+
+When the work tenant blocks Graph app registration / SMTP AUTH,
+work-route Top Priorities tasks can live in a CalDAV task list
+(`VTODO`) instead of Microsoft To Do. Personal tasks still
+go to Google Tasks. Set in `.env` (app password, same kind as the
+WebDAV one):
+
+```
+BPS_CALDAV_URL=https://cloud.example.com/remote.php/dav/calendars/YOU/
+BPS_CALDAV_USER=YOU
+BPS_CALDAV_PASSWORD=<app password>
+BPS_CALDAV_LIST=planner-work
+```
+
+`BPS_CALDAV_URL` is the calendar-home and `BPS_CALDAV_LIST` the
+task-list name (created automatically on the first work task if
+missing); or point `BPS_CALDAV_URL` at the full collection URL and
+leave `LIST` unset. Verify with `boox-planner-sync caldav-status`.
+Tasks carry the same deterministic UID as Google/Graph tasks,
+checked = completed, due = planner date; erasing the circled-X
+(route move back to personal) deletes the VTODO. Failures queue
+and retry next poll like the other adapters.
+
 ### Outbox, mapping, notes backends
 
 The output folder is an **outbox**: after successful delivery

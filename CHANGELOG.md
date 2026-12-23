@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased (0.2.0 sprint)
+## 0.3.0
+
+Glyph/session waves on top of the 0.2.0 sprint: corner brackets
+(including single-hour and one-stroke) bound timed sessions with
+per-bracket extracts, envelope glyph to email drafts, minus
+attach-intent, generic glyph framework, box-around glyph, OCR off
+switch, and real-device glyph fixes (vertices recovered from BOOX
+Stamp appearance streams, `glyph-dump` debug CLI). 190 tests.
 
 - Real-device glyph fixes: stroke vertices recovered from BOOX Stamp
   appearance streams (one-stroke triangle no longer reads as square);

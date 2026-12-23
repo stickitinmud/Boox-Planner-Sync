@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- MOS planners no longer get ignored over one misclassified page
+  ("notes page for 2027-12-31 appears twice"): MOS day detection
+  accepts any single signal (Schedule, Top priorities, or the hour
+  labels; headings pick up appended icon glyphs like "Scheduleg"),
+  reflect detection accepts Goals/grateful/best-thing/daily-log,
+  and a duplicated (date, kind) is resolved by section position -
+  the earlier duplicate takes the kind that date is missing -
+  instead of refusing the whole file. Multiple notes pages per
+  day (`pages_per_day` > 1) are tolerated. Classifier version
+  bumped so previously ignored files retry on the next poll.
+
 - GUI Logs card gains a **Copy Last Error** button: copies the log
   lines from the last error/failure line (including the
   non-planner rejection) through the end to the clipboard, with a

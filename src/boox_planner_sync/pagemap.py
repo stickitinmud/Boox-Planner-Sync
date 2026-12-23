@@ -26,7 +26,7 @@ PROFILE_VERSION = 2
 # versions the folder-mode ignored-nonplanner marker: a file
 # ignored by an older classifier is retried once after an upgrade
 # instead of staying ignored until its etag changes.
-PAGEMAP_VERSION = "pagemap-v3"
+PAGEMAP_VERSION = "pagemap-v4"
 
 MONTHS = {
     "january": 1,
@@ -204,8 +204,18 @@ _MOS_HEAD = re.compile(
     re.IGNORECASE,
 )
 _MOS_REFLECT = re.compile(
-    r"grateful\s+for|best\s+thing\s+that\s+happened|daily\s+log", re.IGNORECASE
+    r"grateful|best\s+thing|daily\s+log|\bgoals\b", re.IGNORECASE
 )
+# Day-page body signals. Any one suffices: the printed headings pick
+# up appended icon glyphs in the text layer ("Scheduleg",
+# "Top prioritiesQ" in the breadcrumb variant), and on the last day
+# of the year a heading can merge with a neighbouring glyph so a
+# strict word-boundary match fails for that one page. Requiring
+# Schedule AND Top priorities misclassified 2027-12-31's day page
+# as notes, colliding with its real notes page. A blank notes page
+# and a reflect page carry none of these signals.
+_MOS_DAY = re.compile(r"schedule|top\s+priorities", re.IGNORECASE)
+_MOS_HOUR = re.compile(r"\b\d{1,2}\s*(?:AM|PM)\b|\b(?:[01]?\d|2[0-3]):00\b")
 
 
 def _mos_candidate(text: str) -> tuple[int, int, int, str] | None:
@@ -216,7 +226,7 @@ def _mos_candidate(text: str) -> tuple[int, int, int, str] | None:
     day, weekday, month = int(m[1]), _WEEKDAYS[m[2].lower()], MONTHS[m[3].lower()]
     if not 1 <= day <= 31:
         return None
-    if re.search(r"\bSchedule\b", text) and re.search(r"Top\s+priorities", text, re.I):
+    if _MOS_DAY.search(text) or len(_MOS_HOUR.findall(text)) >= 3:
         kind = "day"
     elif _MOS_REFLECT.search(text):
         kind = "reflect"
@@ -294,6 +304,73 @@ def planner_fingerprint(doc: pymupdf.Document) -> str:
     return h.hexdigest()
 
 
+def _resolve_header_duplicates(
+    candidates: dict[int, tuple[date, str]],
+) -> dict[int, tuple[date, str]]:
+    """Resolve duplicated (date, kind) header pages instead of
+    refusing the whole planner.
+
+    A single page whose body signals fail to extract (seen on
+    2027-12-31 in MOS variants: its day page classified as notes,
+    colliding with the real notes page) must not get the file
+    ignored as a non-planner. Sections are contiguous page blocks,
+    so when a date has a duplicated kind and is missing a kind that
+    most other dates have, the duplicated pages are assigned to
+    [duplicated kind + missing kinds] in page order, with the kinds
+    ordered by their section's median page across unambiguous
+    dates. Pages beyond that keep the duplicated kind: multiple
+    notes pages per day are a legitimate template option
+    (``pages_per_day``), and their date attribution is still exact.
+    """
+    by_date: dict[date, list[tuple[int, str]]] = {}
+    for i, (d, kind) in candidates.items():
+        by_date.setdefault(d, []).append((i, kind))
+    if not any(
+        len(kinds) != len(set(kinds))
+        for kinds in ([k for _i, k in v] for v in by_date.values())
+    ):
+        return candidates
+    # Kinds most dates have; a kind absent from the template
+    # (e.g. no reflect section) is never invented for one date.
+    kind_dates = Counter(
+        kind for v in by_date.values() for kind in {k for _i, k in v}
+    )
+    expected = {
+        kind
+        for kind, count in kind_dates.items()
+        if count * 2 >= len(by_date)
+    }
+    # Section position per kind from dates where it is unambiguous.
+    section_pages: dict[str, list[int]] = {}
+    for v in by_date.values():
+        counts = Counter(k for _i, k in v)
+        for i, kind in v:
+            if counts[kind] == 1:
+                section_pages.setdefault(kind, []).append(i)
+
+    def section_rank(kind: str) -> float:
+        pages = sorted(section_pages.get(kind, []))
+        if not pages:
+            return float("inf")
+        mid = len(pages) // 2
+        return pages[mid] if len(pages) % 2 else (pages[mid - 1] + pages[mid]) / 2
+
+    resolved = dict(candidates)
+    for d, entries in by_date.items():
+        counts = Counter(k for _i, k in entries)
+        present = {k for _i, k in entries}
+        missing = sorted(expected - present, key=section_rank)
+        for kind, count in counts.items():
+            if count < 2:
+                continue
+            dup_pages = sorted(i for i, k in entries if k == kind)
+            targets = sorted([kind, *missing], key=section_rank)
+            for page, target in zip(dup_pages, targets, strict=False):
+                resolved[page] = (d, target)
+            missing = []
+    return resolved
+
+
 def derive_page_map(doc: pymupdf.Document) -> PageMap:
     """Build and validate the page map for an opened planner document."""
     texts = [page.get_text() for page in doc]
@@ -304,21 +381,20 @@ def derive_page_map(doc: pymupdf.Document) -> PageMap:
     # 1. Day pages: printed date in the text layer. A page whose heading is
     #    notes/reflect is not a day page even if it repeats the date.
     day_pages: dict[date, int] = {}
-    seen: dict[tuple[date, str], int] = {}
     mos = _mos_pages(texts)
+    headers = _resolve_header_duplicates(
+        {
+            i: header
+            for i, text in enumerate(texts)
+            if (header := _parse_header(text) or mos.get(i)) is not None
+        }
+    )
+    for i, (d, kind) in headers.items():
+        pages[i] = PageInfo(page=i, date=d, kind=kind)
+        if kind == "day" and d not in day_pages:
+            day_pages[d] = i
     for i, text in enumerate(texts):
-        header = _parse_header(text) or mos.get(i)
-        if header is not None:
-            d, kind = header
-            if (d, kind) in seen:
-                raise PageMapError(
-                    f"{kind} page for {d} appears twice "
-                    f"({seen[(d, kind)] + 1} and {i + 1}); refusing to guess"
-                )
-            seen[(d, kind)] = i
-            pages[i] = PageInfo(page=i, date=d, kind=kind)
-            if kind == "day":
-                day_pages[d] = i
+        if i in headers:
             continue
         first_lines = "\n".join(text.splitlines()[:3])
         if _classify(first_lines) in ("notes", "reflect"):

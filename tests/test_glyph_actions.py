@@ -131,6 +131,7 @@ def test_glyph_action_config_defaults_and_overrides(capsys):
         "bracket": "block-time",
         "envelope": "email-draft",
         "box-around": "none",
+        "checked-task": "task-done",
     }
     env = {"BPS_GLYPH_ACTIONS": "triangle=ocr-create, plus=none"}
     actions = configured_glyph_actions(env)
@@ -167,9 +168,9 @@ def test_resolve_glyph_actions_precedence():
 def test_glyph_action_records_12_hour():
     glyphs = detect_glyphs(MINUS_RECTS + TRIANGLE_RECTS + PLUS_RECTS, real_rows())
     assert glyph_action_records(glyphs, configured_glyph_actions({})) == [
-        {"glyph": "minus", "hour": "12:00 PM", "action": "attach-existing"},
-        {"glyph": "triangle", "hour": "1:00 PM", "action": "flag-followup"},
-        {"glyph": "plus", "hour": "2:00 PM", "action": "ocr-create"},
+        {"glyph": "minus", "hour": "12:00 PM", "action": "attach-existing", "zone": "margin"},
+        {"glyph": "triangle", "hour": "1:00 PM", "action": "flag-followup", "zone": "margin"},
+        {"glyph": "plus", "hour": "2:00 PM", "action": "ocr-create", "zone": "margin"},
     ]
 
 
@@ -223,8 +224,8 @@ def test_pipeline_records_glyph_actions_manifest_and_state(variant_a, tmp_path, 
     )
     day = result.days[0]
     expected = [
-        {"glyph": "plus", "hour": "10:00 AM", "action": "ocr-create"},
-        {"glyph": "triangle", "hour": "11:00 AM", "action": "flag-followup"},
+        {"glyph": "plus", "hour": "10:00 AM", "action": "ocr-create", "zone": "margin"},
+        {"glyph": "triangle", "hour": "11:00 AM", "action": "flag-followup", "zone": "margin"},
     ]
     assert day.glyph_actions == expected
     assert len(calls) == 1  # triangle row is record-only, never OCR'd
@@ -256,8 +257,8 @@ def test_pipeline_minus_triangle_records_only_no_ocr(variant_a, tmp_path, monkey
         ocr_fn=forbidden_ocr,
     )
     assert result.days[0].glyph_actions == [
-        {"glyph": "minus", "hour": "10:00 AM", "action": "attach-existing"},
-        {"glyph": "triangle", "hour": "11:00 AM", "action": "flag-followup"},
+        {"glyph": "minus", "hour": "10:00 AM", "action": "attach-existing", "zone": "margin"},
+        {"glyph": "triangle", "hour": "11:00 AM", "action": "flag-followup", "zone": "margin"},
     ]
     assert result.days[0].ocr_lines == []
 
@@ -278,6 +279,6 @@ def test_pipeline_glyph_actions_remap_moves_ocr_gate(variant_a, tmp_path, monkey
     day = result.days[0]
     assert day.ocr_lines == ["11:00 AM Meet"]  # triangle row OCR'd instead
     assert day.glyph_actions == [
-        {"glyph": "plus", "hour": "10:00 AM", "action": "none"},
-        {"glyph": "triangle", "hour": "11:00 AM", "action": "ocr-create"},
+        {"glyph": "plus", "hour": "10:00 AM", "action": "none", "zone": "margin"},
+        {"glyph": "triangle", "hour": "11:00 AM", "action": "ocr-create", "zone": "margin"},
     ]

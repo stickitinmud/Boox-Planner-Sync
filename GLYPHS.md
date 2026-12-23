@@ -14,12 +14,13 @@ Logic keys off the **action** a glyph is mapped to, never its kind:
 | `attach-existing` | attach ink to existing meeting at that hour | attach-intent timed ICS stub |
 | `email-draft` | OCR block into an email draft | IMAP APPEND to Drafts, never sent |
 | `flag-followup` | flag for follow-up | manifest/state record |
+| `task-done` | Top Priorities item checked | task record `checked: true` |
 | `none` | ignore | record only |
 
 Default mapping: plus=`ocr-create`, minus=`attach-existing`,
 triangle=`flag-followup`, square=`none`, bracket=`block-time`,
 envelope=`email-draft`, box-around=`none` (rectangle around a
-whole row; record-only until remapped). Remap any of them with
+whole row; record-only until remapped), checked-task=`task-done`. Remap any of them with
 `BPS_GLYPH_ACTIONS=kind=action,...` - e.g. `square=attach-existing`
 makes a square behave exactly like a minus.
 
@@ -61,3 +62,21 @@ square vs triangle vs box-around; frame-drawn shapes (separate
 side strokes) also work. Rect-only perfected ink (Stamp, no
 vertices) cannot distinguish a triangle from a square, so it
 reads as square - a documented limit, not a guess.
+
+## Zones
+
+Zone is meaning. `zones.derive_zones(page, page_kind)` derives
+`header` / `margin` / `schedule` / `top-priorities` /
+`mini-calendar` on day pages and `notes` / `reflect` bodies on the
+linked pages, from printed headings, time labels and checkbox
+glyphs -- no hardcoded coordinates. Every `Glyph` carries `zone`
+(and `item_index` in Top Priorities); glyph records include both.
+
+Top Priorities glyphs map to tasks: a hand check over a printed
+checkbox is `checked-task`; triangle/square in the zone mark that
+item. Plus/minus are not read in the task writing area (letters
+contain both). Each touched slot becomes a record-only task in
+manifest/state (`item`, `checked`, `glyphs`, `has_ink`,
+`text: null`); task text OCR and any task backend come later.
+Annotation ink takes priority over printed lines/checkboxes: the
+printed box is the task anchor, never a competing glyph.

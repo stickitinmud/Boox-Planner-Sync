@@ -30,7 +30,13 @@ def test_bracket_4_to_6_pm_with_caps():
         ("bracket", "4:00 PM", "6:00 PM")
     ]
     assert glyph_action_records(glyphs, {"bracket": "block-time"}) == [
-        {"glyph": "bracket", "hour": "4:00 PM", "action": "block-time", "end_hour": "6:00 PM"}
+        {
+            "glyph": "bracket",
+            "hour": "4:00 PM",
+            "action": "block-time",
+            "end_hour": "6:00 PM",
+            "zone": "margin",
+        }
     ]
 
 

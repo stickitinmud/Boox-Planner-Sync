@@ -79,10 +79,30 @@ A bracket is also a session boundary: notes/reflect pages touched in the same sy
 
 See [GLYPHS.md](GLYPHS.md) for the generic glyph framework and how to add new glyphs.
 
+## Page zones and Top Priorities tasks
+
+Zone is meaning: every glyph record carries its `zone`. Zones are
+derived from the printed page (headings, time labels, checkboxes),
+never hardcoded: `header`, `margin` (glyph strip), `schedule`
+(hourly writing), `top-priorities` (checkbox task list, upper
+right), `mini-calendar`, and the `notes`/`reflect` page bodies.
+Annotation ink wins over printed lines/checkboxes -- a stroke is
+classified by where it is.
+
+Glyphs in Top Priorities map to **tasks**, not hours. Each printed
+checkbox is a task slot; ink in its row, a triangle/square in the
+zone, or a hand check drawn over the printed checkbox
+(`checked-task`, action `task-done`) makes it a task record in
+`manifest.json`/state: `{"item": 2, "zone": "top-priorities",
+"checked": true, "glyphs": ["checked-task"], "has_ink": true,
+"text": null}`. Record-only for now -- no task backend yet, and
+task text OCR is a later step (OCR stays off until then). Empty
+slots are not tasks.
+
 Glyph detection is stroke geometry, no OCR involved in telling glyphs
 apart. Every glyph found on a day page is recorded per day in
 `manifest.json` and the state file as
-`{"glyph": "triangle", "hour": "1:00 PM", "action": "flag-followup"}`
+`{"glyph": "triangle", "hour": "1:00 PM", "action": "flag-followup", "zone": "margin"}`
 (12-hour display). Minus/triangle produce these records only for now
 -- no timed calendar event is created, uploaded or emailed yet
 (`build_timed_ics` in `ics.py` is the stub interface for that step).

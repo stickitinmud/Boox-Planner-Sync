@@ -199,8 +199,8 @@ def ocr_page(
     entries = []
     seen_rows: set[tuple[int, int]] = set()
     for glyph in glyphs:
-        if glyph.kind != glyph_kind:
-            continue
+        if glyph.kind != glyph_kind or glyph.row is None:
+            continue  # task-zone glyphs have no hour row to OCR
         key = (glyph.row.hour, glyph.row.minute)
         if key in seen_rows:
             continue

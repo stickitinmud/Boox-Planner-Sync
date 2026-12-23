@@ -44,7 +44,16 @@ from dataclasses import dataclass, field
 
 import pymupdf
 
-GLYPH_KINDS = ("plus", "minus", "triangle", "square", "bracket", "envelope", "box-around")
+GLYPH_KINDS = (
+    "plus",
+    "minus",
+    "triangle",
+    "square",
+    "bracket",
+    "envelope",
+    "box-around",
+    "checked-task",
+)
 
 
 @dataclass(frozen=True)
@@ -82,6 +91,7 @@ for _d in [
     GlyphDetector("plus", "ocr-create", 40, "vertical crossing horizontal"),
     GlyphDetector("minus", "attach-existing", 50, "single horizontal"),
     GlyphDetector("square", "none", 60, "compact square stroke"),
+    GlyphDetector("checked-task", "task-done", 5, "hand check over printed checkbox"),
 ]:
     register_detector(_d)
 DEFAULT_GLYPH_OCR = "plus"
@@ -90,6 +100,7 @@ GLYPH_ACTIONS = (
     "ocr-create",
     "attach-existing",
     "flag-followup",
+    "task-done",
     "block-time",
     "email-draft",
     "none",
@@ -125,9 +136,17 @@ class HourRow:
 @dataclass
 class Glyph:
     kind: str  # one of GLYPH_KINDS
-    row: HourRow
+    row: HourRow | None  # schedule hour row; None for task-zone glyphs
     rects: list[pymupdf.Rect] = field(default_factory=list)
     end_row: HourRow | None = None  # bracket only: snapped end hour
+    zone: str = "margin"  # margin | schedule | top-priorities | ...
+    item_index: int | None = None  # Top Priorities task slot (1-based)
+
+    @property
+    def center_y(self) -> float:
+        if self.row is not None:
+            return self.row.center_y
+        return statistics.fmean((r.y0 + r.y1) / 2 for r in self.rects)
 
     @property
     def center(self) -> tuple[float, float]:
@@ -240,7 +259,11 @@ def glyph_action_records(glyphs: list[Glyph], actions: dict[str, str]) -> list[d
     """Manifest/state records: glyph, 12-hour display hour, action."""
     records = []
     for g in glyphs:
-        record = {"glyph": g.kind, "hour": g.row.display, "action": actions.get(g.kind, "none")}
+        record = {"glyph": g.kind, "action": actions.get(g.kind, "none"), "zone": g.zone}
+        if g.row is not None:
+            record["hour"] = g.row.display
+        if g.item_index is not None:
+            record["item"] = g.item_index
         if g.end_row is not None:
             record["end_hour"] = g.end_row.display
         records.append(record)
@@ -988,9 +1011,9 @@ def detect_glyphs(
     # first, deterministically, regardless of annotation order.
     glyphs.sort(
         key=lambda g: (
-            g.row.center_y,
+            g.center_y,
             g.kind,
-            g.end_row.center_y if g.end_row is not None else g.row.center_y,
+            g.end_row.center_y if g.end_row is not None else g.center_y,
         )
     )
     return glyphs
@@ -1082,16 +1105,27 @@ def glyph_dump(page: pymupdf.Page, rows: list[HourRow] | None = None) -> list[st
         rows = parse_time_labels(page)
     rects = stroke_rects(page)
     strokes = stroke_polylines(page)
-    glyphs = detect_glyphs(rects, rows, strokes=strokes) if rows else []
+    from .zones import derive_zones
+
+    page_zones = derive_zones(page)
+    glyphs = page_glyphs(page, rows) if rows else []
     claimed: dict[int, str] = {}
-    by_id = {id(r): i for i, r in enumerate(rects)}
     for glyph in glyphs:
-        label = f"{glyph.kind}@{glyph.row.display}"
+        where = (
+            f"item{glyph.item_index}"
+            if glyph.item_index is not None
+            else glyph.row.display
+            if glyph.row is not None
+            else glyph.zone
+        )
+        label = f"{glyph.kind}@{where}"
         if glyph.end_row is not None:
             label += f"-{glyph.end_row.display}"
         for rect in glyph.rects:
-            if id(rect) in by_id:
-                claimed[by_id[id(rect)]] = label
+            for i, candidate in enumerate(rects):
+                if i not in claimed and candidate == rect:
+                    claimed[i] = label
+                    break
     margin_x = min((r.label_rect.x0 for r in rows), default=0.0)
     label_x1 = max((r.label_rect.x1 for r in rows), default=0.0)
     lines = [
@@ -1105,13 +1139,153 @@ def glyph_dump(page: pymupdf.Page, rows: list[HourRow] | None = None) -> list[st
             f"#{i} x0={rect.x0:.1f} y0={rect.y0:.1f} x1={rect.x1:.1f} y1={rect.y1:.1f} "
             f"w={rect.width:.1f} h={rect.height:.1f} "
             f"margin={'yes' if rect.x1 <= margin_x + 2 else 'no'} "
-            f"points={len(strokes[i] or [])} claimed={claimed.get(i, '-')}"
+            f"points={len(strokes[i] or [])} claimed={claimed.get(i, '-')} "
+            f"zone={page_zones.zone_of_rect(rect)}"
         )
     return lines
 
 
+# -- Top Priorities tasks --------------------------------------------------
+# Glyphs in the Top Priorities zone map to tasks, not hours. A hand
+# check over a printed checkbox is the checked-task glyph; triangle /
+# square drawn in the zone mark that item too. Plus/minus are NOT
+# read in the writing area (letters contain both); they only count
+# in the checkbox gutter, left of the writing. Task text OCR is a
+# later step -- records carry text=None until then.
+
+
+def _is_check_stroke(rect, points, box) -> bool:
+    """Stroke is a check mark over printed checkbox *box*.
+
+    Annotation zone beats printed box: ink overlapping the box (or
+    centred just over it) with check geometry -- vertices dipping
+    then rising to the right, or rect-only a diagonal-ish stroke --
+    is a check. Horizontal/vertical/square strokes are not.
+    """
+    if rect.width < 5 or rect.height < 4 or rect.width > 34 or rect.height > 30:
+        return False
+    if _is_horizontal(rect) or _is_vertical(rect):
+        return False
+    expanded = pymupdf.Rect(box.x0 - 6, box.y0 - 6, box.x1 + 10, box.y1 + 6)
+    cx, cy = (rect.x0 + rect.x1) / 2, (rect.y0 + rect.y1) / 2
+    overlap = rect & box
+    if not (expanded.x0 <= cx <= expanded.x1 and expanded.y0 <= cy <= expanded.y1):
+        return False
+    if overlap.is_empty or overlap.width * overlap.height < 0.15 * box.width * box.height:
+        # A big check may mostly sit above/right of the tiny box;
+        # its low point must still land in/near the box.
+        if points:
+            low = max(points, key=lambda pt: pt[1])
+            if not (expanded.x0 <= low[0] <= expanded.x1 and box.y0 - 4 <= low[1] <= box.y1 + 8):
+                return False
+        else:
+            return False
+    if points and len(points) >= 3:
+        low_i = max(range(len(points)), key=lambda i: points[i][1])
+        if low_i == 0 or low_i == len(points) - 1:
+            return False  # monotone stroke: a slash, not a check
+        left, low, right = points[0], points[low_i], points[-1]
+        return (
+            low[1] > left[1] + 2
+            and right[1] < low[1] - 3
+            and right[0] > low[0] + 3
+            and low[0] >= left[0] - 2
+        )
+    return 0.5 <= rect.width / rect.height <= 3.0 and not _is_square(rect)
+
+
+def detect_task_glyphs(rects, strokes, page_zones) -> tuple[list[Glyph], set[int]]:
+    """Checked-task + triangle/square glyphs in Top Priorities."""
+    glyphs: list[Glyph] = []
+    used: set[int] = set()
+    if not page_zones.tasks:
+        return glyphs, used
+    zone_rect = next(z.rect for z in page_zones.zones if z.name == "top-priorities")
+    pool = [
+        i
+        for i, r in enumerate(rects)
+        if zone_rect.x0 <= (r.x0 + r.x1) / 2 <= zone_rect.x1
+        and zone_rect.y0 <= (r.y0 + r.y1) / 2 <= zone_rect.y1
+    ]
+    # Checks first: they claim their stroke over the printed box.
+    for item in page_zones.tasks:
+        for i in pool:
+            if i in used:
+                continue
+            pts = strokes[i] if strokes else None
+            if _is_check_stroke(rects[i], pts, item.checkbox_rect):
+                used.add(i)
+                glyphs.append(
+                    Glyph(
+                        kind="checked-task",
+                        row=None,
+                        rects=[rects[i]],
+                        zone="top-priorities",
+                        item_index=item.index,
+                    )
+                )
+                break
+    free = [i for i in pool if i not in used]
+    for combo in _find_triangles(free, rects, strokes):
+        cluster = [rects[i] for i in combo]
+        item = page_zones.task_at_y((_union(cluster).y0 + _union(cluster).y1) / 2)
+        if item is not None:
+            used.update(combo)
+            glyphs.append(
+                Glyph("triangle", None, cluster, zone="top-priorities", item_index=item.index)
+            )
+    free = [i for i in pool if i not in used]
+    for combo in _find_squares(free, rects, strokes)[0]:
+        cluster = [rects[i] for i in combo]
+        item = page_zones.task_at_y((_union(cluster).y0 + _union(cluster).y1) / 2)
+        if item is not None:
+            used.update(combo)
+            glyphs.append(
+                Glyph("square", None, cluster, zone="top-priorities", item_index=item.index)
+            )
+    glyphs.sort(key=lambda g: (g.item_index or 0, g.kind))
+    return glyphs, used
+
+
+def task_records(rects, glyphs, page_zones, actions) -> list[dict]:
+    """Record-only task list: one record per touched Top Priorities slot.
+
+    A slot becomes a task when its row carries ink, a zone glyph, or
+    a check. Empty slots are not tasks. ``text`` stays None until
+    task OCR lands (deliberately off for now).
+    """
+    records = []
+    for item in page_zones.tasks:
+        item_glyphs = [g for g in glyphs if g.item_index == item.index]
+        has_ink = any(
+            item.row_rect.x0 <= (r.x0 + r.x1) / 2 <= item.row_rect.x1
+            and item.row_rect.y0 <= (r.y0 + r.y1) / 2 <= item.row_rect.y1
+            for r in rects
+        )
+        if not has_ink and not item_glyphs:
+            continue
+        records.append(
+            {
+                "item": item.index,
+                "zone": "top-priorities",
+                "checked": any(g.kind == "checked-task" for g in item_glyphs),
+                "glyphs": [g.kind for g in item_glyphs],
+                "actions": [actions.get(g.kind, "none") for g in item_glyphs],
+                "has_ink": has_ink,
+                "text": None,
+            }
+        )
+    return records
+
+
 def page_glyphs(page: pymupdf.Page, rows: list[HourRow] | None = None) -> list[Glyph]:
-    """Glyphs on *page* from its ink annotations (rects + vertices)."""
+    """Glyphs on *page*: margin/schedule glyphs + Top Priorities tasks."""
+    from .zones import derive_zones
+
     if rows is None:
         rows = parse_time_labels(page)
-    return detect_glyphs(stroke_rects(page), rows, strokes=stroke_polylines(page))
+    rects = stroke_rects(page)
+    strokes = stroke_polylines(page)
+    glyphs = detect_glyphs(rects, rows, strokes=strokes)
+    task_glyphs, _used = detect_task_glyphs(rects, strokes, derive_zones(page))
+    return glyphs + task_glyphs

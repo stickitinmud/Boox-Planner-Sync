@@ -55,8 +55,20 @@ def test_two_separate_brackets_two_glyphs():
     # Caps belong to their brackets, none leak as minus glyphs.
     assert [len(g.rects) for g in glyphs] == [3, 3]
     assert glyph_action_records(glyphs, {"bracket": "block-time"}) == [
-        {"glyph": "bracket", "hour": "3:00 PM", "action": "block-time", "end_hour": "5:00 PM"},
-        {"glyph": "bracket", "hour": "6:00 PM", "action": "block-time", "end_hour": "8:00 PM"},
+        {
+            "glyph": "bracket",
+            "hour": "3:00 PM",
+            "action": "block-time",
+            "end_hour": "5:00 PM",
+            "zone": "margin",
+        },
+        {
+            "glyph": "bracket",
+            "hour": "6:00 PM",
+            "action": "block-time",
+            "end_hour": "8:00 PM",
+            "zone": "margin",
+        },
     ]
 
 

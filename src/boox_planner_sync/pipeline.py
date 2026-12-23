@@ -25,11 +25,14 @@ from .glyphs import (
     parse_glyph_actions,
     parse_time_labels,
     resolve_glyph_actions,
+    stroke_rects,
+    task_records,
 )
 from .ics import build_attach_ics, build_block_ics, build_ics, event_uid
 from .ocr import OcrFn, default_ocr, ocr_bracket_rows, ocr_disabled, ocr_page, ocr_row
 from .pagemap import PageMap, derive_page_map, planner_fingerprint
 from .state import State
+from .zones import derive_zones
 
 
 @dataclass
@@ -66,6 +69,8 @@ class DayResult:
     sessions: list[SessionResult] = field(default_factory=list)
     session_extract_paths: list[Path] = field(default_factory=list)
     email_drafts_appended: int = 0
+    # Record-only Top Priorities tasks for the day (see zones.py)
+    tasks: list[dict] = field(default_factory=list)
 
 
 @dataclass
@@ -250,6 +255,7 @@ def process(
             ocr_lines: list[str] = []
             ocr_path: Path | None = None
             glyph_records: list[dict] = []
+            tasks: list[dict] = []
             blocks = []  # (glyph, ocr_lines) per block-time glyph, any kind
             attach_glyphs = []
             draft_glyphs = []
@@ -269,10 +275,21 @@ def process(
                         if not any(r.intersects(c) for r in g.rects for c in claimed)
                     ] + draft_glyphs
                 glyph_records = glyph_action_records(glyphs, actions_map)
+                tasks = task_records(
+                    stroke_rects(page), glyphs, derive_zones(page, "day"), actions_map
+                )
                 # Action-keyed, kind-agnostic: any glyph mapped to
                 # attach-existing / email-draft behaves the same.
-                attach_glyphs = [g for g in glyphs if actions_map.get(g.kind) == "attach-existing"]
-                draft_glyphs = [g for g in glyphs if actions_map.get(g.kind) == "email-draft"]
+                attach_glyphs = [
+                    g
+                    for g in glyphs
+                    if g.row is not None and actions_map.get(g.kind) == "attach-existing"
+                ]
+                draft_glyphs = [
+                    g
+                    for g in glyphs
+                    if g.row is not None and actions_map.get(g.kind) == "email-draft"
+                ]
                 blocks = [
                     (
                         g,
@@ -297,6 +314,7 @@ def process(
             day_state["ink_points"] = ink_now
             day_state["extract"] = str(extract_rel)
             day_state["glyph_actions"] = glyph_records
+            day_state["tasks"] = tasks
             url = extract_url(extract_base_url, extract_rel)
             ics_text = build_ics(
                 d,
@@ -417,6 +435,7 @@ def process(
                     sessions=sessions,
                     session_extract_paths=[s.extract_path for s in sessions],
                     email_drafts_appended=email_drafts_appended,
+                    tasks=tasks,
                 )
             )
             state.record(
@@ -428,6 +447,7 @@ def process(
                     "pages": [p + 1 for p in page_numbers],
                     "ocr_lines": ocr_lines,
                     "glyph_actions": glyph_records,
+                    "tasks": tasks,
                     "sessions": session_records,
                     "at": _now(),
                 }
@@ -459,6 +479,7 @@ def _write_manifest(out_dir: Path, result: RunResult) -> None:
                 "skipped_erasure": d.skipped_erasure,
                 "ocr_lines": d.ocr_lines,
                 "glyph_actions": d.glyph_actions,
+                "tasks": d.tasks,
                 "timed_ics": [p.name for p in d.timed_ics_paths],
                 "sessions": [_session_record(s, out_dir) for s in d.sessions],
                 "email_drafts_appended": d.email_drafts_appended,

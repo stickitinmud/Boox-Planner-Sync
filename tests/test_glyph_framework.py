@@ -27,6 +27,7 @@ def test_registry_defaults_match_actions():
         "bracket",
         "envelope",
         "box-around",
+        "checked-task",
     }
     assert DEFAULT_GLYPH_ACTIONS == {k: d.default_action for k, d in DETECTORS.items()}
     priorities = [d.priority for d in DETECTORS.values()]

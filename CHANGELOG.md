@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Page zones (`zones.py`): header/margin/schedule/top-priorities/
+  mini-calendar on day pages, notes/reflect bodies, derived from
+  printed headings/labels/checkboxes. Glyphs carry `zone` (+
+  `item_index`); Top Priorities glyphs map to record-only tasks in
+  manifest/state, hand check over a printed checkbox is the new
+  `checked-task` glyph (`task-done`). Task text OCR later; OCR
+  stays off.
+
 ## 0.3.0
 
 Glyph/session waves on top of the 0.2.0 sprint: corner brackets

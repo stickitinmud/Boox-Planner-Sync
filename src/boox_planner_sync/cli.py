@@ -113,7 +113,14 @@ def main(argv: list[str] | None = None) -> int:
             if not glyphs:
                 print("no margin glyphs detected")
             for glyph in glyphs:
-                print(f"  {glyph.kind} at {glyph.row.display}")
+                where = (
+                    f"item {glyph.item_index} ({glyph.zone})"
+                    if glyph.item_index is not None
+                    else glyph.row.display
+                    if glyph.row is not None
+                    else glyph.zone
+                )
+                print(f"  {glyph.kind} at {where}")
             if ocr_disabled():
                 print("OCR is disabled (BPS_OCR=off / BPS_OCR_CMD=off); glyphs only")
                 return 0

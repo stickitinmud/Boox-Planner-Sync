@@ -7,10 +7,15 @@ no circle = personal (no both-default). BPS_GLYPH_ROUTES overrides the mapping
 none, any glyph kind may be mapped) and BPS_DEFAULT_ROUTE
 (work|personal|both, default personal) sets the no-glyph route.
 
-Safety: reflect/journal content NEVER routes to work, whatever glyph
-(or absence of glyph) says. A day with separable non-reflect pages may
-still send work a reflect-free extract; a reflect-only day sends work
-nothing.
+Safety: reflect/journal content never routes to work from a day-level
+glyph. The one explicit override is a circled-X drawn on the reflect
+page itself (pipeline section routing); absence of a glyph, or a
+glyph elsewhere, keeps reflect personal and out of the work extract.
+
+Routing glyphs work per section: schedule margin (events), Top
+Priorities beside a task (that task only), the notes page (notes
+section), and the reflect page (reflect section, explicit-only).
+Adding or erasing the glyph later moves the copies between routes.
 """
 
 from __future__ import annotations
@@ -94,8 +99,28 @@ def resolve_routes(
         # Reflect/journal only: safety rule beats the glyph.
         wanted.discard("work")
         wanted.add("personal")
-        reason += "; work blocked: reflect/journal never routes to work"
+        reason += "; work blocked: reflect/journal needs glyph on reflect page itself"
     elif "work" in wanted and len(safe_kinds) != len(kinds):
         reason += "; work extract excludes reflect/journal pages"
     ordered = [r for r in ("personal", "work") if r in wanted]
     return {"routes": ordered, "reason": reason, "work_safe_kinds": safe_kinds}
+
+
+def explicit_glyph_routes(glyph_kinds: Iterable[str]) -> list[str] | None:
+    """Routes named by routing glyphs present, or None if none present.
+
+    Unlike resolve_routes there is no default and no reflect block:
+    section routing decides defaults (inherit schedule, reflect
+    personal) and the reflect explicit-override rule itself.
+    """
+    mapping = configured_glyph_routes()
+    wanted: set[str] = set()
+    for glyph in glyph_kinds:
+        route = mapping.get(str(glyph).lower())
+        if route in ("work", "personal"):
+            wanted.add(route)
+        elif route == "both":
+            wanted.update(("work", "personal"))
+    if not wanted:
+        return None
+    return [r for r in ("personal", "work") if r in wanted]

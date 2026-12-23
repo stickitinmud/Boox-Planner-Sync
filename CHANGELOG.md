@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Negative/retroactive routing: partial erasure reprocesses the day;
+  adding/erasing the circled-X moves event+task copies between
+  personal (Google) and work (Graph/email) with same UIDs, SEQUENCE
+  bump, cancellation ICS + email METHOD:CANCEL to the old route.
+  Routing glyph works per section (schedule, Top Priorities task,
+  notes page, reflect page); reflect-to-work only via circled-X on
+  the reflect page itself. Erasing all ink still never deletes.
+
 - `google-auth` CLI: installed-app OAuth flow (PKCE, loopback or
   --manual phone paste) from Desktop client JSON, writes adapter
   token file; Calendar+Tasks scopes. README Cloud Console walkthrough.
@@ -25,7 +33,7 @@
   `google-cleanup --dry-run/--yes`.
 - Work/personal routing: empty circle=personal only, circle+X=work
   only, no circle=personal (BPS_GLYPH_ROUTES/BPS_DEFAULT_ROUTE),
-  reflect/journal never to work (reflect-free work extract), Google
+  reflect to work only via glyph on reflect itself, Google
   personal-only, BPS_EMAIL_TO_WORK for the work route.
 - Retention: history pruned after 3 days by default; extracts/ICS/OCR
   pruning opt-in (BPS_RETENTION_DAYS, dry-run preview), local + WebDAV.

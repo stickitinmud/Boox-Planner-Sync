@@ -92,5 +92,10 @@ glyph extent recorded. Covered lines never emit a second item.
 ## Routing glyphs
 
 Empty circle (personal only), circle+X (work only, X may exceed
-the circle), no circle (personal) route the day; see README routing.
-Reflect/journal never routes to work.
+the circle), no circle (personal); see README routing. Per section:
+schedule margin routes the event, Top Priorities beside a task
+routes that task, notes page routes the notes section, reflect page
+routes reflect. Reflect never routes to work from a day-level glyph;
+circle+X on the reflect page itself is the explicit override.
+Adding/erasing the glyph later moves copies between routes (same
+UIDs, old route cancelled/deleted); erasing all ink never deletes.

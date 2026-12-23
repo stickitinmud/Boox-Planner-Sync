@@ -22,7 +22,13 @@ Routing (routing.py): glyph-controlled work vs personal, default
 personal, reflect/journal NEVER to work. Personal mail goes to
 BPS_EMAIL_TO with the full extract; work mail (only when a route glyph
 says work AND BPS_EMAIL_TO_WORK is set) goes there with the
-reflect-free work extract only -- no work extract, no work mail.
+work-section extract only (reflect included only when circled-X is
+on the reflect page itself) -- no work extract, no work mail.
+
+Route moves email a METHOD:CANCEL for the all-day UID to the old
+route's recipient (same UID/SEQUENCE, no extract attached -- the new
+route's extract must not leak back to the old mailbox) and the normal
+REQUEST invite to the new route.
 
 Every message is tagged ``[boox-planner-sync]`` (subject, body and
 ``X-Boox-Planner-Sync`` header, plus the event UID) so test mail is
@@ -46,7 +52,7 @@ from email.utils import parseaddr
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .ics import PROJECT_TAG, build_ics, event_summary, event_uid, tag_line
+from .ics import PROJECT_TAG, build_cancel_ics, build_ics, event_summary, event_uid, tag_line
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, avoids a cycle
     from .pipeline import DayResult
@@ -178,13 +184,14 @@ def build_message(
     d = day.date
     recipients = config.recipients_for(route)
     if route == "work":
-        # Safety: work mail only ever carries the reflect-free extract.
+        # Safety: work mail only carries the work-section extract; reflect
+        # is in it only via the explicit reflect-page glyph (work_kinds).
         extract_path = getattr(day, "work_extract_path", None)
         kinds = getattr(day, "work_kinds", None) or [
             k for k in day.kinds if k not in ("reflect", "journal")
         ]
         if extract_path is None or not kinds:
-            raise ValueError("work route blocked: no reflect-free extract")
+            raise ValueError("work route blocked: no work-section extract")
         url = None  # full-extract link would expose reflect pages
     else:
         extract_path = day.extract_path
@@ -246,6 +253,58 @@ def build_message(
             subtype="pdf",
             filename=extract_name,
         )
+    return msg
+
+
+def build_cancellation_message(config: SmtpConfig, day: DayResult, route: str) -> EmailMessage:
+    """METHOD:CANCEL for the all-day UID on the route it moved away from."""
+    d = day.date
+    recipients = config.recipients_for(route)
+    event = next(
+        (
+            c
+            for c in (getattr(day, "cancellations", None) or [])
+            if c.get("route") == route and c.get("kind") == "event" and c.get("uid") == event_uid(d)
+        ),
+        None,
+    )
+    if event is None:
+        from datetime import timedelta
+
+        event = {
+            "uid": event_uid(d),
+            "summary": event_summary(d),
+            "dtstart": d.strftime("%Y%m%d"),
+            "dtend": (d + timedelta(days=1)).strftime("%Y%m%d"),
+            "is_date": True,
+        }
+    msg = EmailMessage()
+    msg["From"] = config.sender
+    msg["To"] = ", ".join(recipients)
+    msg["Subject"] = f"{PROJECT_TAG} Cancelled: {event_summary(d)}"
+    msg["X-Boox-Planner-Sync"] = "1"
+    msg["X-Planner-UID"] = event_uid(d)
+    msg["X-Planner-Route"] = route
+    msg["X-Planner-Cancel"] = "1"
+    if config.email_folder:
+        msg["X-Planner-Folder"] = config.email_folder
+    msg.set_content(
+        f"Planner entry for {d.isoformat()} moved off the {route} route; "
+        f"this copy is cancelled.\n\n{tag_line(event_uid(d))}\n"
+    )
+    ics_text = build_cancel_ics(
+        [event],
+        day.sequence,
+        organizer=_bare_address(config.sender),
+        attendees=[_bare_address(a) for a in recipients],
+    )
+    msg.add_attachment(
+        ics_text.encode(),
+        maintype="text",
+        subtype="calendar",
+        filename=f"{d.isoformat()}-cancel-{route}.ics",
+        params={"method": "CANCEL"},
+    )
     return msg
 
 
@@ -322,6 +381,7 @@ def deliver_day(
     extract_base_url: str | None = None,
     imap_factory=None,
     route: str = "personal",
+    cancellation: bool = False,
 ) -> bool:
     """Email one day on one route. False when disabled/no recipient.
 
@@ -332,7 +392,11 @@ def deliver_day(
         return False
     if not config.recipients_for(route):
         return False
-    msg = build_message(config, day, extract_base_url=extract_base_url, route=route)
+    msg = (
+        build_cancellation_message(config, day, route)
+        if cancellation
+        else build_message(config, day, extract_base_url=extract_base_url, route=route)
+    )
     send_message(config, msg, smtp_factory=smtp_factory)
     if route == "personal":
         _append_folder_copy(config, msg, imap_factory)
@@ -354,6 +418,8 @@ def _pending_record(day: DayResult, extract_base_url=None, route="personal") -> 
         if getattr(day, "work_extract_path", None)
         else None,
         "work_kinds": list(getattr(day, "work_kinds", [])),
+        "cancellations": list(getattr(day, "cancellations", []) or []),
+        "removed_routes": list(getattr(day, "removed_routes", []) or []),
         "attempts": 0,
     }
 
@@ -377,6 +443,8 @@ def _day_from_record(record: dict) -> DayResult:
         if record.get("work_extract_path")
         else None,
         work_kinds=record.get("work_kinds") or [],
+        cancellations=record.get("cancellations") or [],
+        removed_routes=record.get("removed_routes") or [],
     )
 
 
@@ -384,9 +452,22 @@ def _queue_pending(state, record: dict) -> None:
     if state is None:
         return
     queue = state.data.setdefault("pending_deliveries", [])
-    key = (record["date"], record["sequence"], record.get("route", "personal"))
+    key = (
+        record["date"],
+        record["sequence"],
+        record.get("route", "personal"),
+        bool(record.get("cancellation")),
+    )
     queue[:] = [
-        r for r in queue if (r.get("date"), r.get("sequence"), r.get("route", "personal")) != key
+        r
+        for r in queue
+        if (
+            r.get("date"),
+            r.get("sequence"),
+            r.get("route", "personal"),
+            bool(r.get("cancellation")),
+        )
+        != key
     ]
     record = {**record, "attempts": record.get("attempts", 0) + 1}
     queue.append(record)
@@ -416,6 +497,7 @@ def retry_pending_deliveries(
                 extract_base_url=record.get("extract_base_url"),
                 imap_factory=imap_factory,
                 route=record.get("route", "personal"),
+                cancellation=bool(record.get("cancellation")),
             ):
                 sent += 1
         except Exception as exc:
@@ -456,9 +538,14 @@ def _deliver_days(
     for day in days:
         if day.skipped_erasure:
             continue
-        for route in getattr(day, "routes", None) or ["personal"]:
+        # Cancellations to removed routes first, then invites to the
+        # current routes. Detail keys: "<route>" invite, "cancel:<route>".
+        jobs = [(route, True) for route in getattr(day, "removed_routes", None) or []]
+        jobs += [(route, False) for route in getattr(day, "routes", None) or ["personal"]]
+        for route, cancellation in jobs:
             if not config.recipients_for(route):
                 continue
+            detail_key = f"cancel:{route}" if cancellation else route
             try:
                 if deliver_day(
                     config,
@@ -467,16 +554,19 @@ def _deliver_days(
                     extract_base_url=extract_base_url,
                     imap_factory=imap_factory,
                     route=route,
+                    cancellation=cancellation,
                 ):
                     sent += 1
-                    detail.setdefault(day.date.isoformat(), {})[route] = True
+                    detail.setdefault(day.date.isoformat(), {})[detail_key] = True
             except Exception as exc:  # email must never fail the poll
                 print(
-                    f"email delivery failed for {day.date.isoformat()} ({route}): {exc}",
+                    f"email delivery failed for {day.date.isoformat()} ({detail_key}): {exc}",
                     file=sys.stderr,
                 )
-                detail.setdefault(day.date.isoformat(), {})[route] = False
-                _queue_pending(state, _pending_record(day, extract_base_url, route))
+                detail.setdefault(day.date.isoformat(), {})[detail_key] = False
+                record = _pending_record(day, extract_base_url, route)
+                record["cancellation"] = cancellation
+                _queue_pending(state, record)
     return sent, detail
 
 

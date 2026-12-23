@@ -29,7 +29,7 @@ RENDER_DPI = 50
 class PageSignature:
     annot_hash: str
     render_hash: str
-    ink_points: int  # total ink vertices; used for one-way erasure guard
+    ink_points: int  # total ink vertices; used for erasure/retroactive revision detection
 
     def to_json(self) -> dict:
         return {

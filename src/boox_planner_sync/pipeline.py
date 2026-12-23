@@ -1,8 +1,13 @@
 """Core pipeline: diff a planner against baseline, emit per-day extracts.
 
-One-way by design: erasing ink never deletes or shrinks a calendar entry.
-If a day's only change is ink removal, the existing extract/event are kept
-as-is and the skip is recorded in the manifest/history.
+Negative / retroactive revisions: erasing part of a day's ink while
+other ink remains reprocesses the day (smaller extract, SEQUENCE bump).
+If that changes the route -- e.g. the circled-X work glyph is erased,
+leaving the default personal route -- the same deterministic UIDs are
+cancelled on the old route and created/updated on the new one, so the
+entry moves instead of duplicating. Erasing ALL ink is the one
+exception: it never deletes the existing entry (a blank page is not an
+explicit delete instruction), and the skip is recorded.
 
 Hot-swap: when the planner template fingerprint changes against an
 existing baseline (the old planner was deleted and a different variant
@@ -17,7 +22,7 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pymupdf
@@ -37,11 +42,21 @@ from .glyphs import (
     stroke_rects,
     task_records,
 )
-from .ics import build_attach_ics, build_block_ics, build_ics, build_range_ics, event_uid
+from .ics import (
+    attach_event_uid,
+    block_event_uid,
+    build_attach_ics,
+    build_block_ics,
+    build_cancel_ics,
+    build_ics,
+    build_range_ics,
+    event_summary,
+    event_uid,
+)
 from .ocr import OcrFn, default_ocr, ocr_bracket_rows, ocr_disabled, ocr_page, ocr_row
 from .pagemap import PageMap, derive_page_map, derive_planner_profile, planner_fingerprint
 from .provenance import dated, page_provenance, undated_fallback
-from .routing import resolve_routes
+from .routing import explicit_glyph_routes, resolve_routes
 from .sections import CALENDAR_KINDS, detect_date_ranges, index_records, reflect_records
 from .state import State
 from .zones import derive_zones
@@ -86,13 +101,28 @@ class DayResult:
     tasks: list[dict] = field(default_factory=list)
     reflect_sections: list[dict] = field(default_factory=list)
     provenance: dict = field(default_factory=dict)
-    # Work/personal routing (routing.py): glyph-controlled, default
-    # personal, reflect/journal never to work. work_extract_path is
-    # the reflect-free extract safe for a work mailbox, when separable.
+    # Work/personal routing (routing.py): glyph-controlled per
+    # section, default personal; reflect to work only via circled-X
+    # on the reflect page itself. work_extract_path holds exactly the
+    # work-routed sections, when separable.
     routes: list[str] = field(default_factory=lambda: ["personal"])
     route_reason: str = "default-personal (no circle glyph)"
     work_extract_path: Path | None = None
     work_kinds: list[str] = field(default_factory=list)
+    # Retroactive routing: routes this day had on the previous emit,
+    # routes removed/added by this revision, and the cancellation
+    # records adapters must apply on removed routes (same UIDs).
+    # Each cancellation: {route, kind: event|task, uid, item?, summary?,
+    # dtstart?, dtend?, is_date?, sequence}.
+    previous_routes: list[str] = field(default_factory=list)
+    removed_routes: list[str] = field(default_factory=list)
+    added_routes: list[str] = field(default_factory=list)
+    cancellations: list[dict] = field(default_factory=list)
+    cancellation_ics_paths: list[Path] = field(default_factory=list)
+    event_uids: list[str] = field(default_factory=list)
+    erasure_revision: bool = False
+    # Per-section routes: schedule / notes / reflect / tasks (union).
+    section_routes: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -159,6 +189,169 @@ def _session_record(session: SessionResult, out_dir: Path) -> dict:
     }
 
 
+def _parse_display_time(value: object) -> tuple[int, int] | None:
+    """'1:00 PM' / '13:00' -> (hour, minute), for legacy state records."""
+    text = str(value or "").strip().upper()
+    for fmt in ("%I:%M %p", "%H:%M"):
+        try:
+            parsed = datetime.strptime(text, fmt)
+            return parsed.hour, parsed.minute
+        except ValueError:
+            continue
+    return None
+
+
+def _event_record(uid, summary, dtstart, dtend, is_date=False) -> dict:
+    return {
+        "uid": uid,
+        "summary": summary,
+        "dtstart": dtstart,
+        "dtend": dtend,
+        "is_date": bool(is_date),
+    }
+
+
+def _all_day_event(d: date) -> dict:
+    return _event_record(
+        event_uid(d),
+        event_summary(d),
+        d.strftime("%Y%m%d"),
+        (d + timedelta(days=1)).strftime("%Y%m%d"),
+        True,
+    )
+
+
+def _timed_event(
+    d: date, start: tuple[int, int], end: tuple[int, int], uid: str, summary: str
+) -> dict:
+    return _event_record(
+        uid,
+        summary,
+        f"{d:%Y%m%d}T{start[0]:02d}{start[1]:02d}00",
+        f"{d:%Y%m%d}T{end[0]:02d}{end[1]:02d}00",
+    )
+
+
+def _prior_events(day_state: dict, d: date) -> list[dict]:
+    """Events emitted for this day previously.
+
+    New state stores exact records under ``events``. Legacy state
+    (pre-retroactive-routing) is reconstructed from glyph/session
+    records so an already-routed day can still move: all-day event
+    plus one timed event per bracket / attach glyph.
+    """
+    stored = day_state.get("events")
+    if isinstance(stored, list) and stored:
+        return [dict(e) for e in stored if isinstance(e, dict) and e.get("uid")]
+    if day_state.get("sequence", -1) < 0:
+        return []
+    events = [_all_day_event(d)]
+    seen = {events[0]["uid"]}
+    for rec in day_state.get("glyph_actions") or []:
+        if not isinstance(rec, dict):
+            continue
+        start = _parse_display_time(rec.get("hour"))
+        if start is None:
+            continue
+        if rec.get("action") == "block-time":
+            end = _parse_display_time(rec.get("end_hour")) or (start[0] + 1, start[1])
+            uid = block_event_uid(d, start[0], start[1])
+            summary = f"Planner block - {d.isoformat()}"
+        elif rec.get("action") == "attach-existing":
+            end = (start[0] + 1, start[1])
+            uid = attach_event_uid(d, start[0], start[1])
+            summary = f"Planner attach-existing - {d.isoformat()}"
+        else:
+            continue
+        if uid not in seen:
+            seen.add(uid)
+            events.append(_timed_event(d, start, end, uid, summary))
+    for rec in day_state.get("sessions") or []:
+        if not isinstance(rec, dict):
+            continue
+        start = _parse_display_time(rec.get("start"))
+        end = _parse_display_time(rec.get("end"))
+        if start is None:
+            continue
+        uid = block_event_uid(d, start[0], start[1])
+        if uid not in seen:
+            seen.add(uid)
+            events.append(
+                _timed_event(
+                    d,
+                    start,
+                    end or (start[0] + 1, start[1]),
+                    uid,
+                    f"Planner block - {d.isoformat()}",
+                )
+            )
+    return events
+
+
+def _cancellations(
+    d: date,
+    previous_routes: list[str],
+    routes: list[str],
+    prior_events: list[dict],
+    current_events: list[dict],
+    prior_tasks: list[dict],
+    current_tasks: list[dict],
+    sequence: int,
+) -> tuple[list[str], list[str], list[dict]]:
+    """(removed_routes, added_routes, cancellation records).
+
+    An event/task still present but no longer routed to a previous
+    route is cancelled/deleted there (the move). An event/task that
+    disappeared entirely (bracket/task erased, other ink remains) is
+    cancelled/deleted on every previous route. Same UID throughout.
+    """
+    removed = [r for r in previous_routes if r not in routes]
+    added = [r for r in routes if r not in previous_routes] if previous_routes else []
+    current_uids = {e["uid"] for e in current_events}
+    records: list[dict] = []
+    seen: set[tuple] = set()
+    for event in prior_events:
+        targets = previous_routes if event["uid"] not in current_uids else removed
+        for route in targets:
+            key = (route, "event", event["uid"])
+            if key in seen:
+                continue
+            seen.add(key)
+            records.append({"route": route, "kind": "event", "sequence": sequence, **event})
+    current_by_item = {
+        t.get("item"): t for t in current_tasks if isinstance(t, dict) and t.get("item") is not None
+    }
+    for task in prior_tasks:
+        if not isinstance(task, dict) or task.get("item") is None:
+            continue
+        item = task["item"]
+        # Per-task routing: a Top Priorities glyph routes that task
+        # alone; legacy records inherit the previous day routes.
+        prior_task_routes = list(task.get("routes") or previous_routes)
+        if item not in current_by_item:
+            targets = prior_task_routes
+        else:
+            current_task_routes = list(current_by_item[item].get("routes") or routes)
+            targets = [r for r in prior_task_routes if r not in current_task_routes]
+        uid = f"planner-{d.isoformat()}-task-{item}@boox-planner-sync"
+        for route in targets:
+            key = (route, "task", uid)
+            if key in seen:
+                continue
+            seen.add(key)
+            records.append(
+                {
+                    "route": route,
+                    "kind": "task",
+                    "uid": uid,
+                    "item": item,
+                    "date": d.isoformat(),
+                    "sequence": sequence,
+                }
+            )
+    return removed, added, records
+
+
 def _get_page_map(doc: pymupdf.Document, state: State) -> tuple[PageMap, dict]:
     """(page map, planner profile) for *doc*, cached in *state*.
 
@@ -178,6 +371,131 @@ def _get_page_map(doc: pymupdf.Document, state: State) -> tuple[PageMap, dict]:
         profile = derive_planner_profile(doc, page_map)
         state.store_profile(profile)
     return page_map, profile
+
+
+def _resolve_section_routes(schedule_kinds, notes_kinds, reflect_kinds, kinds):
+    """(routes, section_routes, work_kinds, reason) for one day.
+
+    Schedule margin glyph routes the event; notes page glyph routes
+    the notes section (default: inherit schedule); reflect routes
+    personal unless a circled-X is drawn on the reflect page itself
+    -- the explicit override. A day-level glyph never sends reflect
+    to work, and reflect-personal does not add a personal event copy
+    to a work day (it is simply excluded from the work extract).
+    """
+    schedule = resolve_routes(schedule_kinds, ["day"])
+    schedule_routes = schedule["routes"]
+    notes_routes = explicit_glyph_routes(notes_kinds) or list(schedule_routes)
+    reflect_routes = explicit_glyph_routes(reflect_kinds) or ["personal"]
+    wanted = set(schedule_routes) | set(notes_routes)
+    if "work" in reflect_routes:
+        wanted.add("work")
+    routes = [r for r in ("personal", "work") if r in wanted]
+    work_kinds = []
+    for kind in kinds:
+        if kind == "day" and "work" in schedule_routes:
+            work_kinds.append(kind)
+        elif kind == "notes" and "work" in notes_routes:
+            work_kinds.append(kind)
+        elif kind in ("reflect", "journal") and "work" in reflect_routes:
+            work_kinds.append(kind)
+    reason = schedule["reason"]
+    if explicit_glyph_routes(notes_kinds):
+        reason += f"; notes glyph -> {'+'.join(notes_routes)}"
+    if "work" in reflect_routes:
+        reason += "; reflect glyph on reflect page -> work (explicit override)"
+    elif "work" in routes and any(k in ("reflect", "journal") for k in kinds):
+        reason += "; work extract excludes reflect/journal pages"
+    section_routes = {
+        "schedule": schedule_routes,
+        "notes": notes_routes,
+        "reflect": reflect_routes,
+    }
+    return routes, section_routes, work_kinds, reason
+
+
+def _apply_task_routes(tasks: list[dict], schedule_routes: list[str]) -> list[dict]:
+    """Stamp each task's routes: its own Top Priorities glyph wins,
+    otherwise it inherits the schedule route."""
+    for task in tasks:
+        explicit = explicit_glyph_routes(task.get("glyphs") or [])
+        task["routes"] = explicit or list(schedule_routes)
+    return tasks
+
+
+def _page_routing_kinds(doc, day_pages, kind: str) -> list[str]:
+    """Routing glyph kinds drawn on the day's *kind* page (notes/reflect)."""
+    for info in day_pages:
+        if info.kind == kind:
+            page = doc[info.page]
+            return routing_glyph_kinds(stroke_rects(page), stroke_polylines(page))
+    return []
+
+
+def _baseline_day_info(base_doc, page_map, baseline_sigs, actions_map) -> dict:
+    """Previous route/events/tasks per date from an explicit baseline PDF.
+
+    Only used when state has no record for a day (e.g. process called
+    with --baseline on a fresh state): without it a glyph erased
+    against that baseline could create the new route but never cancel
+    the old one. Days with no ink in the baseline are omitted -- no
+    event was ever emitted for them.
+    """
+    info: dict[str, dict] = {}
+    dates = sorted({info_.date for info_ in page_map.pages.values() if info_.date})
+    for d in dates:
+        day_pages = page_map.by_date(d)
+        ink = sum(baseline_sigs[p.page].ink_points for p in day_pages)
+        if ink <= 0:
+            continue
+        kinds = [p.kind for p in day_pages if baseline_sigs[p.page].ink_points > 0]
+        glyphs, tasks = [], []
+        day_page = next((p for p in day_pages if p.kind == "day"), None)
+        if day_page is not None:
+            page = base_doc[day_page.page]
+            rows = parse_time_labels(page)
+            glyphs = page_glyphs(page, rows)
+            tasks = task_records(stroke_rects(page), glyphs, derive_zones(page, "day"), actions_map)
+        routes, section_routes, _work_kinds, _reason = _resolve_section_routes(
+            [g.kind for g in glyphs if g.zone != "top-priorities"],
+            _page_routing_kinds(base_doc, day_pages, "notes"),
+            _page_routing_kinds(base_doc, day_pages, "reflect"),
+            kinds,
+        )
+        _apply_task_routes(tasks, section_routes["schedule"])
+        events = [_all_day_event(d)]
+        for g in glyphs:
+            if g.row is None:
+                continue
+            if g.end_row is not None and actions_map.get(g.kind) == "block-time":
+                events.append(
+                    _timed_event(
+                        d,
+                        (g.row.hour, g.row.minute),
+                        (g.end_row.hour, g.end_row.minute),
+                        block_event_uid(d, g.row.hour, g.row.minute),
+                        f"Planner block - {d.isoformat()}",
+                    )
+                )
+            elif actions_map.get(g.kind) == "attach-existing":
+                events.append(
+                    _timed_event(
+                        d,
+                        (g.row.hour, g.row.minute),
+                        (g.row.hour + 1, g.row.minute),
+                        attach_event_uid(d, g.row.hour, g.row.minute),
+                        f"Planner attach-existing - {d.isoformat()}",
+                    )
+                )
+        info[d.isoformat()] = {
+            "routes": routes,
+            "section_routes": section_routes,
+            "events": events,
+            "tasks": tasks,
+            "ink_points": ink,
+            "sequence": 0,
+        }
+    return info
 
 
 def process(
@@ -263,6 +581,7 @@ def process(
         new_sigs = document_signatures(doc)
 
         baseline_sigs = state.baseline_signatures()
+        baseline_day_info: dict = {}
         # The baseline's own fingerprint, not the adopted page map's:
         # after a failed swap run the in-memory map already describes
         # the new template, but the baseline still belongs to the old.
@@ -271,6 +590,10 @@ def process(
             with pymupdf.open(baseline_pdf) as base_doc:
                 baseline_sigs = document_signatures(base_doc)
                 baseline_fingerprint = planner_fingerprint(base_doc)
+                if baseline_fingerprint == page_map.fingerprint:
+                    baseline_day_info = _baseline_day_info(
+                        base_doc, page_map, baseline_sigs, actions_map
+                    )
         if baseline_sigs is None:
             # First run: adopt current file as baseline, emit nothing.
             result = RunResult(initialized=True, profile=profile)
@@ -360,8 +683,15 @@ def process(
             gained = swapped or any(
                 new_sigs[p.page].ink_points > baseline_sigs[p.page].ink_points for p in day_pages
             )
-            if not gained and ink_now < max(ink_before, day_state["ink_points"]):
-                # Pure erasure: one-way sync keeps the existing entry.
+            # Negative revision: ink decreased but some remains. That
+            # is an edit (possibly a routing glyph erased), not a
+            # delete: fall through and reprocess, cancelling the old
+            # route below if routing changed. Only erasing ALL ink
+            # keeps the existing entry untouched.
+            erasure_revision = not gained and ink_now < max(ink_before, day_state["ink_points"])
+            has_ink_now = ink_now > 0 or any(stroke_rects(doc[p.page]) for p in day_pages)
+            if erasure_revision and not has_ink_now:
+                # All ink erased: never delete the existing entry.
                 result.days.append(
                     DayResult(
                         date=d,
@@ -371,6 +701,10 @@ def process(
                         ics_path=None,
                         sequence=day_state["sequence"],
                         skipped_erasure=True,
+                        routes=list(day_state.get("routes") or ["personal"]),
+                        previous_routes=list(day_state.get("routes") or []),
+                        event_uids=[e["uid"] for e in _prior_events(day_state, d)],
+                        erasure_revision=True,
                     )
                 )
                 state.record({"event": "skipped_erasure", "date": d.isoformat(), "at": _now()})
@@ -460,7 +794,67 @@ def process(
             for rec in glyph_records + tasks:
                 rec.setdefault("date", d.isoformat())
                 rec.setdefault("provenance", day_prov.record())
-            routing = resolve_routes([g.kind for g in glyphs] if day_page else [], kinds)
+            _routes, section_routes, _work_kinds, _reason = _resolve_section_routes(
+                [g.kind for g in glyphs if g.zone != "top-priorities"] if day_page else [],
+                _page_routing_kinds(doc, day_pages, "notes"),
+                _page_routing_kinds(doc, day_pages, "reflect"),
+                kinds,
+            )
+            _apply_task_routes(tasks, section_routes["schedule"])
+            section_routes["tasks"] = sorted(
+                {r for t in tasks for r in t.get("routes", [])},
+                key=lambda r: ("personal", "work").index(r),
+            )
+            routing = {
+                "routes": _routes,
+                "reason": _reason,
+                "work_safe_kinds": _work_kinds,
+            }
+            # Retroactive routing: compare against the previous emit
+            # (state, or the explicit baseline PDF on a fresh state)
+            # BEFORE overwriting day_state below.
+            prior = (
+                day_state
+                if day_state.get("sequence", -1) >= 0
+                else baseline_day_info.get(d.isoformat(), {})
+            )
+            previous_routes = list(prior.get("routes") or [])
+            prior_events = _prior_events(prior, d) if prior else []
+            prior_tasks = list(prior.get("tasks") or [])
+            current_events = [_all_day_event(d)]
+            for g, bracket_lines in blocks:
+                current_events.append(
+                    _timed_event(
+                        d,
+                        (g.row.hour, g.row.minute),
+                        (g.end_row.hour, g.end_row.minute),
+                        block_event_uid(d, g.row.hour, g.row.minute),
+                        bracket_lines[0] if bracket_lines else f"Planner block - {d.isoformat()}",
+                    )
+                )
+            for g in attach_glyphs:
+                current_events.append(
+                    _timed_event(
+                        d,
+                        (g.row.hour, g.row.minute),
+                        (g.row.hour + 1, g.row.minute),
+                        attach_event_uid(d, g.row.hour, g.row.minute),
+                        f"Planner attach-existing - {d.isoformat()}",
+                    )
+                )
+            removed_routes, added_routes, cancellations = _cancellations(
+                d,
+                previous_routes,
+                routing["routes"],
+                prior_events,
+                current_events,
+                prior_tasks,
+                tasks,
+                day_state["sequence"] + 1,
+            )
+            if removed_routes:
+                moved = "+".join(previous_routes) + "->" + "+".join(routing["routes"])
+                routing = {**routing, "reason": routing["reason"] + f"; route moved {moved}"}
             work_extract_path = None
             if "work" in routing["routes"] and routing["work_safe_kinds"]:
                 safe_pages = [p.page for p in include if p.kind in routing["work_safe_kinds"]]
@@ -476,6 +870,11 @@ def process(
             day_state["extract"] = str(extract_rel)
             day_state["glyph_actions"] = glyph_records
             day_state["tasks"] = tasks
+            day_state["events"] = current_events
+            day_state["section_routes"] = section_routes
+            day_state["previous_routes"] = previous_routes
+            day_state["removed_routes"] = removed_routes
+            day_state["cancellations"] = cancellations
             reflect_secs: list[dict] = []
             for _p in day_pages:
                 if _p.kind == "reflect" and (
@@ -539,6 +938,16 @@ def process(
                     )
                 )
                 timed_ics_paths.append(tp)
+            cancellation_ics_paths = []
+            for route in sorted({c["route"] for c in cancellations}):
+                route_events = [
+                    c for c in cancellations if c["route"] == route and c["kind"] == "event"
+                ]
+                if not route_events:
+                    continue
+                cp = out_dir / "ics" / f"{d}-cancel-{route}.ics"
+                cp.write_text(build_cancel_ics(route_events, day_state["sequence"]))
+                cancellation_ics_paths.append(cp)
             # Envelope glyph: OCR that hour's block into an email DRAFT
             # (IMAP APPEND, off unless BPS_IMAP_* configured, never sent).
             email_drafts_appended = 0
@@ -602,7 +1011,7 @@ def process(
             if session_records:
                 # Latest emitted set wins; a later sync emitting no
                 # session leaves the previous extracts on record
-                # (one-way: nothing is deleted or shrunk).
+                # (kept until a later session set replaces it).
                 day_state["sessions"] = session_records
 
             result.days.append(
@@ -627,6 +1036,14 @@ def process(
                     route_reason=routing["reason"],
                     work_extract_path=work_extract_path,
                     work_kinds=routing["work_safe_kinds"],
+                    previous_routes=previous_routes,
+                    removed_routes=removed_routes,
+                    added_routes=added_routes,
+                    cancellations=cancellations,
+                    cancellation_ics_paths=cancellation_ics_paths,
+                    event_uids=[e["uid"] for e in current_events],
+                    erasure_revision=erasure_revision,
+                    section_routes=section_routes,
                 )
             )
             state.record(
@@ -643,6 +1060,12 @@ def process(
                     "sessions": session_records,
                     "routes": routing["routes"],
                     "route_reason": routing["reason"],
+                    "previous_routes": previous_routes,
+                    "removed_routes": removed_routes,
+                    "added_routes": added_routes,
+                    "cancellations": cancellations,
+                    "erasure_revision": erasure_revision,
+                    "section_routes": section_routes,
                     "provenance": day_prov.record(),
                     "page_provenance": page_provs,
                     "at": _now(),
@@ -659,7 +1082,7 @@ def process(
             kind = info.kind if info else "other"
             meta = dict(info.meta) if info else {}
             if not stroke_rects(doc[idx]):
-                continue  # pure erasure, one-way: keep prior outputs
+                continue  # all ink erased: keep prior outputs (never delete)
             detected = detect_date_ranges(doc[idx], page_map) if kind in CALENDAR_KINDS else []
             if detected:
                 prov = dated(detected[0].start, "date-range-cells", page=idx, kind=kind)
@@ -782,6 +1205,14 @@ def _write_manifest(out_dir: Path, result: RunResult) -> None:
                 "email_drafts_appended": d.email_drafts_appended,
                 "routes": d.routes,
                 "route_reason": d.route_reason,
+                "previous_routes": d.previous_routes,
+                "removed_routes": d.removed_routes,
+                "added_routes": d.added_routes,
+                "cancellations": d.cancellations,
+                "cancellation_ics": [p.name for p in d.cancellation_ics_paths],
+                "event_uids": d.event_uids,
+                "erasure_revision": d.erasure_revision,
+                "section_routes": d.section_routes,
                 "work_extract": d.work_extract_path.name if d.work_extract_path else None,
                 "provenance": d.provenance,
                 "extract": d.extract_path.name if d.extract_path else None,

@@ -17,8 +17,14 @@ body is a JSON dict, {"_form": {...}} for the token refresh, or
 
 This is the WORK route only, mirroring google_adapter as the personal
 route: sync_graph takes days/pages whose routes include "work" and
-nothing else (no route recorded means personal, never work), and a
-reflect/journal-only day is refused even if routed work.
+nothing else (no route recorded means personal, never work). Route
+moves carry cancellations: adding the circled-X deletes the personal
+copies and creates work copies here; erasing it deletes the work
+copies here (events and To Do tasks, same deterministic UIDs) while
+Google recreates the personal ones. Reflect content reaches work
+only when the circled-X is drawn on the reflect page itself (the
+pipeline encodes that in routes/work_kinds); a day-level glyph alone
+never sends reflect to work.
 
 Calendar: events go to ONE separate calendar, resolved by exact name
 (BPS_GRAPH_CALENDAR_NAME, default "Planner") or explicit
@@ -431,6 +437,23 @@ class GraphClient:
             index[uid] = event_id
         return event_id
 
+    def delete_event(self, uid: str) -> bool:
+        """Delete the event carrying planner *uid*; absent is success."""
+        index = self._load_event_index()
+        existing = index.get(uid)
+        if not existing:
+            return False
+        try:
+            self._call(
+                "DELETE",
+                f"{self._events_url()}/{urllib.parse.quote(existing, safe='')}",
+            )
+        except GraphError as exc:
+            if exc.status not in (404, 410):
+                raise
+        index.pop(uid, None)
+        return True
+
     # -- To Do tasks ------------------------------------------------------
     def tasks_list_id(self) -> str:
         if self._tasks_list_id:
@@ -490,6 +513,21 @@ class GraphClient:
         if task_id:
             index[uid] = task_id
         return task_id
+
+    def delete_task(self, day: date, item) -> bool:
+        """Delete the marker-tagged To Do task; absent is success."""
+        uid = f"planner-{day.isoformat()}-task-{item}@boox-planner-sync"
+        index = self._load_task_index()
+        existing = index.get(uid)
+        if not existing:
+            return False
+        try:
+            self._call("DELETE", f"{self._tasks_url()}/{urllib.parse.quote(existing, safe='')}")
+        except GraphError as exc:
+            if exc.status not in (404, 410):
+                raise
+        index.pop(uid, None)
+        return True
 
     # -- OneNote ------------------------------------------------------------
     def onenote_section_id(self) -> str:
@@ -606,18 +644,33 @@ def _day_payloads(days, pages) -> list[dict]:
     for day in days or []:
         if getattr(day, "skipped_erasure", False):
             continue
-        # Graph is the work route; personal-only days never land there.
-        if "work" not in _routes_of(day):
-            continue
+        # Graph is the work route. Payload needed when the event is
+        # work-routed, any task is work-routed, or a move away from
+        # work must delete the copies here. Reflect-only content is
+        # refused unless the pipeline marked reflect itself work
+        # (circled-X on the reflect page -> work_kinds has reflect).
+        event_work = "work" in _routes_of(day)
         kinds = list(getattr(day, "kinds", None) or [])
-        if kinds and all(kind in NEVER_WORK_KINDS for kind in kinds):
-            continue  # reflect/journal never routes to work, whatever the glyph said
+        work_kinds = list(getattr(day, "work_kinds", None) or [])
+        if (
+            event_work
+            and kinds
+            and all(kind in NEVER_WORK_KINDS for kind in kinds)
+            and not any(kind in NEVER_WORK_KINDS for kind in work_kinds)
+        ):
+            event_work = False
+        tasks = [
+            dict(task) for task in day.tasks if "work" in (task.get("routes") or _routes_of(day))
+        ]
+        cancellations = [
+            c for c in (getattr(day, "cancellations", None) or []) if c.get("route") == "work"
+        ]
         ics_texts = []
-        for path in [day.ics_path, *day.timed_ics_paths]:
-            if path is not None and Path(path).exists():
-                ics_texts.append(Path(path).read_text())
-        tasks = [dict(task) for task in day.tasks]
-        if not ics_texts and not tasks:
+        if event_work:
+            for path in [day.ics_path, *day.timed_ics_paths]:
+                if path is not None and Path(path).exists():
+                    ics_texts.append(Path(path).read_text())
+        if not ics_texts and not tasks and not cancellations:
             continue
         payloads.append(
             {
@@ -627,6 +680,7 @@ def _day_payloads(days, pages) -> list[dict]:
                 "ics": ics_texts,
                 "tasks": tasks,
                 "notes": [],
+                "cancellations": cancellations,
             }
         )
     for page in pages or []:
@@ -643,6 +697,12 @@ def sync_payloads(
 ) -> int:
     count = 0
     for payload in payloads:
+        for cancel in payload.get("cancellations", []):
+            if cancel.get("kind") == "task":
+                client.delete_task(date.fromisoformat(cancel["date"]), cancel["item"])
+            else:
+                client.delete_event(cancel["uid"])
+            count += 1
         for text in payload.get("ics", []):
             for event in parse_ics_events(text):
                 client.upsert_event(event)

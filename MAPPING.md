@@ -1,9 +1,19 @@
 # Mapping audit: planner boxes/pages -> delivered objects
 
-Routing first (top-level deciding glyph, margin of day page):
-**empty circle = personal only, circled X = work only, no circle =
-personal.** `BPS_GLYPH_ROUTES` / `BPS_DEFAULT_ROUTE` configure.
-Reflect/journal never routes to work; work extract excludes it.
+Routing first (top-level deciding glyph): **empty circle = personal
+only, circled X = work only, no circle = personal.**
+`BPS_GLYPH_ROUTES` / `BPS_DEFAULT_ROUTE` configure. The glyph works
+per section: schedule margin (event), Top Priorities beside a task
+(that task), notes page (notes section), reflect page (reflect
+section). Reflect never routes to work from a day-level glyph;
+circled-X on the reflect page itself is the explicit override and
+puts reflect in the work extract PDF.
+
+Retroactive/bidirectional: adding the glyph later deletes personal
+copies and creates work copies; erasing it cancels/deletes work
+copies and creates personal copies (same UIDs, SEQUENCE bump, email
+METHOD:CANCEL to the old route, no extract attached to the cancel).
+Partial erasure reprocesses; erasing all ink never deletes the entry.
 
 The WebDAV output folder (`BPS_OUTPUT_PATH`) is an **outbox**, not an
 archive: objects upload there, delivery adapters consume them, and
@@ -14,15 +24,15 @@ extracts are the exception: they stay on the server (see Notes).
 
 | Planner source | Object | Personal route | Work route |
 |---|---|---|---|
-| Day page ink | all-day event + day extract (day+notes+reflect) | Google Calendar (named calendar) + personal email ICS/PDF | work email, reflect-free extract; Graph calendar |
+| Day page ink | all-day event + day extract (day+notes+reflect) | Google Calendar (named calendar) + personal email ICS/PDF | work email with work-section extract PDF; Graph calendar |
 | Bracketed hours | timed event, session extract (day + touched notes/reflect) linked in event description (`Extract:` + `ATTACH:` when base URL set) | Google Calendar + email | work email + Graph calendar |
 | Minus at hour | attach-intent timed ICS | Google/email as placeholder | Graph/email placeholder; real meeting lookup still open |
 | Plus at hour | OCR gate (OCR off currently) | OCR lines in event/email when on | same, work-safe kinds only |
 | Envelope | email draft (IMAP APPEND, never auto-send) | personal Drafts | not work-routed |
 | Top Priorities checkbox row | task, checked = completed | Google Tasks | Microsoft To Do via Graph (`Tasks.ReadWrite` delegated) |
-| Reflect sections | section records in day extract | personal only | never |
+| Reflect sections | section records in day extract | personal by default | only with circled-X on reflect page itself (explicit override) |
 | Year/quarter/month/week box/circle over dates | multi-day all-day range event (vacation block), extract linked | Google Calendar | Graph calendar when circled-X route applies to page |
-| Notes page (day-linked) | part of day/session extract | with day event | with work extract (reflect excluded) |
+| Notes page (day-linked) | part of day/session extract; glyph on notes page routes this section | with day event | with work extract when notes section is work-routed |
 | Notes-index title row | index record linking title ink to Note N page | record + extract stays on server | record; OneNote when work-routed |
 | Untied numbered note page | separate note object, extract stays on server | Google Keep only if Workspace (see below); otherwise server + record | OneNote page via Graph (`Notes.Create` delegated) |
 | Cover/other/undated | flagged undated extract + provenance | record | never guessed to work |

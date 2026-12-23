@@ -1355,7 +1355,10 @@ def _task_span(page_zones, union: pymupdf.Rect) -> tuple[int, int] | None:
 
 
 def detect_task_glyphs(rects, strokes, page_zones) -> tuple[list[Glyph], set[int]]:
-    """Checked-task + triangle/square glyphs in Top Priorities.
+    """Checked-task + routing/triangle/square glyphs in Top Priorities.
+
+    A circle / circled-X beside a task routes THAT task personal/work
+    (Google Tasks vs Microsoft To Do), independent of the day route.
 
     A glyph drawn tall spanning two (or more) task lines is one
     multi-line bullet-journal item: item_index..item_end_index.
@@ -1402,6 +1405,12 @@ def detect_task_glyphs(rects, strokes, page_zones) -> tuple[list[Glyph], set[int
                 used.add(i)
                 add("checked-task", [rects[i]])
                 break
+    # Routing glyphs claim before triangle/square: a circle's strokes
+    # must not be read as a square bullet.
+    routing, routing_used = _find_routing_glyphs([i for i in pool if i not in used], rects, strokes)
+    used.update(routing_used)
+    for kind, combo in routing:
+        add(kind, [rects[i] for i in combo])
     free = [i for i in pool if i not in used]
     for combo in _find_triangles(free, rects, strokes, max_height=3.2 * spacing):
         used.update(combo)

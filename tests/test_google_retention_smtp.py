@@ -316,9 +316,10 @@ def test_routing_defaults_safety_and_config():
     assert resolve_routes(["circle-x"], ["day", "notes"])["routes"] == ["work"]
     assert resolve_routes(["circle"], ["day"])["routes"] == ["personal"]
     assert resolve_routes(["circle", "circle-x"], ["day"])["routes"] == ["personal", "work"]
-    # Reflect-only: glyph/no-glyph cannot override safety.
+    # Reflect-only via generic resolver: day-level glyph cannot override;
+    # reflect-page glyph override is pipeline section routing.
     blocked = resolve_routes(["circle-x"], ["reflect"])
-    assert blocked["routes"] == ["personal"] and "never" in blocked["reason"]
+    assert blocked["routes"] == ["personal"] and "reflect page itself" in blocked["reason"]
     assert resolve_routes([], ["reflect"])["routes"] == ["personal"]
     # Day+reflect, circle-x: work, reflect excluded from work extract.
     mixed = resolve_routes(["circle-x"], ["day", "reflect"])

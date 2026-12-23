@@ -528,15 +528,29 @@ class Poller:
                 day.ocr_path,
                 *day.timed_ics_paths,
                 *day.session_extract_paths,
+                *getattr(day, "cancellation_ics_paths", []),
             ]
             rels = [r for r in (upload(local) for local in locals_) if r]
+            # Required adapters cover the new routes, per-task routes,
+            # and removed routes whose copies must be cancelled/deleted
+            # before the outbox entry may clear.
+            all_routes = list(
+                dict.fromkeys(
+                    [
+                        *day.routes,
+                        *getattr(day, "removed_routes", []),
+                        *[r for t in day.tasks for r in t.get("routes", [])],
+                        *[c.get("route") for c in getattr(day, "cancellations", [])],
+                    ]
+                )
+            )
             add_entry(
                 self.state,
                 day.date.isoformat(),
                 files=rels,
                 local_files=[str(local) for local in locals_ if local is not None],
-                routes=day.routes,
-                required=required_adapters(day.routes, configured),
+                routes=all_routes,
+                required=required_adapters(all_routes, configured),
             )
         for page in result.pages:
             locals_ = [page.extract_path, *page.range_ics_paths]
@@ -561,8 +575,14 @@ class Poller:
                 state=self.state,
             )
             for iso, routes_sent in detail.items():
-                for route, ok in routes_sent.items():
-                    if ok:
+                # Invite + cancellation to the same route are one
+                # adapter: delivered only when every job for it sent.
+                by_route: dict[str, list[bool]] = {}
+                for key, ok in routes_sent.items():
+                    base = key.removeprefix("cancel:")
+                    by_route.setdefault(base, []).append(ok)
+                for route, oks in by_route.items():
+                    if oks and all(oks):
                         mark_delivered(self.state, iso, f"email:{route}")
             _n, google_days, google_pages = sync_google_detailed(
                 self.config.google,

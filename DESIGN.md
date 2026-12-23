@@ -11,10 +11,10 @@ the device, and the sync produces calendar objects and extracts.
   different zones (margin vs Top Priorities vs calendar grid).
 - **Date comes from the printed page**, never the sync date. A page's
   printed date / link targets are the single source of truth.
-- **One-way sync.** Erasing ink never deletes or shrinks an output.
+- **Retroactive revisions.** Partial erasure reprocesses; erasing all ink never deletes the entry.
 - **Never guess.** Ambiguous page maps, glyphs, or calendar matches
   are refused or recorded, not acted on.
-- **Reflect/journal material never goes to a work mailbox.**
+- **Reflect/journal never goes to work from a day-level glyph.** Circled-X on the reflect page itself is the explicit override.
 - Generic per-user configuration; no personal data or secrets in code.
 - **OCR is off until the basics work** (`BPS_OCR=off`). The extract
   PDF carries the actual handwriting; OCR later adds titles/task text
@@ -36,7 +36,7 @@ day 365, reflect 365, notes 365, notes-index 3, note 114.
 | `month` | weekday columns + week rows | box/circle dates = multi-day event |
 | `week` | `Week n` + `d, Weekday` cells | box/circle dates = multi-day event |
 | `day` | printed date + Schedule, hours 8 AM-8 PM | margin glyphs = events; Top Priorities = tasks |
-| `reflect` | linked from day page | sections below; personal only |
+| `reflect` | linked from day page | sections below; personal unless circled-X on reflect itself |
 | `notes` | linked from day page ("More") | attaches to day/session extract |
 | `notes-index` | numbered rows 01-38, 39-76, 77-114 | title beside number N links to Note N |
 | `note` | `Note N` heading | numbered note content |
@@ -123,7 +123,7 @@ optional IMAP envelope drafts (never auto-sent), systemd timer.
   unchecked tasks, checked-task lifecycle.
 - Triangle/square/box-around final meanings; bullet-journal
   vocabulary (circle, X, hash, underline emphasis).
-- Reflect per-section routing/OCR policy.
+- Reflect OCR policy.
 - Minus attach: real calendar lookup (Outlook/Graph consent?) vs
   emailed ICS.
 - Week-page day cells: glyphs inside a day cell = that day's event?

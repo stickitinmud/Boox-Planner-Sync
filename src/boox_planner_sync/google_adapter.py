@@ -7,6 +7,11 @@ writes). An expired/missing access token is refreshed against
 https://oauth2.googleapis.com/token and written back. No Google SDK
 dependency: plain HTTPS JSON via urllib, transport injectable for tests.
 
+Route moves: when a day's routing glyph changes (circled-X added or
+erased), the payload carries cancellations for the personal route and
+the same deterministic UIDs are deleted here while the work adapter
+creates its copies -- and vice versa. Task copies move the same way.
+
 Calendar: events go to ONE separate calendar, resolved by exact name
 (BPS_GOOGLE_CALENDAR_NAME, default "ONYX Calendar") or explicit
 BPS_GOOGLE_CALENDAR_ID -- never silently to primary. Every event is
@@ -237,6 +242,18 @@ class GoogleClient:
         self._call("PUT", f"{CAL_BASE}/calendars/{cal}/events/{eid}", body)
         return eid
 
+    def delete_event(self, uid: str) -> bool:
+        """Delete the deterministic event for *uid*; absent is success."""
+        cal = urllib.parse.quote(self.calendar_id(), safe="")
+        eid = google_event_id(uid)
+        try:
+            self._call("DELETE", f"{CAL_BASE}/calendars/{cal}/events/{eid}")
+        except GoogleError as exc:
+            if "404" in str(exc) or "410" in str(exc):
+                return False
+            raise
+        return True
+
     def tagged_events(self) -> list[dict]:
         cal = urllib.parse.quote(self.calendar_id(), safe="")
         events, page_token = [], None
@@ -307,6 +324,19 @@ class GoogleClient:
         created = self._call("POST", f"{TASKS_BASE}/lists/{lst}/tasks", body)
         return created.get("id", "")
 
+    def delete_task(self, day: date, item) -> bool:
+        """Delete the marker-tagged task for *day*/*item*; absent is success."""
+        marker = f"{PROJECT_TAG} UID: planner-{day.isoformat()}-task-{item}@boox-planner-sync"
+        lst = urllib.parse.quote(self.tasks_list_id(), safe="")
+        existing = self._call(
+            "GET", f"{TASKS_BASE}/lists/{lst}/tasks?showCompleted=true&showHidden=true"
+        )
+        for found in existing.get("items", []):
+            if marker in (found.get("notes") or ""):
+                self._call("DELETE", f"{TASKS_BASE}/lists/{lst}/tasks/{found['id']}")
+                return True
+        return False
+
 
 def _day_payloads(days, pages) -> list[dict]:
     """Serializable sync payloads (ICS texts + tasks) for queueing."""
@@ -314,14 +344,33 @@ def _day_payloads(days, pages) -> list[dict]:
     for day in days:
         if getattr(day, "skipped_erasure", False):
             continue
-        # Google is the personal route; work-only days never land there.
-        if "personal" not in (getattr(day, "routes", None) or ["personal"]):
+        # Google is the personal route. A payload is needed when the
+        # event is personal, any task is personal-routed, or a route
+        # move away from personal must delete the copies here.
+        event_personal = "personal" in (getattr(day, "routes", None) or ["personal"])
+        tasks = [
+            t
+            for t in day.tasks
+            if "personal" in (t.get("routes") or getattr(day, "routes", None) or ["personal"])
+        ]
+        cancellations = [
+            c for c in (getattr(day, "cancellations", None) or []) if c.get("route") == "personal"
+        ]
+        if not event_personal and not tasks and not cancellations:
             continue
         ics_texts = []
-        for path in [day.ics_path, *day.timed_ics_paths]:
-            if path is not None and Path(path).exists():
-                ics_texts.append(Path(path).read_text())
-        payloads.append({"date": day.date.isoformat(), "ics": ics_texts, "tasks": day.tasks})
+        if event_personal:
+            for path in [day.ics_path, *day.timed_ics_paths]:
+                if path is not None and Path(path).exists():
+                    ics_texts.append(Path(path).read_text())
+        payloads.append(
+            {
+                "date": day.date.isoformat(),
+                "ics": ics_texts,
+                "tasks": tasks,
+                "cancellations": cancellations,
+            }
+        )
     for page in pages or []:
         ics_texts = [Path(p).read_text() for p in page.range_ics_paths if Path(p).exists()]
         if ics_texts:
@@ -334,6 +383,13 @@ def _day_payloads(days, pages) -> list[dict]:
 def sync_payloads(client: GoogleClient, payloads: list[dict]) -> int:
     count = 0
     for payload in payloads:
+        # Deletions first: a moved UID must not be recreated then removed.
+        for cancel in payload.get("cancellations", []):
+            if cancel.get("kind") == "task":
+                client.delete_task(date.fromisoformat(cancel["date"]), cancel["item"])
+            else:
+                client.delete_event(cancel["uid"])
+            count += 1
         for text in payload.get("ics", []):
             for event in parse_ics_events(text):
                 client.upsert_event(event)

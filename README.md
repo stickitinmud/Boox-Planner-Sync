@@ -25,8 +25,9 @@ reflect (grateful-for / best-thing / daily-log sections), notes,
 and the numbered notes index (a title beside number N links to the
 `Note N` page). See [DESIGN.md](DESIGN.md) for the full model.
 
-Sync is **one-way**: erasing ink never deletes or shrinks a calendar
-entry. Extracts live on the WebDAV server, not Google Drive.
+Erasing part of a day's ink reprocesses the day; erasing **all** ink
+never deletes the existing entry. Extracts live on the WebDAV server,
+not Google Drive.
 
 ## The planner
 
@@ -243,9 +244,21 @@ Top-level deciding glyph: **empty circle = personal only, circle
 with X (X may exceed the circle) = work only, no circle = personal**
 (`BPS_GLYPH_ROUTES` remaps, `BPS_DEFAULT_ROUTE` sets no-glyph route).
 Personal goes to `BPS_EMAIL_TO` + Google Calendar/Tasks; work goes to
-`BPS_EMAIL_TO_WORK` (only when set) with a reflect-free extract.
-**Reflect/journal content never routes to work**, whatever glyph is
-drawn; a reflect-only day sends work nothing.
+`BPS_EMAIL_TO_WORK` (only when set) + Microsoft Graph calendar/To Do.
+The glyph works per section: schedule margin (event), beside a Top
+Priorities task (that task only), on the notes page (notes section),
+and on the reflect page. **Reflect/journal never routes to work from
+a day-level glyph**; the explicit override is a circled-X drawn on
+the reflect page itself, which includes reflect in the work extract
+PDF attached to the work email.
+
+Routing is retroactive and bidirectional: adding the circled-X later
+deletes the personal Google calendar/task copies and creates work
+copies; erasing it cancels/deletes the work copies (same deterministic
+UIDs, bumped SEQUENCE, `ics/<date>-cancel-<route>.ics`, email
+METHOD:CANCEL to the old route with no extract attached) and creates
+the personal copies. Erasing all ink is the exception: a blank page
+never deletes the existing entry.
 
 ### Google Calendar / Tasks (optional)
 
@@ -347,7 +360,7 @@ the interval, and uninstalling are covered in
 Tests generate two structurally different synthetic planners (different
 layouts, date formats, page sizes) to prove hot-swapping, and cover
 delta grouping by page date, extract contents, ICS UID/SEQUENCE
-revision behavior, one-way erasure handling, and the poller cycle with
+revision behavior, retroactive routing/erasure handling, and the poller cycle with
 a mocked WebDAV client.
 
 ## Roadmap

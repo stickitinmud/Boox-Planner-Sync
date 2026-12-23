@@ -2,8 +2,9 @@
 
 One event per planner date, forever: UID is derived from the date, and
 SEQUENCE increments on every revision, so re-sending an updated invite
-updates the existing calendar event instead of duplicating it. Events are
-never cancelled by this tool (one-way sync).
+updates the existing calendar event instead of duplicating it. A route
+change (or a timed glyph erased while other ink remains) cancels the
+same UID on the old route; erasing every trace of ink does not.
 """
 
 from __future__ import annotations
@@ -430,4 +431,52 @@ def build_range_ics(
         "END:VEVENT",
         "END:VCALENDAR",
     ]
+    return "\r\n".join(_fold(line) for line in lines) + "\r\n"
+
+
+def build_cancel_ics(
+    events: list[dict],
+    sequence: int,
+    *,
+    method: str = "CANCEL",
+    organizer: str | None = None,
+    attendees: list[str] | None = None,
+    now: datetime | None = None,
+) -> str:
+    """Cancellation VEVENTs for previously emitted deterministic UIDs.
+
+    *events* are records as stored in day state: ``uid``, ``summary``,
+    ``dtstart``/``dtend`` (``YYYYMMDD`` when ``is_date`` else floating
+    ``YYYYMMDDTHHMMSS``). Same UID + bumped SEQUENCE + STATUS:CANCELLED
+    is how a route move retracts the old copy without touching the new
+    route's event (identical UID, different calendar/mailbox).
+    """
+    now = now or datetime.now(UTC)
+    lines = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//boox-planner-sync//EN",
+        f"METHOD:{method}",
+    ]
+    for event in events:
+        uid = str(event["uid"])
+        is_date = bool(event.get("is_date")) or len(str(event.get("dtstart", ""))) == 8
+        lines += [
+            "BEGIN:VEVENT",
+            f"UID:{uid}",
+            f"SEQUENCE:{sequence}",
+            f"DTSTAMP:{now.strftime('%Y%m%dT%H%M%SZ')}",
+            f"DTSTART{';VALUE=DATE' if is_date else ''}:{event['dtstart']}",
+            f"DTEND{';VALUE=DATE' if is_date else ''}:{event['dtend']}",
+            f"SUMMARY:{_escape(str(event.get('summary') or 'Planner'))}",
+            "STATUS:CANCELLED",
+            "DESCRIPTION:"
+            + _escape("Route changed in planner; this copy is cancelled.\n" + tag_line(uid)),
+        ]
+        if organizer:
+            lines.append(f"ORGANIZER:mailto:{organizer}")
+        for attendee in attendees or []:
+            lines.append(f"ATTENDEE;ROLE=REQ-PARTICIPANT;RSVP=FALSE:mailto:{attendee}")
+        lines.append("END:VEVENT")
+    lines.append("END:VCALENDAR")
     return "\r\n".join(_fold(line) for line in lines) + "\r\n"

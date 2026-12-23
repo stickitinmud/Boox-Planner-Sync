@@ -1,4 +1,4 @@
-"""Wave 3: Sean's Jan 1 test page + Shape Perfection tolerance.
+"""Wave 3: the Jan 1 test page + Shape Perfection tolerance.
 
 Geometry approximating the screenshot: square margin 11 AM, bracket
 1-2 PM, triangle margin 3 PM, big box around 5 PM label+text.
@@ -27,7 +27,7 @@ def kinds(glyphs):
     return {(g.kind, g.row.display) for g in glyphs}
 
 
-def test_sean_test_page_all_four():
+def test_jan1_test_page_all_four():
     rects = [
         R(8, 128, 28, 149),  # square margin 11 AM
         R(30, 181, 33, 210),  # bracket vertical 1-2 PM

@@ -9,8 +9,55 @@ Reality check first: settings tune behaviour at the margins. They do
 not add capability the model does not have. A 27B local model will
 not match a frontier hosted model on long multi-file reasoning;
 what tuning + a good system prompt + repo context (HANDOVER.md,
-README, GLYPHS) CAN do is stop it wasting its capability on
-generic caution, hedging, and reinventing established facts.
+catalog/PLANNER-TOC.md, README, GLYPHS) CAN do is stop it wasting
+its capability on generic caution, hedging, and reinventing
+established facts.
+
+## Repo state to load first (2026-12-23 late evening)
+
+419 tests passing. Before any task, paste HANDOVER.md whole, then
+catalog/PLANNER-TOC.md if the task touches page mapping. Established
+tonight, do not re-derive or re-litigate:
+
+- Catalog first: hyperlink-graph mapper is primary, text parsing is
+  fallback only. Dailycal MOS 2027 catalog is verified (daily
+  72-436, reflect 437-801, More 802-1166, index 1167-1169, indexed
+  notes 1170-1283 undated; All notes always -> index; nothing after
+  Dec 31 inherits Dec 31). No new glyph/OCR work until the mapper
+  is solid and dailycal email flow is verified on real ink.
+- Flood guard: first registration/template swap = baseline only,
+  historical ink suppressed; backfill opt-in only; per-poll cap
+  default 10 days; same date/UID/route once per poll. A missing
+  email for old ink is usually the guard working, not a bug.
+- Blank touched/erased page with no prior entry = no entry.
+  Add-then-delete before a poll nets to nothing.
+- Bracket is opening `[`, quarter-hour, 7:30 AM-10:00 PM bounded
+  extrapolation past printed 8 AM-8 PM. Top-middle white space is
+  the page-level command zone; glyph meanings there are mostly
+  undecided (circled-X = work is established; triangle undecided;
+  envelope redundant). Dailycal/month tabs are read-only.
+- Preferred planner is the right-hand variant (months left, gutter
+  left of schedule): rm2_ddvk.mos.lined.default.ampm.dailycal.2027.pdf.
+- Reflect is date-bound, never today. Indexed notes undated =
+  flagged today fallback with stroke-timestamp provenance
+  (annotation modDate beats sync time, labelled; may be last-save).
+  Handwritten index dates need OCR, OCR is off by default.
+- Erase a glyph after emission = revision, same UID, SEQUENCE+1.
+  Erase all ink = entry kept + conflict flag, never silent delete.
+- Circled-X: plain X is not work. Detection rate is synthetic
+  only (31/31, 0/7 false); real-ink rate unproven. Say so.
+- Work email only checkbox in GUI Routes
+  (`BPS_EMAIL_WORK_ONLY`), applies next poll. GUI Pull+Poll
+  self-restarts the GUI; if new GUI features do not appear, the
+  GUI is old code in memory - Restart GUI button or one exact ssh
+  command block, then reload. Never shorthand terminal steps.
+- Outlook/Exchange/Graph is UNVERIFIED and blocked (consent/app
+  registration, SMTP AUTH fails, ActiveSync assessed and rejected).
+  Work copies: emailed ICS + CalDAV only. Do not propose retrying
+  the blocked paths as if they were new ideas.
+
+If the model contradicts any of the above, it is wrong or its
+context truncated: re-paste HANDOVER.md in a fresh chat.
 
 ## Where the settings live (Open WebUI)
 
@@ -141,6 +188,11 @@ Rules:
 - Code: small, tested changes. Every bug fix gets a regression
   test. Match existing style. Update CHANGELOG and docs with
   behaviour changes.
+- Catalog before parsing: hyperlink graph is the page-map
+  authority, text classification is fallback. Never let a first
+  registration or template swap email historical ink (flood
+  guard), never emit an entry for a blank page, and never claim
+  Outlook/Exchange/Graph works - it is unverified and blocked.
 ```
 
 ## Recommended presets
@@ -167,6 +219,13 @@ context is not truncating the handover.
   green", "log line X appears").
 - Make it show its work product: diff, test output, exact command.
   Do not accept "should work now" without evidence.
-- Keep a short corrections log in the chat ("bracket is opening
-  `[`, square/triangle/envelope are TODO") - or better, fold
+- Keep a short corrections log in the chat - or better, fold
   corrections into HANDOVER.md so the next chat inherits them.
+  Current corrections log: bracket is opening `[` not `]`;
+  square/triangle/envelope are TODO and do nothing useful;
+  plain X is not work, circled-X is; reflect never goes to today;
+  indexed notes are undated with stroke-timestamp provenance;
+  blank pages emit nothing; historical ink is baseline-suppressed
+  by the flood guard; Outlook/Graph is unverified and blocked;
+  README/GLYPHS are job-facing, never overclaim; terminal steps
+  are one exact copy-paste block, never prose shorthand.

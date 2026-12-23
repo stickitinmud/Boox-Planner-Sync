@@ -20,7 +20,7 @@ from pathlib import Path
 import pymupdf
 
 from . import __version__
-from .glyphs import configured_ocr_glyph, page_glyphs, parse_time_labels
+from .glyphs import configured_ocr_glyph, glyph_dump, page_glyphs, parse_time_labels
 from .ocr import ocr_disabled, ocr_page
 from .pagemap import derive_page_map
 from .pipeline import process
@@ -46,6 +46,10 @@ def main(argv: list[str] | None = None) -> int:
     p_ocr = sub.add_parser("ocr-test", help="show margin glyphs + OCR for one page (calibration)")
     p_ocr.add_argument("planner")
     p_ocr.add_argument("--page", type=int, required=True, help="1-based page number")
+
+    p_dump = sub.add_parser("glyph-dump", help="dump every stroke rect + claiming detector")
+    p_dump.add_argument("planner")
+    p_dump.add_argument("--page", type=int, required=True, help="1-based page number")
 
     p_poll = sub.add_parser("poll", help="WebDAV poller (env config)")
     p_poll.add_argument("--once", action="store_true")
@@ -122,6 +126,15 @@ def main(argv: list[str] | None = None) -> int:
                         "(see stderr; is tesseract installed / "
                         "BPS_OCR_CMD set?)"
                     )
+        return 0
+
+    if args.command == "glyph-dump":
+        with pymupdf.open(args.planner) as doc:
+            if not 1 <= args.page <= doc.page_count:
+                print(f"page {args.page} out of range (1-{doc.page_count})")
+                return 2
+            for line in glyph_dump(doc[args.page - 1]):
+                print(line)
         return 0
 
     if args.command == "poll":

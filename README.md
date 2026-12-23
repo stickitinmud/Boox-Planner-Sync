@@ -112,6 +112,7 @@ Calibrate against a real page without touching sync state:
 
 ```bash
 boox-planner-sync ocr-test planner-2027.pdf --page 73
+boox-planner-sync glyph-dump planner-2027.pdf --page 73  # stroke rects + claims
 ```
 
 ## Install

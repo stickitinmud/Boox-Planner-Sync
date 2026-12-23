@@ -2,6 +2,12 @@
 
 ## Unreleased (0.2.0 sprint)
 
+- Real-device glyph fixes: stroke vertices recovered from BOOX Stamp
+  appearance streams (one-stroke triangle no longer reads as square);
+  one-stroke ``[`` brackets (wide rect, caps over the label) and
+  segmented bracket spines recognized; new ``glyph-dump`` CLI prints
+  every stroke rect with margin flag and claiming detector.
+
 - OCR off switch: `BPS_OCR=off` (or `BPS_OCR_CMD=off`/`none`)
   disables all OCR calls and crop renders; glyphs, extracts and
   timed/session ICS still emit with generic block titles and no OCR

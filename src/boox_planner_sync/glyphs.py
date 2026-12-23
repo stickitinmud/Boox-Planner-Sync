@@ -370,7 +370,7 @@ def _triangle_bounds(union: pymupdf.Rect) -> bool:
 
 def _is_diagonal(rect: pymupdf.Rect) -> bool:
     w, h = rect.width, rect.height
-    return 4 <= w <= 18 and 7 <= h <= 26 and 0.3 <= w / h <= 2.2 and not _is_horizontal(rect)
+    return 4 <= w <= 22 and 7 <= h <= 26 and 0.3 <= w / h <= 2.2 and not _is_horizontal(rect)
 
 
 def _triangle_rect_score(rects: list[pymupdf.Rect]) -> float | None:
@@ -406,13 +406,13 @@ def _triangle_rect_score(rects: list[pymupdf.Rect]) -> float | None:
         left, right = sorted(others, key=lambda r: (r.x0 + r.x1) / 2)
         if (left.x0 + left.x1) / 2 >= cx - 2 or (right.x0 + right.x1) / 2 <= cx + 2:
             return None
-        if left.y0 > union.y0 + 4 or right.y0 > union.y0 + 4:
+        if left.y0 > union.y0 + 6 or right.y0 > union.y0 + 6:
             return None  # diagonals must reach the apex height
-        if left.y1 < base.y0 - 4 or right.y1 < base.y0 - 4:
+        if left.y1 < base.y0 - 6 or right.y1 < base.y0 - 6:
             return None  # ... and down to the base (closed-ish)
-        if abs(left.x1 - cx) > 5 or abs(right.x0 - cx) > 5:
+        if abs(left.x1 - cx) > 8 or abs(right.x0 - cx) > 8:
             return None  # top-inner corners meet near the apex
-        if left.x0 > union.x0 + 4 or right.x1 < union.x1 - 4:
+        if left.x0 > union.x0 + 6 or right.x1 < union.x1 - 6:
             return None  # bottoms reach the base ends
         apex_gap = abs(left.x1 - right.x0)
         return 10.0 - apex_gap
@@ -545,10 +545,15 @@ def _find_triangles(
 
 @dataclass
 class _BracketCandidate:
-    index: int  # position in the rects list
-    rect: pymupdf.Rect  # the tall vertical stroke
+    index: int  # first position in the rects list
+    rect: pymupdf.Rect  # union of the bracket stroke(s)
     start: HourRow
     end: HourRow
+    indices: tuple[int, ...] = ()  # all strokes forming it (merged segments)
+
+    def __post_init__(self) -> None:
+        if not self.indices:
+            self.indices = (self.index,)
 
     @property
     def span(self) -> tuple[int, int, int, int]:
@@ -568,12 +573,44 @@ class _BracketCandidate:
         )
 
 
+def _bracket_shape_points(points: list[Point], r: pymupdf.Rect) -> bool:
+    """Vertices trace a ``[``: full-height left edge, caps top/bottom
+    reaching right, and no right edge through the middle (that would
+    be a box/square). This is how a bracket is actually drawn on the
+    device -- one stroke, so its rect is wide, not a thin vertical."""
+    if len(points) < 4 or r.width < 8:
+        return False
+    left = [p for p in points if p[0] <= r.x0 + max(5.0, 0.3 * r.width)]
+    if not left or max(p[1] for p in left) - min(p[1] for p in left) < 0.7 * r.height:
+        return False
+    cap_reach = r.x0 + 0.55 * r.width
+    top = any(p[1] <= r.y0 + 7 and p[0] >= cap_reach for p in points)
+    bottom = any(p[1] >= r.y1 - 7 and p[0] >= cap_reach for p in points)
+    if not (top and bottom):
+        return False
+    left_mid = any(
+        p[0] <= r.x0 + max(5.0, 0.3 * r.width)
+        and r.y0 + 0.3 * r.height <= p[1] <= r.y1 - 0.3 * r.height
+        for p in points
+    )
+    if not left_mid:
+        return False
+    mid_right = [
+        p
+        for p in points
+        if p[0] >= r.x1 - 6 and r.y0 + 0.3 * r.height <= p[1] <= r.y1 - 0.3 * r.height
+    ]
+    return len(mid_right) <= max(2, 0.05 * len(points))
+
+
 def _find_brackets(
     margin: list[int],
     rects: list[pymupdf.Rect],
     rows: list[HourRow],
     spacing: float,
     cap_pool: list[int] | None = None,
+    strokes: list[list[Point] | None] | None = None,
+    margin_x: float | None = None,
 ) -> tuple[list[Glyph], set[int]]:
     """Bracket glyphs from tall margin verticals, plus consumed strokes.
 
@@ -619,17 +656,60 @@ def _find_brackets(
         return False
 
     candidates: list[_BracketCandidate] = []
-    for i in margin:
-        r = rects[i]
-        if not (_is_vertical(r) and r.height >= 0.8 * spacing):
-            continue
-        if r.height < 1.5 * spacing and not (_has_cap(r, r.y0) and _has_cap(r, r.y1)):
-            continue
+
+    def _add(indices: tuple[int, ...], r: pymupdf.Rect, caps_built_in: bool = False) -> None:
+        if r.height < 0.8 * spacing:
+            return
+        if (
+            r.height < 1.5 * spacing
+            and not caps_built_in
+            and not (_has_cap(r, r.y0) and _has_cap(r, r.y1))
+        ):
+            return
         start = _nearest_row(rows, r.y0)
         end = _nearest_row(rows, r.y1)
         if start is None or end is None or end.center_y <= start.center_y:
-            continue
-        candidates.append(_BracketCandidate(index=i, rect=r, start=start, end=end))
+            return
+        candidates.append(
+            _BracketCandidate(index=indices[0], rect=r, start=start, end=end, indices=indices)
+        )
+
+    for i in margin:
+        r = rects[i]
+        if _is_vertical(r):
+            _add((i,), r)
+        elif 8 <= r.width <= 48 and r.height >= 0.8 * spacing:
+            # One-stroke ``[``: wide rect, caps are part of the stroke.
+            # With vertices the shape test decides; rect-only it must
+            # start in the margin and reach over the label (a margin
+            # square does neither at this height).
+            points = strokes[i] if strokes else None
+            if points:
+                if _bracket_shape_points(points, r):
+                    _add((i,), r, caps_built_in=True)
+            elif (
+                margin_x is not None
+                and r.x0 <= margin_x
+                and r.x1 >= margin_x + 6
+                and r.height >= 0.95 * spacing
+            ):
+                _add((i,), r, caps_built_in=True)
+
+    # Vertical drawn in segments (pen lifts): collinear thin verticals
+    # at the same x with small gaps merge into one bracket spine.
+    segments = [i for i in margin if _is_vertical(rects[i]) and rects[i].height >= 6]
+    for size in (3, 2):
+        for combo in itertools.combinations(segments, size):
+            cluster = sorted((rects[i] for i in combo), key=lambda r: r.y0)
+            centers = [(r.x0 + r.x1) / 2 for r in cluster]
+            if max(centers) - min(centers) > 6:
+                continue
+            if any(not -4 <= b.y0 - a.y1 <= 12 for a, b in zip(cluster, cluster[1:], strict=False)):
+                continue
+            union = _union(cluster)
+            if union.height < 0.8 * spacing:
+                continue
+            _add(tuple(combo), union)
     if not candidates:
         return [], set()
     candidates.sort(key=lambda c: c.sort_key)
@@ -639,7 +719,7 @@ def _find_brackets(
         keeper_by_span.setdefault(candidate.span, candidate)
     keepers = sorted(keeper_by_span.values(), key=lambda c: c.sort_key)
     caps_by_keeper: dict[int, list[pymupdf.Rect]] = {c.index: [] for c in keepers}
-    used = {c.index for c in candidates}
+    used = {i for c in candidates for i in c.indices}
 
     for j in cap_pool:
         if j in used or not _is_horizontal(rects[j]):
@@ -672,7 +752,12 @@ def _find_brackets(
             key=lambda c: ((c.y0 + c.y1) / 2, c.x0, c.x1, c.y0),
         )
         glyphs.append(
-            Glyph(kind="bracket", row=keeper.start, rects=[keeper.rect, *caps], end_row=keeper.end)
+            Glyph(
+                kind="bracket",
+                row=keeper.start,
+                rects=[rects[i] for i in keeper.indices] + caps,
+                end_row=keeper.end,
+            )
         )
     return glyphs, used
 
@@ -791,7 +876,9 @@ def _find_squares(margin, rects, strokes):
                         if _is_horizontal(r) and abs((r.y0 + r.y1) / 2 - u.y1) <= 6
                     ]
                     sides = [r for r in cluster if _is_vertical(r)]
-                    if not (tops and bots and sides):
+                    lefts = [r for r in sides if abs((r.x0 + r.x1) / 2 - u.x0) <= 6]
+                    rights = [r for r in sides if abs((r.x0 + r.x1) / 2 - u.x1) <= 6]
+                    if not (tops and bots and lefts and rights):
                         continue
             candidates.append((size, combo))
     candidates.sort(key=lambda c: c[0], reverse=True)
@@ -828,12 +915,23 @@ def detect_glyphs(
     box_glyphs, used = _find_boxes(rects, rows, strokes)
     glyphs.extend(box_glyphs)
     spacing = statistics.median(r.spacing for r in rows)
+    # Brackets start in the margin but caps reach over the time label,
+    # so their pool is wider than the margin strip: anything starting
+    # left of the labels and ending before the writing area.
+    label_x1 = max(r.label_rect.x1 for r in rows)
+    bracket_pool = [
+        i
+        for i, r in enumerate(rects)
+        if i not in used and r.x0 <= margin_x + 2 and r.x1 <= label_x1 + 14
+    ]
     bracket_glyphs, bracket_used = _find_brackets(
-        [i for i in margin if i not in used],
+        bracket_pool,
         rects,
         rows,
         spacing,
         cap_pool=[i for i in range(len(rects)) if i not in used],
+        strokes=strokes,
+        margin_x=margin_x,
     )
     glyphs.extend(bracket_glyphs)
     used.update(bracket_used)
@@ -908,6 +1006,44 @@ def _annot_points(annot) -> list[Point]:
     return [(float(pt[0]), float(pt[1])) for stroke in vertices if stroke for pt in stroke]
 
 
+_AP_POINT = re.compile(rb"(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+[ml]\b")
+
+
+def _appearance_points(page: pymupdf.Page, annot) -> list[Point]:
+    """Stroke vertices from a Stamp annotation's appearance stream.
+
+    BOOX ink has no /Vertices, but its /AP /N form stream draws the
+    stroke as absolute-coordinate ``m``/``l`` segments in PDF space
+    (origin bottom-left), so flipping y against the page height
+    recovers the real polyline. That is what tells a one-stroke
+    triangle from a square and a one-stroke ``[`` from a box.
+    Returns [] on any mismatch -- rect-only detection still applies.
+    """
+    try:
+        doc = page.parent
+        obj = doc.xref_object(annot.xref)
+        match = re.search(r"/AP\s*<<[^>]*?/N\s+(\d+)\s+0\s+R", obj, re.S)
+        if not match:
+            return []
+        stream = doc.xref_stream(int(match.group(1)))
+        if not stream:
+            return []
+        height = page.mediabox.height
+        points = [(float(x), height - float(y)) for x, y in _AP_POINT.findall(stream)]
+        if len(points) < 2:
+            return []
+        # Sanity: recovered points must land near the annotation rect.
+        rect = annot.rect
+        near = sum(
+            1
+            for x, y in points
+            if rect.x0 - 6 <= x <= rect.x1 + 6 and rect.y0 - 6 <= y <= rect.y1 + 6
+        )
+        return points if near >= 0.9 * len(points) else []
+    except Exception:  # noqa: BLE001 - best-effort vertex recovery
+        return []
+
+
 def _annot_rect(annot) -> pymupdf.Rect:
     """Tight stroke bounds.
 
@@ -931,9 +1067,47 @@ def stroke_rects(page: pymupdf.Page) -> list[pymupdf.Rect]:
 def stroke_polylines(page: pymupdf.Page) -> list[list[Point] | None]:
     """Stroke vertices per annotation on *page*, parallel to stroke_rects.
 
-    None where the annotation carries no vertices (BOOX Stamp ink).
+    Ink /Vertices when present, else recovered from the Stamp
+    appearance stream (BOOX ink); None when neither yields points.
     """
-    return [_annot_points(annot) or None for annot in page.annots() or []]
+    return [
+        _annot_points(annot) or _appearance_points(page, annot) or None
+        for annot in page.annots() or []
+    ]
+
+
+def glyph_dump(page: pymupdf.Page, rows: list[HourRow] | None = None) -> list[str]:
+    """Debug lines: every stroke rect, margin flag, claiming detector."""
+    if rows is None:
+        rows = parse_time_labels(page)
+    rects = stroke_rects(page)
+    strokes = stroke_polylines(page)
+    glyphs = detect_glyphs(rects, rows, strokes=strokes) if rows else []
+    claimed: dict[int, str] = {}
+    by_id = {id(r): i for i, r in enumerate(rects)}
+    for glyph in glyphs:
+        label = f"{glyph.kind}@{glyph.row.display}"
+        if glyph.end_row is not None:
+            label += f"-{glyph.end_row.display}"
+        for rect in glyph.rects:
+            if id(rect) in by_id:
+                claimed[by_id[id(rect)]] = label
+    margin_x = min((r.label_rect.x0 for r in rows), default=0.0)
+    label_x1 = max((r.label_rect.x1 for r in rows), default=0.0)
+    lines = [
+        f"rows={len(rows)} margin_x={margin_x:.1f} label_x1={label_x1:.1f} "
+        f"spacing={rows[0].spacing:.1f}"
+        if rows
+        else "rows=0 (no time labels)"
+    ]
+    for i, rect in sorted(enumerate(rects), key=lambda t: (t[1].y0, t[1].x0)):
+        lines.append(
+            f"#{i} x0={rect.x0:.1f} y0={rect.y0:.1f} x1={rect.x1:.1f} y1={rect.y1:.1f} "
+            f"w={rect.width:.1f} h={rect.height:.1f} "
+            f"margin={'yes' if rect.x1 <= margin_x + 2 else 'no'} "
+            f"points={len(strokes[i] or [])} claimed={claimed.get(i, '-')}"
+        )
+    return lines
 
 
 def page_glyphs(page: pymupdf.Page, rows: list[HourRow] | None = None) -> list[Glyph]:

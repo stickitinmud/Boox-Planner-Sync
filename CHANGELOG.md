@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Months-on-side (MOS) dailycal variants
+  (`rm2_ddvk_lh.mos.lined.default.ampm.dailycal.2027.pdf`) are now
+  detected as planners instead of being ignored as non-planner
+  PDFs: MOS day/reflect/notes headings (day number / weekday /
+  month, no breadcrumb, no printed year) are parsed, the year is
+  inferred from the title/annual pages, headings are validated
+  against the printed weekday, and kind comes from the body
+  (Schedule + Top priorities / reflect sections / blank notes).
+  MOS "Index Notes" and "Note N" headings are recognised too.
+
 - Dotted variant filenames (e.g.
   `rm2_ddvk_lh.mos.lined.default.ampm.dailycal.2027.pdf`) in folder
   mode: WebDAV request URLs now percent-encode each path segment

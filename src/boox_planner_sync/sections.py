@@ -37,7 +37,7 @@ CALENDAR_KINDS = ("year", "quarter", "month", "week")
 _WEEKDAYS_FULL = ("sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday")
 _MONTH_NAMES = {n for n in MONTHS if n.isascii() and len(n) >= 3}
 _NOTE_HEAD = re.compile(r"\bNote\s+(\d+)\b")
-_INDEX_HEAD = re.compile(r"Notes\s+Index(?:\s+(\d+))?\b")
+_INDEX_HEAD = re.compile(r"(?:Notes\s+Index|Index\s+Notes)(?:\s+(\d+))?\b")
 _REFLECT_SECTIONS = (
     ("grateful-for", re.compile(r"grateful\s+for", re.I)),
     ("best-thing", re.compile(r"best\s+thing\s+that\s+happened", re.I)),
@@ -66,7 +66,7 @@ def classify_page(text: str) -> tuple[str, dict] | None:
             "note_to": max(nums) if nums else None,
         }
     m = _NOTE_HEAD.search(head)
-    if m and "index" in head.lower():
+    if m and ("index" in head.lower() or lines[0].lower().startswith("note ")):
         return "note", {"year": year, "note_number": int(m[1])}
     if len(lines) <= 2 and year:
         return "cover", {"year": year}

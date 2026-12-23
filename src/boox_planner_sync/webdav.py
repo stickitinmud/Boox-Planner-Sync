@@ -67,7 +67,7 @@ from .outbox import (
     remove_entry,
     required_adapters,
 )
-from .pagemap import PageMapError
+from .pagemap import PAGEMAP_VERSION, PageMapError
 from .pipeline import RunResult, process
 from .retention import RetentionConfig, parse_propfind, prune_history, prune_local, prune_webdav
 from .state import State
@@ -752,10 +752,15 @@ class Poller:
     ) -> RunResult | None:
         retention = self.config.retention or RetentionConfig()
         etag = self.client.etag(planner_path)
-        if etag is None or etag in (
-            pstate.data.get("webdav_etag"),
-            pstate.data.get("ignored_etag"),
-        ):
+        # An ignored marker from an older classifier version does
+        # not skip: detection may have learned this layout since
+        # (e.g. MOS dailycal), so retry once after upgrading.
+        ignored_current = (
+            etag is not None
+            and etag == pstate.data.get("ignored_etag")
+            and pstate.data.get("ignored_version") == PAGEMAP_VERSION
+        )
+        if etag is None or etag == pstate.data.get("webdav_etag") or ignored_current:
             return None
         # Stability wait: don't grab the file mid-upload from the BOOX.
         self.sleep(self.config.stability_wait)
@@ -792,6 +797,7 @@ class Poller:
             # changes; explicit planner paths still fail loudly.
             pstate.data["ignored_etag"] = etag
             pstate.data["ignored_reason"] = str(exc)
+            pstate.data["ignored_version"] = PAGEMAP_VERSION
             self.state.save()
             self._status(
                 f"ignoring non-planner PDF in planner folder: {planner_path} ({exc})"
@@ -961,6 +967,7 @@ class Poller:
         # poller actually knows about.
         pstate.data.pop("ignored_etag", None)
         pstate.data.pop("ignored_reason", None)
+        pstate.data.pop("ignored_version", None)
         if multi:
             if result.initialized:
                 self._status(f"registered planner (baseline): {planner_path}")

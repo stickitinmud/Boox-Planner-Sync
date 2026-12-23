@@ -22,6 +22,12 @@ import pymupdf
 # v2: hour_rows (median row map over all day pages).
 PROFILE_VERSION = 2
 
+# Bump when page classification gains new layouts/kinds. Also
+# versions the folder-mode ignored-nonplanner marker: a file
+# ignored by an older classifier is retried once after an upgrade
+# instead of staying ignored until its etag changes.
+PAGEMAP_VERSION = "pagemap-v3"
+
 MONTHS = {
     "january": 1,
     "february": 2,
@@ -176,6 +182,93 @@ def _parse_header(text: str):
     return d, kind
 
 
+# Months-on-side (MOS) variants -- e.g.
+# rm2_ddvk_lh.mos.lined.default.ampm.dailycal.2027.pdf -- print no
+# breadcrumb and no year on day/reflect/notes pages. The heading is
+# a big day number, the weekday, and the month:
+#
+#     12
+#     Tuesday
+#     January
+#     Calendar | To Do | Notes      (side month/quarter tabs follow)
+#
+# Kind comes from the body: Schedule + Top priorities = day,
+# grateful-for/best-thing/daily-log = reflect, neither = the blank
+# daily-notes page. The year is printed only on the title/annual
+# pages, so it is inferred once for the whole document and every
+# heading is validated against its printed weekday.
+_MOS_HEAD = re.compile(
+    r"(?:^|\n)\s*[<\u27e8]?\s*(\d{1,2})\s*[>\u27e9]?\s*\n"
+    r"\s*(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s*\n"
+    r"\s*(" + "|".join(MONTHS) + r")\b",
+    re.IGNORECASE,
+)
+_MOS_REFLECT = re.compile(
+    r"grateful\s+for|best\s+thing\s+that\s+happened|daily\s+log", re.IGNORECASE
+)
+
+
+def _mos_candidate(text: str) -> tuple[int, int, int, str] | None:
+    """(day, month, weekday, kind) from a MOS heading, or None."""
+    m = _MOS_HEAD.search(text[:900])
+    if not m:
+        return None
+    day, weekday, month = int(m[1]), _WEEKDAYS[m[2].lower()], MONTHS[m[3].lower()]
+    if not 1 <= day <= 31:
+        return None
+    if re.search(r"\bSchedule\b", text) and re.search(r"Top\s+priorities", text, re.I):
+        kind = "day"
+    elif _MOS_REFLECT.search(text):
+        kind = "reflect"
+    else:
+        kind = "notes"
+    return day, month, weekday, kind
+
+
+def _mos_pages(texts: list[str]) -> dict[int, tuple[date, str]]:
+    """{page: (date, kind)} for MOS day/reflect/notes pages.
+
+    Year inference: the title/annual pages print the year alone, so
+    the most common 20xx token in the opening pages wins; failing
+    that, the year whose weekdays match the printed headings. A
+    heading whose weekday does not match the inferred year is
+    dropped, never guessed.
+    """
+    candidates = {
+        i: cand for i, text in enumerate(texts) if (cand := _mos_candidate(text)) is not None
+    }
+    if not candidates:
+        return {}
+    years = Counter(
+        int(y) for text in texts[:12] for y in re.findall(r"\b(20\d{2})\b", text)
+    )
+    if years:
+        year = years.most_common(1)[0][0]
+    else:
+
+        def matches(candidate_year: int) -> int:
+            count = 0
+            for day, month, weekday, _kind in candidates.values():
+                try:
+                    count += date(candidate_year, month, day).weekday() == weekday
+                except ValueError:
+                    pass
+            return count
+
+        year = max(range(2015, 2041), key=matches)
+        if matches(year) < len(candidates) * 0.9:
+            return {}
+    out: dict[int, tuple[date, str]] = {}
+    for i, (day, month, weekday, kind) in candidates.items():
+        try:
+            d = date(year, month, day)
+        except ValueError:
+            continue
+        if d.weekday() == weekday:
+            out[i] = (d, kind)
+    return out
+
+
 def _classify(heading_text: str) -> str | None:
     low = heading_text.lower()
     for kind, words in _TYPE_WORDS:
@@ -192,7 +285,7 @@ def planner_fingerprint(doc: pymupdf.Document) -> str:
     to a different planner variant/year.
     """
     h = hashlib.sha256()
-    h.update(b"pagemap-v2")  # bump when classification gains new kinds
+    h.update(PAGEMAP_VERSION.encode())  # bump when classification gains new kinds
     h.update(str(doc.page_count).encode())
     for page in doc:
         h.update(hashlib.sha256(page.get_text().encode()).digest())
@@ -212,8 +305,9 @@ def derive_page_map(doc: pymupdf.Document) -> PageMap:
     #    notes/reflect is not a day page even if it repeats the date.
     day_pages: dict[date, int] = {}
     seen: dict[tuple[date, str], int] = {}
+    mos = _mos_pages(texts)
     for i, text in enumerate(texts):
-        header = _parse_header(text)
+        header = _parse_header(text) or mos.get(i)
         if header is not None:
             d, kind = header
             if (d, kind) in seen:

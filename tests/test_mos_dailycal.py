@@ -1,0 +1,128 @@
+"""Months-on-side (MOS) dailycal variant detection.
+
+MOS planners (rm2_ddvk_lh.mos.lined.default.ampm.dailycal.2027.pdf)
+print no breadcrumb and no year on day/reflect/notes pages: big day
+number, weekday, month, side month/quarter tabs. They were rejected
+as non-planner PDFs and silently ignored in folder mode.
+"""
+
+from datetime import date, timedelta
+
+import pymupdf
+import pytest
+
+from boox_planner_sync.pagemap import derive_page_map
+from conftest import scribble
+from test_multi_planner import FakeDavMulti, make_poller
+
+DATES = [date(2027, 1, 1) + timedelta(days=i) for i in range(5)]
+NAME = "rm2_ddvk_lh.mos.lined.default.ampm.dailycal.2027.pdf"
+PATH = f"BooxCalendar/{NAME}"
+SIDE_TABS = ["Q1", "Q2", "Q3", "Q4", "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+             "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+
+def _page(doc, lines):
+    page = doc.new_page(width=442, height=592)
+    y = 30
+    for line in lines:
+        page.insert_text((30, y), line, fontsize=11)
+        y += 15
+    return page
+
+
+def _mos_heading(d):
+    return [str(d.day), d.strftime("%A"), d.strftime("%B"),
+            "Calendar", "To Do", "Notes", *SIDE_TABS]
+
+
+def build_mos(path):
+    doc = pymupdf.open()
+    _page(doc, ["2027"])  # title: year alone
+    _page(doc, ["2027", "January", "February", "March"])  # annual-ish
+    idx = {"day": {}, "reflect": {}, "notes": {}}
+    for d in DATES:
+        idx["day"][d] = doc.page_count
+        _page(doc, [*_mos_heading(d), "Schedule", "8 AM", "9 AM", "10 AM",
+                    "Top priorities", "□", "□", "Notes | More", "Reflect",
+                    "All notes", "January", "W", "S", "M", "T", "W", "T", "F", "S"])
+    for d in DATES:
+        idx["reflect"][d] = doc.page_count
+        _page(doc, [*_mos_heading(d), "Goals", "Daily log",
+                    "Things I'm grateful for",
+                    "The best thing that happened today"])
+    for d in DATES:
+        idx["notes"][d] = doc.page_count
+        _page(doc, _mos_heading(d))  # blank daily-notes page
+    _page(doc, ["Index Notes", "Calendar", "To Do", "Notes", *SIDE_TABS,
+                *[f"{n:02d}" for n in range(1, 39)]])
+    _page(doc, ["Note 1", "Calendar", "To Do", "Notes", *SIDE_TABS])
+    doc.save(path)
+    doc.close()
+    return idx
+
+
+@pytest.fixture
+def mos(tmp_path):
+    path = tmp_path / NAME
+    return path, build_mos(path)
+
+
+def test_mos_page_map(mos):
+    path, idx = mos
+    with pymupdf.open(path) as doc:
+        page_map = derive_page_map(doc)
+    for d in DATES:
+        assert page_map.pages[idx["day"][d]].kind == "day"
+        assert page_map.pages[idx["day"][d]].date == d
+        assert page_map.pages[idx["reflect"][d]].kind == "reflect"
+        assert page_map.pages[idx["reflect"][d]].date == d
+        assert page_map.pages[idx["notes"][d]].kind == "notes"
+        assert page_map.pages[idx["notes"][d]].date == d
+    kinds = [p.kind for p in page_map.pages.values()]
+    assert "notes-index" in kinds and "note" in kinds
+
+
+def test_mos_folder_mode_registers_not_ignored(mos, tmp_path):
+    path, idx = mos
+    fake = FakeDavMulti()
+    fake.files[PATH] = (path, '"m1"')
+    lines = []
+    poller = make_poller(
+        tmp_path, fake, "", planner_dir="BooxCalendar",
+        output_path="BooxCalendar/Extracts",
+    )
+    poller.log = lines.append
+    assert poller.poll_once().initialized
+    scope = poller.state.data["planners"][PATH]
+    assert scope["webdav_etag"] == '"m1"'
+    assert "ignored_etag" not in scope
+    assert f"registered planner (baseline): {PATH}" in lines
+
+    new = tmp_path / "new.pdf"
+    scribble(path, new, [idx["day"][date(2027, 1, 2)]])
+    fake.files[PATH] = (new, '"m2"')
+    result = poller.poll_once()
+    assert [d.date for d in result.days] == [date(2027, 1, 2)]
+    stem = NAME[:-4]
+    assert f"BooxCalendar/Extracts/{stem}/ics/2027-01-02.ics" in fake.uploads
+
+
+def test_legacy_ignored_marker_retries_after_upgrade(mos, tmp_path):
+    """Klopper state: file ignored by the old classifier, etag
+    unchanged. The upgraded poller must retry it, not skip forever."""
+    path, _idx = mos
+    fake = FakeDavMulti()
+    fake.files[PATH] = (path, '"m1"')
+    poller = make_poller(
+        tmp_path, fake, "", planner_dir="BooxCalendar",
+        output_path="BooxCalendar/Extracts",
+    )
+    scope = poller.state.for_planner(PATH).data
+    scope["ignored_etag"] = '"m1"'
+    scope["ignored_reason"] = "no dated day pages found; is this a planner PDF?"
+    poller.state.save()
+    assert poller.poll_once().initialized
+    scope = poller.state.data["planners"][PATH]
+    assert scope["webdav_etag"] == '"m1"'
+    assert "ignored_etag" not in scope

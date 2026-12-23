@@ -2,6 +2,12 @@
 
 ## Unreleased (0.2.0 sprint)
 
+- OCR off switch: `BPS_OCR=off` (or `BPS_OCR_CMD=off`/`none`)
+  disables all OCR calls and crop renders; glyphs, extracts and
+  timed/session ICS still emit with generic block titles and no OCR
+  txt. Roadmap note on a TrOCR daemon/batch mode to avoid reloading
+  the model per row.
+
 - Box-around glyph (rectangle around a whole row, record-only by
   default), Shape-Perfection single-closed-stroke tolerance for
   square/triangle/box, bracket caps extending over the time label.

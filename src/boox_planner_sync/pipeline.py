@@ -27,7 +27,7 @@ from .glyphs import (
     resolve_glyph_actions,
 )
 from .ics import build_attach_ics, build_block_ics, build_ics, event_uid
-from .ocr import OcrFn, default_ocr, ocr_bracket_rows, ocr_page, ocr_row
+from .ocr import OcrFn, default_ocr, ocr_bracket_rows, ocr_disabled, ocr_page, ocr_row
 from .pagemap import PageMap, derive_page_map, planner_fingerprint
 from .state import State
 
@@ -125,6 +125,7 @@ def process(
     extract_base_url: str | None = None,
     ocr_fn: OcrFn | None = None,
     ocr_cmd: str | None = None,
+    ocr_enabled: bool | None = None,
     glyph_ocr: str | None = None,
     glyph_actions: str | dict | None = None,
     imap_config: ImapConfig | None = None,
@@ -143,7 +144,13 @@ def process(
     triangle=flag-followup). Only ocr-create acts today; the other
     actions are records only. Bracketed rows are OCR'd best-effort:
     first line titles the timed block event, rest go in its
-    description, failure keeps the generic summary. An explicit *glyph_ocr* /
+    description, failure keeps the generic summary. OCR is skipped
+    entirely -- no engine calls, no crop renders, generic block
+    titles, no OCR txt -- when *ocr_enabled* is False or the
+    environment switches it off (``BPS_OCR=off`` or
+    ``BPS_OCR_CMD=off``/``none``); glyphs, extracts, timed/session
+    ICS and envelope drafts (with an empty body) still happen.
+    An explicit *glyph_ocr* /
     ``BPS_GLYPH_OCR`` overrides which glyph gates OCR, as before.
     A bracket is also a session boundary: when a day has block-time
     bracket(s) and this sync touched that day's notes/reflect pages
@@ -159,7 +166,10 @@ def process(
     as ``{date, start, end, extract, pages}``.
     Advances state only on success.
     """
-    if ocr_fn is None and ocr_cmd is not None:
+    ocr_off = ocr_enabled is False or ocr_disabled(cmd=ocr_cmd)
+    if ocr_off:
+        ocr_fn = None  # never invoked; every OCR site checks ocr_off
+    elif ocr_fn is None and ocr_cmd is not None:
         ocr_fn = lambda png: default_ocr(png, cmd=ocr_cmd)  # noqa: E731
     actions_map = (
         parse_glyph_actions(glyph_actions)
@@ -264,11 +274,16 @@ def process(
                 attach_glyphs = [g for g in glyphs if actions_map.get(g.kind) == "attach-existing"]
                 draft_glyphs = [g for g in glyphs if actions_map.get(g.kind) == "email-draft"]
                 blocks = [
-                    (g, ocr_bracket_rows(page, rows, g.row, g.end_row, ocr_fn=ocr_fn))
+                    (
+                        g,
+                        []
+                        if ocr_off
+                        else ocr_bracket_rows(page, rows, g.row, g.end_row, ocr_fn=ocr_fn),
+                    )
                     for g in glyphs
                     if g.end_row is not None and actions_map.get(g.kind) == "block-time"
                 ]
-                if ocr_glyph is not None:
+                if ocr_glyph is not None and not ocr_off:
                     entries = ocr_page(
                         page, glyph_kind=ocr_glyph, ocr_fn=ocr_fn, rows=rows, glyphs=glyphs
                     )
@@ -330,10 +345,13 @@ def process(
                 if cfg.enabled:
                     page = doc[day_page.page]
                     for g in draft_glyphs:
-                        try:
-                            text = ocr_row(page, g.row, ocr_fn)
-                        except Exception:
+                        if ocr_off:
                             text = ""
+                        else:
+                            try:
+                                text = ocr_row(page, g.row, ocr_fn)
+                            except Exception:
+                                text = ""
                         if append_envelope_draft(
                             cfg,
                             [text] if text else [],

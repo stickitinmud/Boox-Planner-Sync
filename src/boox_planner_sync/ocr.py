@@ -8,6 +8,11 @@ crop on stdin and printing text on stdout, so a better handwriting
 engine can be swapped in without code changes. OCR is best-effort:
 a missing/failing command logs to stderr and yields None, never
 crashing the pipeline -- the handwriting extract is still emitted.
+
+OCR can be switched off entirely (``BPS_OCR=off``, or equivalently
+``BPS_OCR_CMD=off``/``none``): no engine is invoked and no crop is
+rendered; glyphs, extracts and ICS files are still emitted, with
+generic titles where OCR would have supplied one.
 """
 
 from __future__ import annotations
@@ -31,6 +36,26 @@ from .glyphs import (
 )
 
 DEFAULT_OCR_CMD = "tesseract stdin stdout --psm 8"
+OCR_OFF_VALUES = frozenset({"off", "none", "false", "no", "0", "disabled"})
+OCR_ON_VALUES = frozenset({"on", "true", "yes", "1", "enabled"})
+
+
+def ocr_disabled(cmd: str | None = None, env=None) -> bool:
+    """True when OCR is switched off via BPS_OCR or BPS_OCR_CMD.
+
+    ``BPS_OCR=off`` (also none/false/no/0/disabled) disables OCR, as
+    does ``BPS_OCR_CMD=off``/``none`` (passed as *cmd* or in the
+    environment). Any off value wins, so a stray ``BPS_OCR=on`` cannot
+    resurrect an engine the command setting turned off.
+    """
+    env = os.environ if env is None else env
+    switch = (env.get("BPS_OCR") or "").strip().lower()
+    if switch in OCR_OFF_VALUES:
+        return True
+    command = cmd if cmd is not None else env.get("BPS_OCR_CMD")
+    return (command or "").strip().lower() in OCR_OFF_VALUES
+
+
 OCR_DPI = 300
 # Writing block width right of the time label. On the owner's planner the
 # label ends at x~65 and entries run to x~145; +105pt covers the block
@@ -57,7 +82,13 @@ class OcrEntry:
 
 
 def default_ocr(png: bytes, cmd: str | None = None) -> str | None:
-    """Run the configured OCR command over *png*; None on any failure."""
+    """Run the configured OCR command over *png*; None on any failure.
+
+    Returns None without invoking anything when OCR is switched off
+    (BPS_OCR=off or BPS_OCR_CMD=off/none).
+    """
+    if ocr_disabled(cmd=cmd):
+        return None
     command = cmd or os.environ.get("BPS_OCR_CMD") or DEFAULT_OCR_CMD
     try:
         argv = shlex.split(command)
@@ -122,7 +153,13 @@ def tight_block_rect(page: pymupdf.Page, row: HourRow) -> pymupdf.Rect:
 
 
 def ocr_row(page: pymupdf.Page, row: HourRow, ocr_fn: OcrFn | None = None) -> str | None:
-    """Render *row*'s block at 300 dpi and OCR it; None if unavailable."""
+    """Render *row*'s block at 300 dpi and OCR it; None if unavailable.
+
+    With no injected *ocr_fn* and OCR switched off, returns None
+    before rendering anything.
+    """
+    if ocr_fn is None and ocr_disabled():
+        return None
     clip = tight_block_rect(page, row)
     if clip.is_empty:
         return None

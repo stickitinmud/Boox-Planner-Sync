@@ -21,7 +21,7 @@ import pymupdf
 
 from . import __version__
 from .glyphs import configured_ocr_glyph, page_glyphs, parse_time_labels
-from .ocr import ocr_page
+from .ocr import ocr_disabled, ocr_page
 from .pagemap import derive_page_map
 from .pipeline import process
 from .state import State
@@ -110,6 +110,9 @@ def main(argv: list[str] | None = None) -> int:
                 print("no margin glyphs detected")
             for glyph in glyphs:
                 print(f"  {glyph.kind} at {glyph.row.display}")
+            if ocr_disabled():
+                print("OCR is disabled (BPS_OCR=off / BPS_OCR_CMD=off); glyphs only")
+                return 0
             for entry in ocr_page(page, rows=rows, glyphs=glyphs):
                 if entry.line:
                     print(f"OCR {entry.line}")

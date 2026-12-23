@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Protocol, TypeVar
 
 from .email_delivery import SmtpConfig, SmtpFactory, deliver_days
+from .ocr import OCR_OFF_VALUES, OCR_ON_VALUES, ocr_disabled
 from .pipeline import RunResult, process
 from .state import State
 
@@ -73,6 +74,7 @@ class Config:
     poll_interval: int = 120
     stability_wait: int = 30
     ocr_cmd: str | None = None  # BPS_OCR_CMD; None = tesseract default
+    ocr_enabled: bool = True  # BPS_OCR=off (or BPS_OCR_CMD=off/none) disables OCR
     glyph_ocr: str | None = None  # BPS_GLYPH_OCR; None = plus
     webdav_retries: int = 3  # BPS_WEBDAV_RETRIES; retries after 1st attempt
     log_format: str = "text"  # BPS_LOG_FORMAT; text | json
@@ -156,6 +158,10 @@ class Config:
         stability_wait = parse_int("BPS_STABILITY_WAIT", 30, minimum=0)
         webdav_retries = parse_int("BPS_WEBDAV_RETRIES", 3, minimum=0)
 
+        ocr_switch = (env.get("BPS_OCR") or "").strip().lower()
+        if ocr_switch and ocr_switch not in OCR_OFF_VALUES | OCR_ON_VALUES:
+            errors.append("BPS_OCR must be on or off (got " + repr(ocr_switch) + ")")
+
         log_format = (env.get("BPS_LOG_FORMAT") or "text").strip().lower()
         if log_format not in LOG_FORMATS:
             errors.append(
@@ -177,6 +183,7 @@ class Config:
             poll_interval=poll_interval,
             stability_wait=stability_wait,
             ocr_cmd=env.get("BPS_OCR_CMD") or None,
+            ocr_enabled=not ocr_disabled(env=env),
             glyph_ocr=env.get("BPS_GLYPH_OCR") or None,
             webdav_retries=webdav_retries,
             log_format=log_format,
@@ -362,6 +369,7 @@ class Poller:
             self.state,
             extract_base_url=self.config.extract_base_url,
             ocr_cmd=self.config.ocr_cmd,
+            ocr_enabled=self.config.ocr_enabled,
             glyph_ocr=self.config.glyph_ocr,
         )
         for day in result.days:

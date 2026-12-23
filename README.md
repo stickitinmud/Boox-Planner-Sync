@@ -102,7 +102,11 @@ TrOCR (`pip install -e ".[trocr]"`, then
 `BPS_OCR_CMD=".venv/bin/python scripts/trocr_ocr.py"`; first run
 downloads the model). OCR is best-effort: a
 missing/failing engine logs to stderr and the extract/ICS are still
-emitted, just without OCR text.
+emitted, just without OCR text. OCR can also be switched off
+entirely with `BPS_OCR=off` (or `BPS_OCR_CMD=off`/`none`): no engine
+is invoked and no crop rendered, so polls stay fast; glyphs,
+extracts and timed/session ICS are still emitted, block events keep
+their generic title, and no OCR txt is written.
 
 Calibrate against a real page without touching sync state:
 

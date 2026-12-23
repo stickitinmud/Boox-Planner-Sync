@@ -47,6 +47,15 @@ mailbox.
   unit-tested with a fake SMTP server; not yet verified end to end
   against a real mailbox/calendar client.
 
+## OCR speed
+
+- TrOCR daemon/cache: `scripts/trocr_ocr.py` currently loads the
+  model on every invocation (once per OCR'd row), which dominates
+  poll time. A small long-lived daemon (or a batch mode OCR'ing all
+  rows of a poll in one process) would load the model once and
+  answer over a socket/stdin. Until then, `BPS_OCR=off` skips OCR
+  entirely when titles are not needed.
+
 ## Next: make it automatic
 
 - Always-on service (systemd unit/timer) on a machine that stays

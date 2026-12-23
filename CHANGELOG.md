@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- All page types/sections recognised (`sections.py`): cover, year,
+  quarter, month, week, day, reflect, notes, notes-index, numbered
+  notes - derived from printed headings/links, reference planner
+  1,283/1,283 classified. Box/circle around date cells on an
+  overview page emits a multi-day range ICS; reflect section ink
+  (grateful-for/best-thing/daily-log) and notes-index title ink
+  (linked to its Note N page) recorded in manifest/state; changed
+  overview/index/note pages emit page extracts. DESIGN.md added.
+
 - Page zones (`zones.py`): header/margin/schedule/top-priorities/
   mini-calendar on day pages, notes/reflect bodies, derived from
   printed headings/labels/checkboxes. Glyphs carry `zone` (+

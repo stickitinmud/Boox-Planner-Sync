@@ -28,9 +28,10 @@ from .glyphs import (
     stroke_rects,
     task_records,
 )
-from .ics import build_attach_ics, build_block_ics, build_ics, event_uid
+from .ics import build_attach_ics, build_block_ics, build_ics, build_range_ics, event_uid
 from .ocr import OcrFn, default_ocr, ocr_bracket_rows, ocr_disabled, ocr_page, ocr_row
 from .pagemap import PageMap, derive_page_map, planner_fingerprint
+from .sections import CALENDAR_KINDS, detect_date_ranges, index_records, reflect_records
 from .state import State
 from .zones import derive_zones
 
@@ -71,12 +72,27 @@ class DayResult:
     email_drafts_appended: int = 0
     # Record-only Top Priorities tasks for the day (see zones.py)
     tasks: list[dict] = field(default_factory=list)
+    reflect_sections: list[dict] = field(default_factory=list)
+
+
+@dataclass
+class PageResult:
+    """A changed non-day page: overview/index/note/cover."""
+
+    page: int  # 0-based
+    kind: str
+    meta: dict = field(default_factory=dict)
+    extract_path: Path | None = None
+    range_ics_paths: list[Path] = field(default_factory=list)
+    ranges: list[dict] = field(default_factory=list)
+    index_records: list[dict] = field(default_factory=list)
 
 
 @dataclass
 class RunResult:
     changed: list[int] = field(default_factory=list)
     days: list[DayResult] = field(default_factory=list)
+    pages: list[PageResult] = field(default_factory=list)
     unmapped_changed: list[int] = field(default_factory=list)
     initialized: bool = False
 
@@ -204,10 +220,13 @@ def process(
         result = RunResult(changed=changed)
 
         by_date: dict[date, list[int]] = {}
+        page_changed: list[int] = []
         for idx in changed:
             info = page_map.pages.get(idx)
-            if info is None or info.date is None:
+            if info is None or info.kind == "other":
                 result.unmapped_changed.append(idx)
+            elif info.date is None:
+                page_changed.append(idx)
             else:
                 by_date.setdefault(info.date, []).append(idx)
 
@@ -315,6 +334,11 @@ def process(
             day_state["extract"] = str(extract_rel)
             day_state["glyph_actions"] = glyph_records
             day_state["tasks"] = tasks
+            reflect_secs: list[dict] = []
+            for _p in day_pages:
+                if _p.kind == "reflect" and new_sigs[_p.page].ink_points > 0:
+                    reflect_secs = reflect_records(doc[_p.page])
+            day_state["reflect_sections"] = reflect_secs
             url = extract_url(extract_base_url, extract_rel)
             ics_text = build_ics(
                 d,
@@ -436,6 +460,7 @@ def process(
                     session_extract_paths=[s.extract_path for s in sessions],
                     email_drafts_appended=email_drafts_appended,
                     tasks=tasks,
+                    reflect_sections=reflect_secs,
                 )
             )
             state.record(
@@ -448,7 +473,58 @@ def process(
                     "ocr_lines": ocr_lines,
                     "glyph_actions": glyph_records,
                     "tasks": tasks,
+                    "reflect_sections": reflect_secs,
                     "sessions": session_records,
+                    "at": _now(),
+                }
+            )
+
+        # Non-day pages: overviews (boxed range -> multi-day ICS),
+        # notes index (title ink linked to note page), numbered notes.
+        for idx in page_changed:
+            info = page_map.pages[idx]
+            if not stroke_rects(doc[idx]):
+                continue  # pure erasure, one-way: keep prior outputs
+            extract_rel = Path("extracts") / "pages" / f"{info.kind}-{idx + 1:04d}.pdf"
+            extract_path = build_extract(doc, [idx], out_dir / extract_rel)
+            ranges: list[dict] = []
+            range_paths: list[Path] = []
+            if info.kind in CALENDAR_KINDS:
+                range_state = state.data.setdefault("ranges", {})
+                for rng in detect_date_ranges(doc[idx], page_map):
+                    key = f"{rng.start.isoformat()}_{rng.end.isoformat()}"
+                    seq = range_state.get(key, {}).get("sequence", -1) + 1
+                    range_state[key] = {"sequence": seq, "page": idx + 1, "page_kind": info.kind}
+                    ics_rel = Path("ics") / f"range-{key}.ics"
+                    ics_path = out_dir / ics_rel
+                    ics_path.parent.mkdir(parents=True, exist_ok=True)
+                    ics_path.write_text(
+                        build_range_ics(rng.start, rng.end, seq, extract_rel.name, info.kind)
+                    )
+                    range_paths.append(ics_path)
+                    ranges.append({**rng.record(idx, info.kind), "sequence": seq})
+            idx_records = index_records(doc[idx], idx) if info.kind == "notes-index" else []
+            if idx_records:
+                state.data.setdefault("notes_index", {})[str(idx + 1)] = idx_records
+            result.pages.append(
+                PageResult(
+                    page=idx,
+                    kind=info.kind,
+                    meta=dict(info.meta),
+                    extract_path=extract_path,
+                    range_ics_paths=range_paths,
+                    ranges=ranges,
+                    index_records=idx_records,
+                )
+            )
+            state.record(
+                {
+                    "event": "page",
+                    "page": idx + 1,
+                    "kind": info.kind,
+                    "meta": info.meta,
+                    "ranges": ranges,
+                    "index_records": idx_records,
                     "at": _now(),
                 }
             )
@@ -480,11 +556,23 @@ def _write_manifest(out_dir: Path, result: RunResult) -> None:
                 "ocr_lines": d.ocr_lines,
                 "glyph_actions": d.glyph_actions,
                 "tasks": d.tasks,
+                "reflect_sections": d.reflect_sections,
                 "timed_ics": [p.name for p in d.timed_ics_paths],
                 "sessions": [_session_record(s, out_dir) for s in d.sessions],
                 "email_drafts_appended": d.email_drafts_appended,
             }
             for d in result.days
+        ],
+        "pages": [
+            {
+                "page": p.page + 1,
+                "kind": p.kind,
+                "meta": p.meta,
+                "ranges": p.ranges,
+                "range_ics": [x.name for x in p.range_ics_paths],
+                "index_records": p.index_records,
+            }
+            for p in result.pages
         ],
     }
     out_dir.mkdir(parents=True, exist_ok=True)

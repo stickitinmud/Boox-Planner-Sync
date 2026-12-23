@@ -64,7 +64,9 @@ class PageMapError(ValueError):
 class PageInfo:
     page: int  # 0-based
     date: date | None
-    kind: str  # "day" | "notes" | "reflect" | "other"
+    kind: str  # day|notes|reflect|cover|year|quarter|month|week|
+    #            notes-index|note|other (see sections.py)
+    meta: dict = field(default_factory=dict)  # year/quarter/month/week/note_number...
 
 
 @dataclass
@@ -89,6 +91,7 @@ class PageMap:
                 str(p.page): {
                     "date": p.date.isoformat() if p.date else None,
                     "kind": p.kind,
+                    "meta": p.meta,
                 }
                 for p in self.pages.values()
             },
@@ -102,6 +105,7 @@ class PageMap:
                 page=int(num),
                 date=date.fromisoformat(info["date"]) if info["date"] else None,
                 kind=info["kind"],
+                meta=info.get("meta") or {},
             )
         return cls(fingerprint=data["fingerprint"], pages=pages)
 
@@ -254,5 +258,17 @@ def derive_page_map(doc: pymupdf.Document) -> PageMap:
                     f"({existing.date} and {d}); refusing to guess"
                 )
             pages[target] = PageInfo(page=target, date=d, kind=kind)
+
+    # 3. Everything else: cover/year/quarter/month/week overviews,
+    #    notes index and numbered note pages, from printed headings.
+    from .sections import classify_page
+
+    for i, text in enumerate(texts):
+        if pages[i].kind != "other":
+            continue
+        found = classify_page(text)
+        if found is not None:
+            kind, meta = found
+            pages[i] = PageInfo(page=i, date=None, kind=kind, meta=meta)
 
     return PageMap(fingerprint=planner_fingerprint(doc), pages=pages)

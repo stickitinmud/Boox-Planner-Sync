@@ -352,3 +352,40 @@ def build_attach_ics(
         lines.append(f"ATTACH:{extract_url}")
     lines += ["END:VEVENT", "END:VCALENDAR"]
     return "\r\n".join(_fold(line) for line in lines) + "\r\n"
+
+
+def range_event_uid(start: date, end: date) -> str:
+    return f"planner-range-{start.isoformat()}-{end.isoformat()}@{UID_DOMAIN}"
+
+
+def build_range_ics(
+    start: date,
+    end: date,
+    sequence: int,
+    extract_name: str,
+    page_kind: str,
+    now: datetime | None = None,
+) -> str:
+    """Multi-day all-day event from a boxed/circled date range.
+
+    DTEND is exclusive per RFC 5545, so it is the day after *end*.
+    """
+    now = now or datetime.now(UTC)
+    lines = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//boox-planner-sync//EN",
+        "METHOD:PUBLISH",
+        "BEGIN:VEVENT",
+        f"UID:{range_event_uid(start, end)}",
+        f"SEQUENCE:{sequence}",
+        f"DTSTAMP:{now.strftime('%Y%m%dT%H%M%SZ')}",
+        f"DTSTART;VALUE=DATE:{start.strftime('%Y%m%d')}",
+        f"DTEND;VALUE=DATE:{(end + timedelta(days=1)).strftime('%Y%m%d')}",
+        f"SUMMARY:{_escape(f'Planner block - {start.isoformat()} to {end.isoformat()}')}",
+        "DESCRIPTION:"
+        + _escape(f"Boxed/circled date range on {page_kind} page. Extract: {extract_name}"),
+        "END:VEVENT",
+        "END:VCALENDAR",
+    ]
+    return "\r\n".join(_fold(line) for line in lines) + "\r\n"

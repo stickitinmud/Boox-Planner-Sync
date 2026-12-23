@@ -385,6 +385,11 @@ class Poller:
                 if local is not None:
                     rel = local.relative_to(out_dir).as_posix()
                     self.client.upload(local, f"{self.config.output_path}/{rel}")
+        for page in result.pages:
+            for local in (page.extract_path, *page.range_ics_paths):
+                if local is not None:
+                    rel = local.relative_to(out_dir).as_posix()
+                    self.client.upload(local, f"{self.config.output_path}/{rel}")
         # Email delivery runs only after the upload succeeded, and is
         # best-effort: a failure is logged to stderr and must neither
         # fail the poll nor block the baseline/ETag advancing below.

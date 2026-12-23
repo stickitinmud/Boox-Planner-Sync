@@ -19,6 +19,12 @@ emits for each touched day:
   increments per revision, so re-sending updates the same event instead
   of duplicating it.
 
+All planner page types are recognised - year/quarter/month/week
+overviews (box/circle dates there for a multi-day event), day,
+reflect (grateful-for / best-thing / daily-log sections), notes,
+and the numbered notes index (a title beside number N links to the
+`Note N` page). See [DESIGN.md](DESIGN.md) for the full model.
+
 Sync is **one-way**: erasing ink never deletes or shrinks a calendar
 entry. Extracts live on the WebDAV server, not Google Drive.
 

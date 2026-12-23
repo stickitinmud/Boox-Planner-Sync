@@ -3,24 +3,32 @@
 Position = time. Glyph = action. Handwriting = content.
 
 A glyph is just an identifier drawn in the margin strip left of the
-time labels. The bracket is one glyph among several; nothing in the
-pipeline, session grouping, or calendar output is bracket-specific.
+time labels. The bracket is an **opening bracket `[`** drawn left of
+the schedule, caps pointing right toward the writing - not a closing
+bracket. It is one glyph among several; pipeline, session grouping
+and calendar output key off its `block-time` action, not its shape.
 Logic keys off the **action** a glyph is mapped to, never its kind:
 
 | Action | Meaning | Output |
 |---|---|---|
 | `ocr-create` | OCR that hour's block | per-day OCR txt + ICS description |
 | `block-time` | block start-end hours (glyph must carry an end row) | timed ICS appointment + session extract |
-| `attach-existing` | attach ink to existing meeting at that hour | attach-intent timed ICS stub |
+| `attach-existing` | attach ink to existing meeting at that hour | attach-intent timed ICS stub; **planned:** actual calendar lookup of that meeting (not implemented) |
 | `email-draft` | OCR block into an email draft | IMAP APPEND to Drafts, never sent |
-| `flag-followup` | flag for follow-up | manifest/state record |
-| `task-done` | Top Priorities item checked | task record `checked: true` |
+| `flag-followup` | flag for follow-up | manifest/state record only; no delivery (**planned**) |
+| `task-done` | Top Priorities item checked | task record `checked: true`; delivered via Google/CalDAV Tasks when configured |
 | `none` | ignore | record only |
 
 Default mapping: plus=`ocr-create`, minus=`attach-existing`,
 triangle=`flag-followup`, square=`none`, bracket=`block-time`,
 envelope=`email-draft`, box-around=`none` (rectangle around a
-whole row; record-only until remapped), checked-task=`task-done`. Remap any of them with
+whole row; record-only until remapped), checked-task=`task-done`.
+
+**TODO - currently do nothing useful:** square (`none`, recognised
+only), triangle (`flag-followup`, record-only, no delivery), and
+envelope (`email-draft` only if IMAP is configured; otherwise
+record-only). Their real actions are undecided/planned, not
+implemented behaviour to rely on. Remap any of them with
 `BPS_GLYPH_ACTIONS=kind=action,...` - e.g. `square=attach-existing`
 makes a square behave exactly like a minus.
 
@@ -75,9 +83,11 @@ glyphs -- no hardcoded coordinates. Every `Glyph` carries `zone`
 Top Priorities glyphs map to tasks: a hand check over a printed
 checkbox is `checked-task`; triangle/square in the zone mark that
 item. Plus/minus are not read in the task writing area (letters
-contain both). Each touched slot becomes a record-only task in
+contain both). Each touched slot becomes a task record in
 manifest/state (`item`, `checked`, `glyphs`, `has_ink`,
-`text: null`); task text OCR and any task backend come later.
+`text: null`), delivered to Google Tasks / CalDAV tasks when those
+adapters are configured. Task text OCR is **planned, not
+implemented** - titles stay generic while OCR is off.
 Annotation ink takes priority over printed lines/checkboxes: the
 printed box is the task anchor, never a competing glyph.
 

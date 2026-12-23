@@ -1,33 +1,47 @@
 # boox-planner-sync
 
 Turn handwriting in a hyperlinked PDF planner on a BOOX tablet into
-per-day calendar events.
+per-day calendar events, extracts and tasks.
 
-You write in the planner, exit the file, the BOOX syncs it to the WebDAV server
-(WebDAV). This tool notices the change, works out **which pages changed**
-since the last sync, groups them by the date printed on the page (never
-the sync date — backfilling Tuesday on Friday files under Tuesday), and
-emits for each touched day:
+You write in the planner and exit the file; the BOOX syncs it to a
+WebDAV server. This tool polls that folder, works out **which pages
+changed** since the last sync, groups them by the date printed on
+the page (never the sync date - backfilling Tuesday on Friday files
+under Tuesday), and emits for each touched day:
 
-- a small flattened extract PDF (`extracts/YYYY/MM/YYYY-MM-DD.pdf`)
-  containing that day's inked pages (day + notes + reflect), and
-- OCR text (`ocr/YYYY/MM/YYYY-MM-DD.txt`, lines `1:00 PM text` (12-hour)) for hour
-  blocks gated by a margin glyph (see below), also included in the ICS
-  description, and
-- an all-day calendar event (`ics/YYYY-MM-DD.ics`) with a deterministic
-  UID (`planner-YYYY-MM-DD@boox-planner-sync`) and a SEQUENCE that
-  increments per revision, so re-sending updates the same event instead
-  of duplicating it.
+- a small flattened extract PDF of that day's inked pages (day +
+  notes + reflect), under `Extracts/<planner-stem>/extracts/YYYY/MM/`
+  in multi-planner/folder mode,
+- an all-day calendar event (`ics/YYYY-MM-DD.ics`) with a
+  deterministic UID (`planner-YYYY-MM-DD@boox-planner-sync`) and a
+  SEQUENCE that increments per revision, so re-sending updates the
+  same event instead of duplicating it,
+- timed ICS events for bracketed hour blocks (see glyphs below),
+- and, only when the matching adapter is configured, delivery by
+  email (ICS + extract PDF attached), Google Calendar / Google
+  Tasks, or CalDAV tasks. Nothing is delivered anywhere by default;
+  unconfigured adapters are skipped and failed deliveries queue in
+  an outbox for the next poll.
+
+OCR text (`ocr/YYYY/MM/YYYY-MM-DD.txt`) is produced only for hour
+blocks gated by the OCR glyph **and** only when OCR is enabled
+(`BPS_OCR=off` disables it entirely: no engine calls, generic event
+titles, everything else still happens).
 
 All planner page types are recognised - year/quarter/month/week
 overviews (box/circle dates there for a multi-day event), day,
 reflect (grateful-for / best-thing / daily-log sections), notes,
 and the numbered notes index (a title beside number N links to the
-`Note N` page). See [DESIGN.md](DESIGN.md) for the full model.
+`Note N` page). Breadcrumb and months-on-side (MOS, incl. dailycal)
+layouts are both mapped. See [DESIGN.md](DESIGN.md) for the full
+model.
 
 Erasing part of a day's ink reprocesses the day; erasing **all** ink
-never deletes the existing entry. Extracts live on the WebDAV server,
-not Google Drive.
+never deletes the existing entry. Extracts live on the WebDAV
+server, not Google Drive. Duplicate output names are allowed:
+distinct outputs wanting the same filename get Windows-style
+` (1)`, ` (2)` suffixes; a later revision of the same day
+overwrites its own previous output.
 
 ## The planner
 
@@ -40,27 +54,29 @@ configuration, not the author.) Grab a planner PDF from that repo's
 releases, put it on your BOOX, and point the BOOX's WebDAV sync at a
 WebDAV folder so exiting the file uploads the annotated PDF. The
 page map is derived from the file itself, so variants and years can be
-swapped without reconfiguring this tool.
+swapped without reconfiguring this tool. A planner filename
+containing `ampm` is a 12-hour planner: displayed times are always
+12-hour for it, never 24-hour (filenames/UIDs keep HHMM identity).
 
 ## Design decisions
 
 - **Hot-swappable planners.** No page numbers are hardcoded. The
-  page→(date, type) map is derived from each planner file itself: day
-  pages from the printed date in the text layer, notes/reflect pages
-  from the hyperlink destinations on each day page. The map is validated
-  (duplicate dates or ambiguous links are refused, not guessed) and
-  cached in the state file, keyed by a template fingerprint (page texts
-  + link structure — stable as handwriting accumulates). Swap planner
-  variant or year and a fresh map is derived automatically.
+  page-to-(date, type) map is derived from each planner file itself:
+  day pages from the printed date/headings in the text layer,
+  notes/reflect pages from the hyperlink destinations and section
+  position. Duplicated (date, kind) pages are tolerated and resolved
+  by section position, not refused. The map is cached in the state
+  file, keyed by a template fingerprint. Swap planner variant or
+  year and a fresh map is derived automatically; a clean new file
+  emits nothing, ink already in it is caught up.
 - **Semantic page diff.** BOOX may rewrite the whole PDF on exit, so
   byte hashes are useless. Each page is signatured by its annotation
   geometry/ink vertices *and* a low-resolution grayscale render hash;
-  either changing marks the page changed. This catches ink stored as
-  annotations and ink flattened into the content stream.
-- **Boring trigger.** A WebDAV poller checks the planner file's ETag,
-  waits for it to be stable (not mid-upload), downloads, processes,
-  uploads outputs, and only then records the new ETag. Failures leave
-  state untouched and retry next poll. No webhooks, no server admin
+  either changing marks the page changed.
+- **Boring trigger.** A WebDAV poller checks planner ETags, waits
+  for stability (not mid-upload), downloads, processes, uploads
+  outputs, and only then records the new ETag. Failures leave state
+  untouched and retry next poll. No webhooks, no server admin
   rights needed.
 - **Flattened extracts.** Pages are rendered to grayscale images in a
   fresh PDF: small, no planner vector resources, no proprietary
@@ -77,10 +93,10 @@ glyph in the margin strip left of a time label:
 |---|---|---|---|
 | plus `+` | narrow-tall stroke crossing a wide-short stroke | `ocr-create` | implemented: that hour's handwritten block is cropped (300 dpi) and OCR'd; rows without the OCR glyph are never OCR'd |
 | minus `-` | one wide-short stroke | `attach-existing` | timed attach-intent ICS (`-attach.ics`, `X-PLANNER-INTENT:attach-existing`) for the existing meeting at that hour; calendar lookup itself is a stub, no Outlook yet |
-| bracket `]` | tall vertical stroke spanning hours, optional horizontal caps top/bottom | `block-time` | timed ICS event blocking start-end hours (snapped to rows), alongside the all-day event; bracketed writing is OCR'd best-effort, first line becomes the event title, rest the description, failure keeps a generic summary |
-| envelope | rectangle with a descending triangle flap | `email-draft` | that hour's block is OCR'd into an email draft via IMAP APPEND to Drafts (off unless `BPS_IMAP_*` set, never auto-sent; future hour noted as scheduled-send for review) |
-| triangle `△` | point-up triangle: two diagonals + base, a chevron over a base, or one closed stroke | `flag-followup` | record-only: noted in the manifest/state as a follow-up flag for that hour |
-| square `□` | one compact, roughly square stroke | `none` | recognised, no action |
+| bracket `[` | opening bracket drawn in the margin left of the schedule: tall vertical stroke spanning the hours, optional short horizontal caps top/bottom pointing right, toward the writing | `block-time` | timed ICS event blocking start-end hours (snapped to rows), alongside the all-day event; bracketed writing is OCR'd best-effort when OCR is enabled (first line = title, rest = description); with OCR off or on failure the title stays generic |
+| envelope | rectangle with a descending triangle flap | `email-draft` (TODO: does nothing unless IMAP configured) | that hour's block is OCR'd into an email draft via IMAP APPEND to Drafts (off unless `BPS_IMAP_*` set, never auto-sent; future hour noted as scheduled-send for review) |
+| triangle `△` | point-up triangle: two diagonals + base, a chevron over a base, or one closed stroke | `flag-followup` (TODO: does nothing yet) | record-only: noted in the manifest/state as a follow-up flag for that hour |
+| square `□` | one compact, roughly square stroke | `none` (TODO: does nothing yet) | recognised, no action |
 
 A bracket is also a session boundary: notes/reflect pages touched in the same sync are attached to a per-bracket session extract (`extracts/YYYY/MM/YYYY-MM-DD-HHMM.pdf`). Multiple brackets per day each get a timed event and session extract; identical spans dedupe, overlapping/nested spans are all recorded.
 
@@ -102,21 +118,23 @@ zone, or a hand check drawn over the printed checkbox
 (`checked-task`, action `task-done`) makes it a task record in
 `manifest.json`/state: `{"item": 2, "zone": "top-priorities",
 "checked": true, "glyphs": ["checked-task"], "has_ink": true,
-"text": null}`. Record-only for now -- no task backend yet, and
-task text OCR is a later step (OCR stays off until then). Empty
+"text": null}`. Delivered to Google Tasks (personal) / CalDAV tasks (work) when
+those adapters are configured; otherwise record-only. Task text
+OCR is a later step, so titles stay generic while OCR is off. Empty
 slots are not tasks.
 
 Glyph detection is stroke geometry, no OCR involved in telling glyphs
 apart. Every glyph found on a day page is recorded per day in
 `manifest.json` and the state file as
 `{"glyph": "triangle", "hour": "1:00 PM", "action": "flag-followup", "zone": "margin"}`
-(12-hour display). Minus/triangle produce these records only for now
--- no timed calendar event is created, uploaded or emailed yet
-(`build_timed_ics` in `ics.py` is the stub interface for that step).
+(12-hour display). Minus produces a timed attach-intent ICS stub (calendar lookup of
+the existing meeting is **planned, not implemented**); triangle
+is record-only.
 
 The glyph-to-action mapping is configurable via `BPS_GLYPH_ACTIONS`,
 e.g. `BPS_GLYPH_ACTIONS=plus=ocr-create,minus=attach-existing,triangle=flag-followup`
-(actions: `ocr-create`, `attach-existing`, `flag-followup`, `none`;
+(actions: `ocr-create`, `attach-existing`, `block-time`,
+`email-draft`, `flag-followup`, `task-done`, `none`;
 unknown entries warn and keep the default). Remapping `ocr-create`
 to another glyph moves the OCR gate to that glyph; mapping no glyph
 to `ocr-create` turns OCR off. The older `BPS_GLYPH_OCR=plus|minus|triangle|square`

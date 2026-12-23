@@ -216,8 +216,9 @@ path appended directly. Unset or empty means no link.
 Set `BPS_SMTP_HOST` and `BPS_EMAIL_TO` (plus `BPS_SMTP_PORT`,
 `BPS_SMTP_USER`, `BPS_SMTP_PASSWORD`, `BPS_SMTP_STARTTLS`,
 `BPS_EMAIL_FROM` as needed; see `.env.example`) and each touched day
-is also emailed after its upload succeeds: subject is the event
-summary, body carries the OCR lines and the extract link (when
+is also emailed after its upload succeeds: subject is
+`[boox-planner-sync]` + the event summary, body carries the OCR lines,
+the project tag with the event UID, and the extract link (when
 `BPS_EXTRACT_BASE_URL` is set), and the ICS is attached as a
 `text/calendar; method=REQUEST` invitation -- same UID/SEQUENCE as the
 uploaded file, so revisions update the same event -- with the extract
@@ -226,6 +227,15 @@ stderr and never fails the poll or blocks the baseline advancing; a
 missed email is not retried. Note a PDF attached to an email does not
 become an in-event attachment in Outlook/Google -- the event carries
 the extract filename and, with `BPS_EXTRACT_BASE_URL`, a link to it.
+
+Every emitted object is tagged `[boox-planner-sync]` with its UID
+(email subject/body/headers, ICS `DESCRIPTION`, task records), so test
+output is one search away from cleanup. For test delivery out of the
+inbox set `BPS_EMAIL_FOLDER=boox-test`: recipients are plus-addressed
+(`me+boox-test@example.com`) -- in Gmail, create a filter matching
+that address (or subject `[boox-planner-sync]`) with **Skip Inbox**
+and **Apply label** `boox-test`. If `BPS_IMAP_*` is also configured, a
+copy is APPENDed to that folder/label directly.
 
 **WARNING:** extracts can contain personal/reflect pages. Deliver to a
 **personal mailbox only -- never a work mailbox.** Work-mail delivery,

@@ -175,12 +175,12 @@ def test_draft_subject_body_and_planner_headers():
         row=row,
         now=datetime(2027, 1, 2, 15, 0),  # after the row: not scheduled
     )
-    assert msg["Subject"] == "Quarterly report"
+    assert msg["Subject"] == "[boox-planner-sync] Quarterly report"
     assert msg["X-Planner-Date"] == "2027-01-02"
     assert msg["X-Planner-Hour"] == "1:00 PM"
     assert msg["X-Planner-Scheduled-Send"] is None
     body = msg.get_body(("plain",)).get_content()
-    assert body == "Hi team,\nattached is the draft.\n"
+    assert body == "Hi team,\nattached is the draft.\n\n[boox-planner-sync] envelope draft\n"
     assert msg["From"] is None and msg["To"] is None  # user addresses it
 
 
@@ -209,10 +209,10 @@ def test_draft_past_or_exact_hour_is_not_scheduled():
 
 def test_draft_empty_and_single_line_and_header_injection():
     msg = build_email_draft([], planner_date=DAY, hour=9, now=datetime(2027, 1, 2, 10, 0))
-    assert msg["Subject"] == "Planner draft 2027-01-02 9:00 AM"
+    assert msg["Subject"] == "[boox-planner-sync] Planner draft 2027-01-02 9:00 AM"
 
     msg = build_email_draft(["  Only subject  "], planner_date=DAY, now=datetime(2027, 1, 2))
-    assert msg["Subject"] == "Only subject"
+    assert msg["Subject"] == "[boox-planner-sync] Only subject"
     assert msg["X-Planner-Hour"] is None
 
     msg = build_email_draft(
@@ -335,7 +335,7 @@ def test_append_draft_logs_in_appends_with_draft_flag_and_logs_out():
     _kind, mailbox, flags, _date_time, payload = appends[0]
     assert mailbox == "Drafts"
     assert flags == r"(\Draft)"
-    assert b"Subject: Quarterly report" in payload
+    assert b"Subject: [boox-planner-sync] Quarterly report" in payload
     assert b"X-Planner-Date: 2027-01-02" in payload
     assert b"\r\n" in payload  # RFC 822 line endings
     assert log[-1] == ("logout",)

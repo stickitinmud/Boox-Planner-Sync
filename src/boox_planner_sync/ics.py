@@ -13,6 +13,17 @@ from typing import Protocol
 
 UID_DOMAIN = "boox-planner-sync"
 
+#: Project tag stamped on every emitted object (email subject/body,
+#: ICS DESCRIPTION, task records) so test output is one search away
+#: from cleanup in any mailbox/calendar.
+PROJECT_TAG = "[boox-planner-sync]"
+
+
+def tag_line(uid: str) -> str:
+    """Cleanup tag + deterministic UID, e.g. for DESCRIPTION/body."""
+    return f"{PROJECT_TAG} UID: {uid}"
+
+
 #: Value of the X-PLANNER-INTENT property on a minus-glyph stub event:
 #: the ink/extract for that hour belongs on the meeting already in the
 #: calendar then, not on a new event.
@@ -115,6 +126,7 @@ def build_ics(
         description += f"\n{extract_url}"
     if ocr_lines:
         description += "\nOCR:\n" + "\n".join(ocr_lines)
+    description += "\n" + tag_line(event_uid(d))
     lines = [
         "BEGIN:VCALENDAR",
         "VERSION:2.0",
@@ -181,7 +193,11 @@ def build_timed_ics(
         f"DTSTART:{start.strftime('%Y%m%dT%H%M%S')}",
         f"DTEND:{end.strftime('%Y%m%dT%H%M%S')}",
         f"SUMMARY:{_escape(f'Planner {action} - {d.isoformat()} {display}')}",
-        f"DESCRIPTION:{_escape(f'Glyph action {action} at {display} (stub, not sent).')}",
+        "DESCRIPTION:"
+        + _escape(
+            f"Glyph action {action} at {display} (stub, not sent).\n"
+            + tag_line(timed_event_uid(d, hour, minute, action))
+        ),
         "END:VEVENT",
         "END:VCALENDAR",
     ]
@@ -224,6 +240,7 @@ def build_block_ics(
     extra = [line.strip() for line in description_lines or [] if line and line.strip()]
     if extra:
         description += "\n" + "\n".join(extra)
+    description += "\n" + tag_line(block_event_uid(d, start_hour, start_minute))
     lines = [
         "BEGIN:VCALENDAR",
         "VERSION:2.0",
@@ -331,6 +348,7 @@ def build_attach_ics(
     extra = [line.strip() for line in description_lines or [] if line and line.strip()]
     if extra:
         description += "\n" + "\n".join(extra)
+    description += "\n" + tag_line(attach_event_uid(d, start_hour, start_minute))
     lines = [
         "BEGIN:VCALENDAR",
         "VERSION:2.0",
@@ -384,7 +402,10 @@ def build_range_ics(
         f"DTEND;VALUE=DATE:{(end + timedelta(days=1)).strftime('%Y%m%d')}",
         f"SUMMARY:{_escape(f'Planner block - {start.isoformat()} to {end.isoformat()}')}",
         "DESCRIPTION:"
-        + _escape(f"Boxed/circled date range on {page_kind} page. Extract: {extract_name}"),
+        + _escape(
+            f"Boxed/circled date range on {page_kind} page. Extract: {extract_name}\n"
+            + tag_line(range_event_uid(start, end))
+        ),
         "END:VEVENT",
         "END:VCALENDAR",
     ]

@@ -37,6 +37,13 @@ if [ ! -f "$REPO_DIR/.env" ]; then
     exit 1
 fi
 
+# OCR default: if .env has no BPS_OCR/BPS_OCR_CMD setting, append
+# BPS_OCR=off -- polls stay fast (no model load) until OCR is wanted.
+if ! grep -q '^BPS_OCR' "$REPO_DIR/.env"; then
+    echo 'BPS_OCR=off' >> "$REPO_DIR/.env"
+    echo "Appended BPS_OCR=off to .env (remove it to enable OCR)."
+fi
+
 # State/work files live under the checkout (see the service unit).
 mkdir -p "$UNIT_DIR" "$REPO_DIR/state"
 

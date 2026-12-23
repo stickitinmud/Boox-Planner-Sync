@@ -92,7 +92,7 @@ def test_message_structure_and_attachments(tmp_path):
     assert msg["From"] == "planner@example.com"
     assert msg["To"] == "me@example.com"
     # Subject is the event summary.
-    assert msg["Subject"] == "Planner - 2027-01-03"
+    assert msg["Subject"] == "[boox-planner-sync] Planner - 2027-01-03"
 
     body = msg.get_body(("plain",)).get_content()
     assert "9:00 AM standup notes" in body
@@ -197,7 +197,7 @@ def test_send_uses_starttls_login_and_factory(tmp_path):
     assert ("starttls",) in log
     assert ("login", "planner@example.com", "placeholder") in log
     sent = [entry[1] for entry in log if entry[0] == "send"]
-    assert len(sent) == 1 and sent[0]["Subject"] == "Planner - 2027-01-03"
+    assert len(sent) == 1 and sent[0]["Subject"] == "[boox-planner-sync] Planner - 2027-01-03"
     assert log[-1] == ("close",)
 
 

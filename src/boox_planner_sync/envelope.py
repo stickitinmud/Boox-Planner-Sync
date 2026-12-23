@@ -314,7 +314,7 @@ def build_email_draft(
         msg["From"] = sender
     if recipient:
         msg["To"] = recipient
-    msg["Subject"] = subject
+    msg["Subject"] = f"[boox-planner-sync] {subject}"
     msg["Date"] = format_datetime(moment)
     msg["X-Planner-Date"] = planner_date.isoformat()
     if hour is not None:
@@ -322,6 +322,8 @@ def build_email_draft(
     if scheduled is not None:
         msg["X-Planner-Scheduled-Send"] = scheduled.isoformat()
     msg["X-Planner-Source"] = "envelope-glyph"
+    msg["X-Boox-Planner-Sync"] = "1"
+    body += ["", "[boox-planner-sync] envelope draft"]
     msg.set_content("\n".join(body) + ("\n" if body else ""))
     return msg
 

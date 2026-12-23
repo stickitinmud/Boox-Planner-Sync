@@ -14,6 +14,14 @@ uploaded extracts/ICS remain the record; a missed email is not retried).
 
 WARNING: extracts can contain personal/reflect pages. Deliver to a
 personal mailbox only -- never a work mailbox.
+
+Every message is tagged ``[boox-planner-sync]`` (subject, body and
+``X-Boox-Planner-Sync`` header, plus the event UID) so test mail is
+one search away from cleanup. ``BPS_EMAIL_FOLDER`` routes test mail
+out of the inbox: recipients without a plus-tag get
+``+<folder>`` inserted (``me+boox-test@example.com``) for a Gmail
+filter (label + Skip Inbox), and when ``BPS_IMAP_*`` is also
+configured a copy is APPENDed to that IMAP folder/label.
 """
 
 from __future__ import annotations
@@ -28,7 +36,7 @@ from email.utils import parseaddr
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .ics import build_ics, event_summary
+from .ics import PROJECT_TAG, build_ics, event_summary, event_uid, tag_line
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, avoids a cycle
     from .pipeline import DayResult
@@ -45,6 +53,22 @@ def _bare_address(value: str) -> str:
     return parseaddr(value)[1] or value.strip()
 
 
+def plus_address(address: str, folder: str) -> str:
+    """Insert ``+<folder>`` into an address for filter routing.
+
+    ``me@example.com`` + ``boox-test`` -> ``me+boox-test@example.com``.
+    Already plus-tagged or non-address values pass through unchanged;
+    folder is sanitised to address-safe characters.
+    """
+    tag = "".join(c if c.isalnum() or c in "-_" else "-" for c in folder.strip())
+    tag = tag.strip("-_")
+    bare = _bare_address(address)
+    local, sep, domain = bare.partition("@")
+    if not tag or not sep or "+" in local:
+        return address
+    return f"{local}+{tag}@{domain}"
+
+
 @dataclass
 class SmtpConfig:
     host: str | None = None
@@ -55,6 +79,7 @@ class SmtpConfig:
     email_from: str | None = None
     email_to: str | None = None  # one address, or comma-separated list
     extract_base_url: str | None = None
+    email_folder: str | None = None  # test-folder routing, see module doc
 
     @property
     def enabled(self) -> bool:
@@ -70,7 +95,10 @@ class SmtpConfig:
     def recipients(self) -> list[str]:
         if not self.email_to:
             return []
-        return [a.strip() for a in self.email_to.split(",") if a.strip()]
+        raw = [a.strip() for a in self.email_to.split(",") if a.strip()]
+        if not self.email_folder:
+            return raw
+        return [plus_address(a, self.email_folder) for a in raw]
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> SmtpConfig:
@@ -93,6 +121,7 @@ class SmtpConfig:
             email_from=get("BPS_EMAIL_FROM"),
             email_to=get("BPS_EMAIL_TO"),
             extract_base_url=get("BPS_EXTRACT_BASE_URL"),
+            email_folder=get("BPS_EMAIL_FOLDER"),
         )
 
 
@@ -133,11 +162,16 @@ def build_message(
     if url:
         body_lines += [f"Extract: {url}", ""]
     body_lines.append(f"Attached: {d.isoformat()}.ics (calendar invite) and {extract_name}.")
+    body_lines += ["", tag_line(event_uid(d))]
 
     msg = EmailMessage()
     msg["From"] = config.sender
     msg["To"] = ", ".join(config.recipients)
-    msg["Subject"] = event_summary(d)
+    msg["Subject"] = f"{PROJECT_TAG} {event_summary(d)}"
+    msg["X-Boox-Planner-Sync"] = "1"
+    msg["X-Planner-UID"] = event_uid(d)
+    if config.email_folder:
+        msg["X-Planner-Folder"] = config.email_folder
     msg.set_content("\n".join(body_lines) + "\n")
 
     ics_text = build_ics(
@@ -191,11 +225,32 @@ def send_message(
         smtp.send_message(msg)
 
 
+def _append_folder_copy(config: SmtpConfig, msg: EmailMessage, imap_factory=None) -> None:
+    """Best-effort IMAP APPEND copy to BPS_EMAIL_FOLDER (test folder).
+
+    Only when BPS_IMAP_* is configured; failures log and swallow --
+    the SMTP send already succeeded and stays the record.
+    """
+    if not config.email_folder:
+        return
+    try:
+        from dataclasses import replace
+
+        from .envelope import ImapConfig, append_draft
+
+        imap = ImapConfig.from_env()
+        if imap.enabled:
+            append_draft(replace(imap, folder=config.email_folder), msg, imap_factory)
+    except Exception as exc:  # folder copy must never fail delivery
+        print(f"email folder append failed: {exc}", file=sys.stderr)
+
+
 def deliver_day(
     config: SmtpConfig,
     day: DayResult,
     smtp_factory: SmtpFactory | None = None,
     extract_base_url: str | None = None,
+    imap_factory=None,
 ) -> bool:
     """Email one day. Returns False (sending nothing) when disabled.
 
@@ -204,11 +259,9 @@ def deliver_day(
     """
     if not config.enabled or day.skipped_erasure:
         return False
-    send_message(
-        config,
-        build_message(config, day, extract_base_url=extract_base_url),
-        smtp_factory=smtp_factory,
-    )
+    msg = build_message(config, day, extract_base_url=extract_base_url)
+    send_message(config, msg, smtp_factory=smtp_factory)
+    _append_folder_copy(config, msg, imap_factory)
     return True
 
 
@@ -217,6 +270,7 @@ def deliver_days(
     days: list[DayResult],
     smtp_factory: SmtpFactory | None = None,
     extract_base_url: str | None = None,
+    imap_factory=None,
 ) -> int:
     """Email every touched day, best-effort. Returns how many were sent.
 
@@ -234,6 +288,7 @@ def deliver_days(
                 day,
                 smtp_factory=smtp_factory,
                 extract_base_url=extract_base_url,
+                imap_factory=imap_factory,
             ):
                 sent += 1
         except Exception as exc:  # email must never fail the poll

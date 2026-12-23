@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Project tagging + test-folder routing: every email/ICS/task record
+  carries `[boox-planner-sync]` + UID; `BPS_EMAIL_FOLDER` plus-addresses
+  recipients for a Gmail label/Skip-Inbox filter and APPENDs a copy via
+  IMAP when configured. `deploy/install.sh` defaults `BPS_OCR=off`.
+
 - Multi-line bullet-journal items: a glyph drawn tall beside a
   two-line task/note spans both lines (glyph height = item extent),
   one merged record with `items`/`line_span`/`extent`.

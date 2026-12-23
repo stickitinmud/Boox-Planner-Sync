@@ -1358,6 +1358,8 @@ def task_records(rects, glyphs, page_zones, actions) -> list[dict]:
             "actions": [actions.get(g.kind, "none") for g in item_glyphs],
             "has_ink": has_ink,
             "text": None,
+            "tag": "[boox-planner-sync]",
+            "source": "boox-planner-sync",
         }
         extents = [g.extent for g in item_glyphs if g.extent is not None]
         if extents:

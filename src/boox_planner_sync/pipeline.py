@@ -7,7 +7,9 @@ leaving the default personal route -- the same deterministic UIDs are
 cancelled on the old route and created/updated on the new one, so the
 entry moves instead of duplicating. Erasing ALL ink is the one
 exception: it never deletes the existing entry (a blank page is not an
-explicit delete instruction), and the skip is recorded.
+explicit delete instruction), and the skip is recorded. A blank
+touched/erased day with zero ink and no prior emitted entry creates
+no entry at all; revision/cancel handling applies only with a prior.
 
 Hot-swap / first registration: historical ink is NEVER emitted by
 default. When the planner template fingerprint changes against an
@@ -618,6 +620,27 @@ def _page_routing_kinds(doc, day_pages, kind: str) -> list[str]:
     return []
 
 
+def _page_has_ink(page, sig=None) -> bool:
+    """True when a page carries actual ink, not merely an annotation.
+
+    A touched-but-blank page (empty Ink annotation, annotation
+    metadata/content change, ink added and erased leaving an empty
+    carrier) has zero ink vertices and must not create an entry.
+    BOOX ink is Stamp annotations with no /Vertices, so a Stamp
+    carrier counts even when its appearance stream yields no
+    recovered points. Shape annotations (Square/Circle/Polygon/
+    PolyLine/Line, e.g. a boxed date range) likewise carry their
+    geometry in the rect, not vertices. Empty Ink and Text carriers
+    do not count.
+    """
+    if sig is not None and sig.ink_points > 0:
+        return True
+    if any(stroke_polylines(page)):
+        return True
+    shape_types = {"Stamp", "Square", "Circle", "Polygon", "PolyLine", "Line"}
+    return any((annot.type or (None, ""))[1] in shape_types for annot in page.annots() or [])
+
+
 def _baseline_day_info(
     base_doc, page_map, baseline_sigs, actions_map, force_work=False, fallback_rows=None
 ) -> dict:
@@ -876,7 +899,7 @@ def process(
             # BOOX model); flattened ink cannot be told from the
             # printed template without a same-template baseline.
             ink_pages = {
-                i for i, sig in enumerate(new_sigs) if sig.ink_points > 0 or stroke_rects(doc[i])
+                i for i, sig in enumerate(new_sigs) if _page_has_ink(doc[i], sig)
             }
             if not allow_backfill:
                 suppressed_dates = {
@@ -933,8 +956,20 @@ def process(
         # run. Baseline/ETag stay put, so it retries (queued) until
         # the operator explicitly raises the cap / opts into
         # backfill. Non-day pages count too: a notes-index flood is
-        # still a flood.
-        emit_units = len(by_date) + len(page_changed)
+        # still a flood. Blank touched/erased pages with no prior
+        # entry emit nothing (see day loop), so they do not count.
+        def _blank_no_prior_day(d: date) -> bool:
+            if state.peek_day(d.isoformat()).get("sequence", -1) >= 0:
+                return False
+            if d.isoformat() in baseline_day_info:
+                return False
+            return not any(
+                _page_has_ink(doc[p.page], new_sigs[p.page]) for p in page_map.by_date(d)
+            )
+
+        emit_units = sum(1 for d in by_date if not _blank_no_prior_day(d)) + sum(
+            1 for idx in page_changed if _page_has_ink(doc[idx], new_sigs[idx])
+        )
         if emit_units > max_days_per_run:
             raise FloodGuardError(emit_units, max_days_per_run)
         if swapped:
@@ -983,9 +1018,33 @@ def process(
             # route below if routing changed. Only erasing ALL ink
             # keeps the existing entry untouched.
             erasure_revision = not gained and ink_now < max(ink_before, day_state["ink_points"])
-            has_ink_now = ink_now > 0 or any(stroke_rects(doc[p.page]) for p in day_pages)
-            if erasure_revision and not has_ink_now:
+            has_ink_now = any(_page_has_ink(doc[p.page], new_sigs[p.page]) for p in day_pages)
+            if not has_ink_now:
+                # Blank touched/erased day: zero ink creates no new
+                # entry. A revision/cancel path exists only when a
+                # prior entry was actually emitted (state SEQUENCE,
+                # or an explicit baseline assumed emitted); ink that
+                # was merely adopted as baseline was never emitted,
+                # so erasing it is a silent no-op, not a conflict.
+                prior_entry = (
+                    day_state.get("sequence", -1) >= 0 or d.isoformat() in baseline_day_info
+                )
+                if not prior_entry:
+                    state.record(
+                        {
+                            "event": "blank_touched_ignored",
+                            "date": d.isoformat(),
+                            "pages": [p + 1 for p in by_date[d]],
+                            "at": _now(),
+                        }
+                    )
+                    continue
                 # All ink erased: never delete the existing entry.
+                prior_source = (
+                    day_state
+                    if day_state.get("sequence", -1) >= 0
+                    else baseline_day_info.get(d.isoformat(), {})
+                )
                 result.days.append(
                     DayResult(
                         date=d,
@@ -995,9 +1054,9 @@ def process(
                         ics_path=None,
                         sequence=day_state["sequence"],
                         skipped_erasure=True,
-                        routes=list(day_state.get("routes") or ["personal"]),
-                        previous_routes=list(day_state.get("routes") or []),
-                        event_uids=[e["uid"] for e in _prior_events(day_state, d)],
+                        routes=list(prior_source.get("routes") or ["personal"]),
+                        previous_routes=list(prior_source.get("routes") or []),
+                        event_uids=[e["uid"] for e in _prior_events(prior_source, d)],
                         erasure_revision=True,
                         conflict=(
                             "all-ink-erased-entry-kept: full-ink rule keeps the "
@@ -1021,8 +1080,11 @@ def process(
                 # file, including ink with no vertices (rect/stamp).
                 include = [p for p in day_pages if p.page in ink_pages]
             else:
-                include = [p for p in day_pages if new_sigs[p.page].ink_points > 0] or [
-                    p for p in day_pages if p.page in by_date[d]
+                # Only ink-carrying pages: a blank touched sibling
+                # page is not extract material. has_ink_now above
+                # guarantees this is non-empty.
+                include = [
+                    p for p in day_pages if _page_has_ink(doc[p.page], new_sigs[p.page])
                 ]
             kinds = [p.kind for p in include]
             page_numbers = [p.page for p in include]
@@ -1520,8 +1582,8 @@ def process(
             info = page_map.pages.get(idx)
             kind = info.kind if info else "other"
             meta = dict(info.meta) if info else {}
-            if not stroke_rects(doc[idx]):
-                continue  # all ink erased: keep prior outputs (never delete)
+            if not _page_has_ink(doc[idx], new_sigs[idx]):
+                continue  # blank touched/erased: no new entry, keep prior outputs
             detected = detect_date_ranges(doc[idx], page_map) if kind in CALENDAR_KINDS else []
             # Indexed notes: a written date beside an index entry
             # (read via OCR when enabled) dates that entry; undated

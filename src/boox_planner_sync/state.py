@@ -155,6 +155,10 @@ class State:
             iso_date, {"sequence": -1, "ink_points": 0, "extract": None}
         )
 
+    def peek_day(self, iso_date: str) -> dict:
+        """Existing day state without creating an entry for a blank day."""
+        return dict((self._root.get("days") or {}).get(iso_date) or {})
+
     def record(self, entry: dict) -> None:
         self._root.setdefault("history", []).append(entry)
 

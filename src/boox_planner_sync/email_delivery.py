@@ -356,9 +356,16 @@ def build_message(
     from .provenance import as_provenance
 
     uid = _route_uid(day, route)
-    body_lines += ["", as_provenance(_route_provenance(day, route) or None, d).line()]
+    # Route provenance is the first extract page's provenance, and
+    # page_provenance lists every extract page including that first
+    # one -- emitting both duplicated the line. Dedupe exact lines,
+    # keeping per-page provenance for the remaining pages.
+    provenance_lines = [as_provenance(_route_provenance(day, route) or None, d).line()]
     for rec in _route_page_provenance(day, route):
-        body_lines.append(as_provenance(rec, d).line())
+        line = as_provenance(rec, d).line()
+        if line not in provenance_lines:
+            provenance_lines.append(line)
+    body_lines += ["", *provenance_lines]
     body_lines.append(tag_line(uid))
 
     msg = EmailMessage()

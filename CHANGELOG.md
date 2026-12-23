@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Blank touched pages, provenance dedupe.** A touched/erased
+  page with zero ink and no prior emitted entry creates no new
+  entry (no extract, ICS, or email); revision/cancel handling
+  applies only when a prior entry exists, and erasing ink that was
+  merely adopted as baseline is a silent no-op. Ink added and
+  deleted again before a poll nets back to the baseline signature
+  and emits nothing (regression-tested on 2027-02-23). Email body
+  no longer duplicates the first extract page's provenance line
+  (route provenance + per-page provenance overlap).
+
 - **Stroke-timestamp provenance, erasure conflict, touched-pages
   log.** Undated indexed notes (index entries and note pages) now
   prefer the ink annotation timestamp (`modDate`) over the sync

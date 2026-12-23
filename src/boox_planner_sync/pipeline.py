@@ -1,0 +1,232 @@
+"""Core pipeline: diff a planner against baseline, emit per-day extracts.
+
+One-way by design: erasing ink never deletes or shrinks a calendar entry.
+If a day's only change is ink removal, the existing extract/event are kept
+as-is and the skip is recorded in the manifest/history.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from datetime import date, datetime, timezone
+from pathlib import Path
+
+import pymupdf
+
+from .diff import PageSignature, changed_pages, document_signatures
+from .extract import build_extract
+from .ics import build_ics, event_uid
+from .ocr import OcrFn, default_ocr, ocr_page
+from .pagemap import PageMap, derive_page_map, planner_fingerprint
+from .state import State
+
+
+@dataclass
+class DayResult:
+    date: date
+    pages: list[int]  # 0-based planner pages included, logical order
+    kinds: list[str]
+    extract_path: Path | None
+    ics_path: Path | None
+    sequence: int
+    skipped_erasure: bool = False
+    ocr_path: Path | None = None
+    ocr_lines: list[str] = field(default_factory=list)
+
+
+@dataclass
+class RunResult:
+    changed: list[int] = field(default_factory=list)
+    days: list[DayResult] = field(default_factory=list)
+    unmapped_changed: list[int] = field(default_factory=list)
+    initialized: bool = False
+
+
+def _get_page_map(doc: pymupdf.Document, state: State) -> PageMap:
+    fingerprint = planner_fingerprint(doc)
+    cached = state.cached_page_map(fingerprint)
+    if cached is not None:
+        return cached
+    page_map = derive_page_map(doc)
+    state.store_page_map(page_map)
+    return page_map
+
+
+def process(
+    new_pdf: Path,
+    out_dir: Path,
+    state: State,
+    baseline_pdf: Path | None = None,
+    extract_base_url: str | None = None,
+    ocr_fn: OcrFn | None = None,
+    ocr_cmd: str | None = None,
+    glyph_ocr: str | None = None,
+) -> RunResult:
+    """Process *new_pdf* against the stored baseline (or *baseline_pdf*).
+
+    Writes extracts to ``out_dir/extracts/YYYY/MM/`` and ICS files to
+    ``out_dir/ics/``, plus a ``manifest.json`` describing the run.
+    Hour blocks gated by the configured margin glyph (default plus)
+    are OCR'd to ``out_dir/ocr/YYYY/MM/<date>.txt`` and into the ICS
+    description; rows without the glyph are never OCR'd. Advances
+    state only on success.
+    """
+    if ocr_fn is None and ocr_cmd is not None:
+        ocr_fn = lambda png: default_ocr(png, cmd=ocr_cmd)  # noqa: E731
+    out_dir = Path(out_dir)
+    doc = pymupdf.open(new_pdf)
+    try:
+        page_map = _get_page_map(doc, state)
+        new_sigs = document_signatures(doc)
+
+        baseline_sigs = state.baseline_signatures()
+        if baseline_pdf is not None:
+            with pymupdf.open(baseline_pdf) as base_doc:
+                baseline_sigs = document_signatures(base_doc)
+        if baseline_sigs is None:
+            # First run: adopt current file as baseline, emit nothing.
+            state.store_baseline(new_sigs)
+            state.record({"event": "initialized", "at": _now()})
+            state.save()
+            return RunResult(initialized=True)
+
+        changed = changed_pages(baseline_sigs, new_sigs)
+        result = RunResult(changed=changed)
+
+        by_date: dict[date, list[int]] = {}
+        for idx in changed:
+            info = page_map.pages.get(idx)
+            if info is None or info.date is None:
+                result.unmapped_changed.append(idx)
+            else:
+                by_date.setdefault(info.date, []).append(idx)
+
+        for d in sorted(by_date):
+            # Extract contains ALL of the day's mapped pages that carry ink
+            # now (day+notes+reflect), not only the ones changed this run,
+            # so the calendar attachment always shows the full day.
+            day_pages = page_map.by_date(d)
+            ink_now = sum(new_sigs[p.page].ink_points for p in day_pages)
+            ink_before = sum(baseline_sigs[p.page].ink_points for p in day_pages)
+            day_state = state.day(d.isoformat())
+
+            gained = any(
+                new_sigs[p.page].ink_points > baseline_sigs[p.page].ink_points
+                for p in day_pages
+            )
+            if not gained and ink_now < max(ink_before, day_state["ink_points"]):
+                # Pure erasure: one-way sync keeps the existing entry.
+                result.days.append(
+                    DayResult(
+                        date=d,
+                        pages=[],
+                        kinds=[],
+                        extract_path=None,
+                        ics_path=None,
+                        sequence=day_state["sequence"],
+                        skipped_erasure=True,
+                    )
+                )
+                state.record(
+                    {"event": "skipped_erasure", "date": d.isoformat(), "at": _now()}
+                )
+                continue
+
+            include = [
+                p for p in day_pages if new_sigs[p.page].ink_points > 0
+            ] or [p for p in day_pages if p.page in by_date[d]]
+            kinds = [p.kind for p in include]
+            page_numbers = [p.page for p in include]
+
+            extract_rel = Path("extracts") / f"{d:%Y}" / f"{d:%m}" / f"{d}.pdf"
+            extract_path = build_extract(doc, page_numbers, out_dir / extract_rel)
+
+            # Glyph-gated OCR on the schedule day page. Best-effort:
+            # unavailable OCR yields no txt, never a failed run.
+            ocr_lines: list[str] = []
+            ocr_path: Path | None = None
+            day_page = next((p for p in day_pages if p.kind == "day"), None)
+            if day_page is not None:
+                entries = ocr_page(
+                    doc[day_page.page], glyph_kind=glyph_ocr, ocr_fn=ocr_fn
+                )
+                ocr_lines = [e.line for e in entries if e.line]
+            if ocr_lines:
+                ocr_path = (
+                    out_dir / "ocr" / f"{d:%Y}" / f"{d:%m}" / f"{d}.txt"
+                )
+                ocr_path.parent.mkdir(parents=True, exist_ok=True)
+                ocr_path.write_text("\n".join(ocr_lines) + "\n")
+
+            day_state["sequence"] += 1
+            day_state["ink_points"] = ink_now
+            day_state["extract"] = str(extract_rel)
+            url = (
+                f"{extract_base_url.rstrip('/')}/{extract_rel.as_posix()}"
+                if extract_base_url
+                else None
+            )
+            ics_text = build_ics(
+                d, day_state["sequence"], extract_rel.name, kinds,
+                extract_url=url, ocr_lines=ocr_lines,
+            )
+            ics_path = out_dir / "ics" / f"{d}.ics"
+            ics_path.parent.mkdir(parents=True, exist_ok=True)
+            ics_path.write_text(ics_text)
+
+            result.days.append(
+                DayResult(
+                    date=d,
+                    pages=page_numbers,
+                    kinds=kinds,
+                    extract_path=extract_path,
+                    ics_path=ics_path,
+                    sequence=day_state["sequence"],
+                    ocr_path=ocr_path,
+                    ocr_lines=ocr_lines,
+                )
+            )
+            state.record(
+                {
+                    "event": "extract",
+                    "date": d.isoformat(),
+                    "uid": event_uid(d),
+                    "sequence": day_state["sequence"],
+                    "pages": [p + 1 for p in page_numbers],
+                    "ocr_lines": ocr_lines,
+                    "at": _now(),
+                }
+            )
+
+        state.store_baseline(new_sigs)
+        _write_manifest(out_dir, result)
+        state.save()
+        return result
+    finally:
+        doc.close()
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _write_manifest(out_dir: Path, result: RunResult) -> None:
+    manifest = {
+        "at": _now(),
+        "changed_pages": [p + 1 for p in result.changed],
+        "unmapped_changed_pages": [p + 1 for p in result.unmapped_changed],
+        "days": [
+            {
+                "date": d.date.isoformat(),
+                "pages": [p + 1 for p in d.pages],
+                "kinds": d.kinds,
+                "sequence": d.sequence,
+                "skipped_erasure": d.skipped_erasure,
+                "ocr_lines": d.ocr_lines,
+            }
+            for d in result.days
+        ],
+    }
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=1))

@@ -1,0 +1,182 @@
+"""Glyph-gated OCR of handwritten hour blocks.
+
+Only blocks whose row carries the configured glyph (default: plus in
+the left margin) are OCR'd; a row without the glyph is never sent to
+the OCR engine. The engine is an external command (``BPS_OCR_CMD``,
+default ``tesseract stdin stdout --psm 8``) receiving a 300 dpi PNG
+crop on stdin and printing text on stdout, so a better handwriting
+engine can be swapped in without code changes. OCR is best-effort:
+a missing/failing command logs to stderr and yields None, never
+crashing the pipeline -- the handwriting extract is still emitted.
+"""
+
+from __future__ import annotations
+
+import os
+import shlex
+import subprocess
+import sys
+from dataclasses import dataclass
+from typing import Callable
+
+import pymupdf
+
+from .glyphs import (
+    Glyph,
+    HourRow,
+    configured_ocr_glyph,
+    page_glyphs,
+    parse_time_labels,
+    stroke_rects,
+)
+
+DEFAULT_OCR_CMD = "tesseract stdin stdout --psm 8"
+OCR_DPI = 300
+# Writing block width right of the time label. On the owner's planner the
+# label ends at x~65 and entries run to x~145; +105pt covers the block
+# without reaching the neighbouring column.
+BLOCK_WIDTH = 105.0
+DESCENDER_ALLOWANCE = 6.0
+
+# Injectable for tests: PNG bytes in, recognised text (or None) out.
+OcrFn = Callable[[bytes], "str | None"]
+
+
+@dataclass
+class OcrEntry:
+    row: HourRow
+    glyph: Glyph
+    text: str | None  # None when OCR was unavailable/failed
+
+    @property
+    def line(self) -> str | None:
+        """``1:00 PM text`` (12-hour), or None if there is no text."""
+        if not self.text:
+            return None
+        return f"{self.row.display} {self.text}"
+
+
+def default_ocr(png: bytes, cmd: str | None = None) -> str | None:
+    """Run the configured OCR command over *png*; None on any failure."""
+    command = cmd or os.environ.get("BPS_OCR_CMD") or DEFAULT_OCR_CMD
+    try:
+        argv = shlex.split(command)
+    except ValueError as exc:
+        print(f"boox-planner-sync: bad BPS_OCR_CMD {command!r}: {exc}",
+              file=sys.stderr)
+        return None
+    if not argv:
+        print("boox-planner-sync: empty BPS_OCR_CMD", file=sys.stderr)
+        return None
+    try:
+        proc = subprocess.run(
+            argv, input=png, capture_output=True, timeout=120
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(
+            f"boox-planner-sync: OCR command {argv[0]!r} unavailable: {exc}",
+            file=sys.stderr,
+        )
+        return None
+    if proc.returncode != 0:
+        detail = proc.stderr.decode(errors="replace").strip()
+        print(
+            f"boox-planner-sync: OCR command {argv[0]!r} failed "
+            f"(exit {proc.returncode}){': ' + detail if detail else ''}",
+            file=sys.stderr,
+        )
+        return None
+    text = " ".join(proc.stdout.decode(errors="replace").split())
+    return text or None
+
+
+def block_rect(row: HourRow, page_rect: pymupdf.Rect) -> pymupdf.Rect:
+    """Crop rectangle for the handwritten block beside *row*."""
+    x0 = row.label_rect.x1 + 2
+    x1 = min(page_rect.x1, row.label_rect.x1 + BLOCK_WIDTH)
+    y0 = max(page_rect.y0, row.center_y - row.spacing / 2)
+    y1 = min(page_rect.y1, row.center_y + row.spacing / 2 + DESCENDER_ALLOWANCE)
+    return pymupdf.Rect(x0, y0, x1, y1)
+
+
+def tight_block_rect(page: pymupdf.Page, row: HourRow) -> pymupdf.Rect:
+    """Block crop tightened to the ink actually in the row.
+
+    Handwriting models resize the whole crop; a wide, mostly-empty
+    block squashes the writing. Union the stroke bounds whose centers
+    fall in the block, pad a little, fall back to the full block.
+    """
+    block = block_rect(row, page.rect)
+    ink = [
+        r for r in stroke_rects(page)
+        if block.x0 <= (r.x0 + r.x1) / 2 <= block.x1
+        and block.y0 <= (r.y0 + r.y1) / 2 <= block.y1
+    ]
+    if not ink:
+        return block
+    pad = 5.0
+    tight = pymupdf.Rect(
+        min(r.x0 for r in ink) - pad,
+        min(r.y0 for r in ink) - pad,
+        max(r.x1 for r in ink) + pad,
+        max(r.y1 for r in ink) + pad,
+    )
+    return tight & page.rect
+
+
+def ocr_row(
+    page: pymupdf.Page, row: HourRow, ocr_fn: OcrFn | None = None
+) -> str | None:
+    """Render *row*'s block at 300 dpi and OCR it; None if unavailable."""
+    clip = tight_block_rect(page, row)
+    if clip.is_empty:
+        return None
+    pix = page.get_pixmap(dpi=OCR_DPI, clip=clip, colorspace=pymupdf.csGRAY)
+    png = pix.tobytes("png")
+    if ocr_fn is not None:
+        try:
+            text = ocr_fn(png)
+        except Exception as exc:  # injected engines must not crash us
+            print(f"boox-planner-sync: OCR function failed: {exc}",
+                  file=sys.stderr)
+            return None
+    else:
+        text = default_ocr(png)
+    if text is None:
+        return None
+    return " ".join(str(text).split()) or None
+
+
+def ocr_page(
+    page: pymupdf.Page,
+    glyph_kind: str | None = None,
+    ocr_fn: OcrFn | None = None,
+    rows: list[HourRow] | None = None,
+    glyphs: list[Glyph] | None = None,
+) -> list[OcrEntry]:
+    """OCR every block on *page* gated by the configured glyph.
+
+    Rows without the glyph are not OCR'd at all. Entries keep
+    ``text=None`` when OCR was unavailable so callers can report why.
+    """
+    if glyph_kind is None:
+        glyph_kind = configured_ocr_glyph()
+    if rows is None:
+        rows = parse_time_labels(page)
+    if glyphs is None:
+        glyphs = page_glyphs(page, rows)
+    entries = []
+    seen_rows: set[tuple[int, int]] = set()
+    for glyph in glyphs:
+        if glyph.kind != glyph_kind:
+            continue
+        key = (glyph.row.hour, glyph.row.minute)
+        if key in seen_rows:
+            continue
+        seen_rows.add(key)
+        entries.append(
+            OcrEntry(row=glyph.row, glyph=glyph,
+                     text=ocr_row(page, glyph.row, ocr_fn))
+        )
+    entries.sort(key=lambda e: e.row.center_y)
+    return entries

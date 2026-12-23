@@ -1,0 +1,179 @@
+# boox-planner-sync
+
+Turn handwriting in a hyperlinked PDF planner on a BOOX tablet into
+per-day calendar events.
+
+You write in the planner, exit the file, the BOOX syncs it to the WebDAV server
+(WebDAV). This tool notices the change, works out **which pages changed**
+since the last sync, groups them by the date printed on the page (never
+the sync date — backfilling Tuesday on Friday files under Tuesday), and
+emits for each touched day:
+
+- a small flattened extract PDF (`extracts/YYYY/MM/YYYY-MM-DD.pdf`)
+  containing that day's inked pages (day + notes + reflect), and
+- OCR text (`ocr/YYYY/MM/YYYY-MM-DD.txt`, lines `1:00 PM text` (12-hour)) for hour
+  blocks gated by a margin glyph (see below), also included in the ICS
+  description, and
+- an all-day calendar event (`ics/YYYY-MM-DD.ics`) with a deterministic
+  UID (`planner-YYYY-MM-DD@boox-planner-sync`) and a SEQUENCE that
+  increments per revision, so re-sending updates the same event instead
+  of duplicating it.
+
+Sync is **one-way**: erasing ink never deletes or shrinks a calendar
+entry. Extracts live on the WebDAV server, not Google Drive.
+
+## The planner
+
+This tool was built around the hyperlinked PDF planners from
+[kudrykv/latex-yearly-planner](https://github.com/kudrykv/latex-yearly-planner) -
+prebuilt PDFs for reMarkable 2, Supernote, Kindle Scribe and friends, in
+breadcrumb / months-on-side layouts, dotted or lined, Monday or Sunday
+start, AM/PM or 24-hour. (`ddvk` in some filenames is a device
+configuration, not the author.) Grab a planner PDF from that repo's
+releases, put it on your BOOX, and point the BOOX's WebDAV sync at a
+WebDAV folder so exiting the file uploads the annotated PDF. The
+page map is derived from the file itself, so variants and years can be
+swapped without reconfiguring this tool.
+
+## Design decisions
+
+- **Hot-swappable planners.** No page numbers are hardcoded. The
+  page→(date, type) map is derived from each planner file itself: day
+  pages from the printed date in the text layer, notes/reflect pages
+  from the hyperlink destinations on each day page. The map is validated
+  (duplicate dates or ambiguous links are refused, not guessed) and
+  cached in the state file, keyed by a template fingerprint (page texts
+  + link structure — stable as handwriting accumulates). Swap planner
+  variant or year and a fresh map is derived automatically.
+- **Semantic page diff.** BOOX may rewrite the whole PDF on exit, so
+  byte hashes are useless. Each page is signatured by its annotation
+  geometry/ink vertices *and* a low-resolution grayscale render hash;
+  either changing marks the page changed. This catches ink stored as
+  annotations and ink flattened into the content stream.
+- **Boring trigger.** A WebDAV poller checks the planner file's ETag,
+  waits for it to be stable (not mid-upload), downloads, processes,
+  uploads outputs, and only then records the new ETag. Failures leave
+  state untouched and retry next poll. No webhooks, no server admin
+  rights needed.
+- **Flattened extracts.** Pages are rendered to grayscale images in a
+  fresh PDF: small, no planner vector resources, no proprietary
+  annotation objects, renders everywhere.
+- **Generic config.** Nothing personal is hardcoded; all settings come
+  from environment variables. Secrets never enter the repo.
+
+## Margin-glyph OCR
+
+Position is time, glyph is action, handwriting is content. Draw a
+**plus** in the margin strip left of a time label and that hour's
+handwritten block is cropped (300 dpi) and OCR'd; rows without a plus
+are never OCR'd. Glyph detection is stroke geometry (plus = narrow-tall
++ wide-short stroke crossing in the margin; minus and square are also
+recognised, minus currently record-only). The gating glyph is
+configurable via `BPS_GLYPH_OCR=plus|minus|square` (default `plus`),
+and the OCR engine via `BPS_OCR_CMD` (PNG on stdin, text on stdout;
+default `tesseract stdin stdout --psm 8` -- install tesseract, or point
+this at a better handwriting engine). Tesseract is print-OCR and mangles
+cursive; for a local handwriting model, `scripts/trocr_ocr.py` wraps
+TrOCR (`pip install -e ".[trocr]"`, then
+`BPS_OCR_CMD=".venv/bin/python scripts/trocr_ocr.py"`; first run
+downloads the model). OCR is best-effort: a
+missing/failing engine logs to stderr and the extract/ICS are still
+emitted, just without OCR text.
+
+Calibrate against a real page without touching sync state:
+
+```bash
+boox-planner-sync ocr-test planner-2027.pdf --page 73
+```
+
+## Install
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -e .          # add ".[dev]" for pytest
+```
+
+Requires Python ≥ 3.11 and PyMuPDF.
+
+## Local mode (no server)
+
+```bash
+# Inspect how a planner file maps:
+boox-planner-sync map planner-2027.pdf
+
+# Diff a new planner against a baseline, emit extracts + ICS:
+boox-planner-sync process planner-new.pdf \
+    --baseline planner-old.pdf \
+    --out out/ --state state/state.json
+
+# Later runs use the stored baseline:
+boox-planner-sync process planner-newer.pdf --out out/ --state state/state.json
+```
+
+First run without `--baseline` just initializes the baseline from the
+current file and emits nothing.
+
+## Poller mode (WebDAV)
+
+1. On the BOOX, bind your WebDAV server (Library → Cloud Storage) and
+   enable auto-upload of PDFs on exit. Verify annotations appear in
+   WebDAV after exiting the planner.
+2. On your WebDAV server, create an **app password** (Settings → Security →
+   Devices & sessions). Never use your account password.
+3. Configure the environment (see `.env.example`):
+
+   ```bash
+   export BPS_WEBDAV_URL=https://cloud.example.com/remote.php/dav/files/YOURUSER
+   export BPS_WEBDAV_USER=YOURUSER
+   export BPS_WEBDAV_PASSWORD=<app password>
+   export BPS_PLANNER_PATH=Planner/planner-2027.pdf
+   export BPS_OUTPUT_PATH=Planner/Extracts
+   ```
+
+4. Run it somewhere always-on (the WebDAV host, a NAS, a Pi):
+
+   ```bash
+   boox-planner-sync poll --once   # single check, good for cron/systemd timer
+   boox-planner-sync poll          # loop every BPS_POLL_INTERVAL seconds
+   ```
+
+Extracts, ICS and OCR txt files are uploaded under `BPS_OUTPUT_PATH`. Emailing
+the ICS+PDF to yourself (Gmail and/or work) is currently a manual step;
+the ICS is ready to attach as-is. Note: a PDF attached to an email does
+not become an in-event attachment in Outlook/Google — the event carries
+the extract filename, and `BPS_EXTRACT_BASE_URL` can add a WebDAV
+link (ATTACH + description) if you expose one.
+
+**Privacy rule:** personal/reflect pages must never be sent to a work
+mailbox. Work-mail delivery, when added, will be restricted to
+work-routed pages only.
+
+## Tests
+
+```bash
+.venv/bin/pip install -e ".[dev]"
+.venv/bin/python -m pytest
+```
+
+Tests generate two structurally different synthetic planners (different
+layouts, date formats, page sizes) to prove hot-swapping, and cover
+delta grouping by page date, extract contents, ICS UID/SEQUENCE
+revision behavior, one-way erasure handling, and the poller cycle with
+a mocked WebDAV client.
+
+## Roadmap
+
+See [ROADMAP.md](ROADMAP.md). In short: always-on service and ICS
+email delivery next, then margin glyphs as calendar actions (minus
+attaches ink to an existing meeting, plus creates an entry, OCR
+titles fuzzy-matched against Outlook), a bullet-journal symbol
+layer, and an envelope glyph that turns handwriting into email
+drafts.
+
+## Open questions
+
+- Planner file growth over a year (tens to hundreds of MB) vs BOOX
+  auto-upload size limits; the source file is never modified
+  server-side.
+- Whether Outlook delivery can use Microsoft Graph in a work tenant
+  or has to stay with emailed ICS.

@@ -1,0 +1,93 @@
+# Roadmap
+
+Design principle: **position = time, glyph = action, handwriting =
+content.** The hour row a note sits in says when it belongs, a small
+symbol drawn in the margin strip left of the time numbers says what
+to do with it, and the handwriting itself is the payload. Glyphs are
+recognised from stroke geometry (a plus is one narrow-tall stroke
+crossing one wide-short stroke), not by guessing at shapes, and the
+symbol-to-action mapping lives in config so users can define their
+own vocabulary. Anything ambiguous falls back to a safe default
+instead of guessing, and reflect/journal pages never go to a work
+mailbox.
+
+## Done and verified end to end
+
+- WebDAV ETag poller with stability wait and locking: it notices the
+  planner changed on the server, waits until the upload settles,
+  processes, uploads outputs, and only then records the new ETag, so
+  failures retry cleanly and re-runs are idempotent.
+- Automatic page-to-date map derived from each planner file itself
+  (printed headers plus hyperlink targets), so planner variants and
+  years can be hot-swapped; ambiguous mappings are refused, not
+  guessed.
+- Semantic page diff using annotation geometry plus a low-resolution
+  render hash, because the BOOX may rewrite the whole PDF on exit
+  and byte comparison would report every page as changed.
+- Per-day flattened extract PDFs uploaded back to the WebDAV server,
+  grouped by the date printed on the page, never the sync date.
+- All-day ICS events with a deterministic UID and incrementing
+  SEQUENCE, so revisions update the same calendar event instead of
+  duplicating it. Sync is one-way: erasing ink never deletes or
+  shrinks a calendar entry.
+- Plus-gated OCR: a plus in the margin beside an hour block sends
+  exactly that block to OCR (local TrOCR handwriting model, or
+  tesseract as a fallback) and writes a per-day text file, with the
+  OCR lines also in the ICS description. No plus, no OCR - the rest
+  of the page stays handwriting-only.
+- Public repo, MIT licensed, with an AI-SETUP.md walkthrough prompt
+  so a new user can hand setup to an AI assistant.
+
+## Next: make it automatic
+
+- Always-on service (systemd unit/timer) on a machine that stays
+  awake, so polling happens without anyone running it by hand.
+- Email delivery of the ICS plus extract PDF, so events land in a
+  calendar instead of waiting in a folder. Personal/reflect material
+  stays out of any work mailbox.
+- Clickable extract link in the ICS description
+  (BPS_EXTRACT_BASE_URL), so the event points at the PDF.
+
+## Margin glyphs: from OCR gate to calendar actions
+
+- Minus beside an hour: attach that session's ink to the existing
+  meeting at that time instead of creating anything new.
+- Plus beside an hour with no meeting: create a calendar entry for
+  that time period, titled from the OCR'd handwriting.
+- Ink vertical position gives the time window without OCR; OCR of
+  the block then fuzzy-matches against existing Outlook appointments
+  in that window to confirm which meeting it belongs to. Ambiguous
+  matches fall back to the all-day event, never a guess.
+- Reading/writing Outlook properly means Microsoft Graph, which may
+  need tenant admin consent; emailed ICS is the no-consent fallback.
+
+## Bullet-journal vocabulary
+
+- More margin symbols - square, triangle, circle, X, small circle,
+  small square, hash - each mapped in config to an action: task,
+  done, migrated, note, event, and so on, following the bullet
+  journal idea that a tiny mark in the margin carries the meaning.
+- Underline emphasis: a long horizontal stroke below part of a word
+  is detectable from geometry and could mark that span as emphasised
+  in the OCR text.
+
+## Envelope glyph: handwriting to email
+
+- Draw a small envelope (rectangle with a triangle descending from
+  the top edge) in the margin and the handwritten block beside it is
+  OCR'd into an email.
+- First version saves to Drafts only (IMAP APPEND works for Gmail
+  and Outlook without tenant consent); the recipient is filled in
+  during review, because OCR errors in an email body are costly.
+- An envelope beside a future hour means scheduled send at that
+  time; the interval in between is the window to review and fix the
+  OCR. No auto-send without review.
+
+## Commercialization (maybe)
+
+- If this works well enough, approach the company for permission
+  before selling anything; keep the code generic per-user config
+  with no secrets in the repo either way.
+- A colleague-friendly variant could store extracts in
+  SharePoint/OneDrive and deliver emailed ICS, avoiding third-party
+  app approval in a work tenant.

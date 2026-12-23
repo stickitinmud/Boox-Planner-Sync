@@ -11,7 +11,8 @@
   script, suspend and journal notes in deploy/.
 - Robustness: config validation with clear errors, WebDAV retry with
   backoff on transient failures, optional JSON status logging.
-- Glyphs: triangle detection in the margin, glyph-to-action config
+- Glyphs: corner-bracket detection spanning hours emits a timed
+  block appointment ICS; triangle detection in the margin, glyph-to-action config
   (plus = OCR/create, minus = attach to existing, triangle = flag
   follow-up), glyph actions recorded in the manifest, timed-ICS stub
   for hour blocks (not sent anywhere yet).

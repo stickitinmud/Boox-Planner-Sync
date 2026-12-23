@@ -25,7 +25,7 @@ from .glyphs import (
     parse_time_labels,
     resolve_glyph_actions,
 )
-from .ics import build_ics, event_uid
+from .ics import build_block_ics, build_ics, event_uid
 from .ocr import OcrFn, default_ocr, ocr_page
 from .pagemap import PageMap, derive_page_map, planner_fingerprint
 from .state import State
@@ -44,6 +44,7 @@ class DayResult:
     ocr_lines: list[str] = field(default_factory=list)
     # [{"glyph": ..., "hour": "1:00 PM", "action": ...}] for the day page
     glyph_actions: list[dict] = field(default_factory=list)
+    timed_ics_paths: list[Path] = field(default_factory=list)
 
 
 @dataclass
@@ -191,12 +192,20 @@ def process(
             ocr_lines: list[str] = []
             ocr_path: Path | None = None
             glyph_records: list[dict] = []
+            brackets = []
             day_page = next((p for p in day_pages if p.kind == "day"), None)
             if day_page is not None:
                 page = doc[day_page.page]
                 rows = parse_time_labels(page)
                 glyphs = page_glyphs(page, rows)
                 glyph_records = glyph_action_records(glyphs, actions_map)
+                brackets = [
+                    g
+                    for g in glyphs
+                    if g.kind == "bracket"
+                    and g.end_row is not None
+                    and actions_map.get("bracket") == "block-time"
+                ]
                 if ocr_glyph is not None:
                     entries = ocr_page(
                         page, glyph_kind=ocr_glyph, ocr_fn=ocr_fn, rows=rows, glyphs=glyphs
@@ -223,6 +232,20 @@ def process(
             ics_path = out_dir / "ics" / f"{d}.ics"
             ics_path.parent.mkdir(parents=True, exist_ok=True)
             ics_path.write_text(ics_text)
+            timed_ics_paths = []
+            for g in brackets:
+                tp = out_dir / "ics" / f"{d}-{g.row.hour:02d}{g.row.minute:02d}.ics"
+                tp.write_text(
+                    build_block_ics(
+                        d,
+                        g.row.hour,
+                        g.row.minute,
+                        g.end_row.hour,
+                        g.end_row.minute,
+                        sequence=day_state["sequence"],
+                    )
+                )
+                timed_ics_paths.append(tp)
 
             result.days.append(
                 DayResult(
@@ -235,6 +258,7 @@ def process(
                     ocr_path=ocr_path,
                     ocr_lines=ocr_lines,
                     glyph_actions=glyph_records,
+                    timed_ics_paths=timed_ics_paths,
                 )
             )
             state.record(
@@ -276,6 +300,7 @@ def _write_manifest(out_dir: Path, result: RunResult) -> None:
                 "skipped_erasure": d.skipped_erasure,
                 "ocr_lines": d.ocr_lines,
                 "glyph_actions": d.glyph_actions,
+                "timed_ics": [p.name for p in d.timed_ics_paths],
             }
             for d in result.days
         ],

@@ -10,6 +10,8 @@ is a signal, and telling glyphs apart is pure stroke geometry -- no OCR:
   a chevron stroke over a base, or -- when stroke vertices are
   available -- one/two strokes tracing the three corners
 - square   = one compact, roughly square stroke (checkbox-style)
+- bracket  = tall vertical stroke spanning hours, optional caps:
+  block that time as an appointment (start/end snapped to rows)
 
 Glyph-to-action mapping is configurable (``BPS_GLYPH_ACTIONS``, e.g.
 ``plus=ocr-create,minus=attach-existing,triangle=flag-followup``)
@@ -33,15 +35,16 @@ from dataclasses import dataclass, field
 
 import pymupdf
 
-GLYPH_KINDS = ("plus", "minus", "triangle", "square")
+GLYPH_KINDS = ("plus", "minus", "triangle", "square", "bracket")
 DEFAULT_GLYPH_OCR = "plus"
 
-GLYPH_ACTIONS = ("ocr-create", "attach-existing", "flag-followup", "none")
+GLYPH_ACTIONS = ("ocr-create", "attach-existing", "flag-followup", "block-time", "none")
 DEFAULT_GLYPH_ACTIONS = {
     "plus": "ocr-create",
     "minus": "attach-existing",
     "triangle": "flag-followup",
     "square": "none",
+    "bracket": "block-time",
 }
 
 # "8 AM", "12 PM" (spans may split number and AM/PM; lines are rejoined
@@ -75,6 +78,7 @@ class Glyph:
     kind: str  # one of GLYPH_KINDS
     row: HourRow
     rects: list[pymupdf.Rect] = field(default_factory=list)
+    end_row: HourRow | None = None  # bracket only: snapped end hour
 
     @property
     def center(self) -> tuple[float, float]:
@@ -185,10 +189,13 @@ def resolve_glyph_actions(
 
 def glyph_action_records(glyphs: list[Glyph], actions: dict[str, str]) -> list[dict]:
     """Manifest/state records: glyph, 12-hour display hour, action."""
-    return [
-        {"glyph": g.kind, "hour": g.row.display, "action": actions.get(g.kind, "none")}
-        for g in glyphs
-    ]
+    records = []
+    for g in glyphs:
+        record = {"glyph": g.kind, "hour": g.row.display, "action": actions.get(g.kind, "none")}
+        if g.end_row is not None:
+            record["end_hour"] = g.end_row.display
+        records.append(record)
+    return records
 
 
 def parse_time_labels(page: pymupdf.Page) -> list[HourRow]:
@@ -510,7 +517,27 @@ def detect_glyphs(
 
     glyphs: list[Glyph] = []
     used: set[int] = set()
-    for combo in _find_triangles(margin, rects, strokes):
+    spacing = statistics.median(r.spacing for r in rows)
+    for i in margin:
+        r = rects[i]
+        if _is_vertical(r) and (r.y1 - r.y0) >= 1.5 * spacing:
+            start = _nearest_row(rows, r.y0)
+            end = _nearest_row(rows, r.y1)
+            if start is None or end is None:
+                continue
+            cluster = [r]
+            used.add(i)
+            for j in margin:  # optional horizontal caps at top/bottom
+                c = rects[j]
+                if (
+                    j not in used
+                    and _is_horizontal(c)
+                    and (abs((c.y0 + c.y1) / 2 - r.y0) <= 8 or abs((c.y0 + c.y1) / 2 - r.y1) <= 8)
+                ):
+                    cluster.append(c)
+                    used.add(j)
+            glyphs.append(Glyph(kind="bracket", row=start, rects=cluster, end_row=end))
+    for combo in _find_triangles([i for i in margin if i not in used], rects, strokes):
         used.update(combo)
         cluster = [rects[i] for i in combo]
         union = _union(cluster)

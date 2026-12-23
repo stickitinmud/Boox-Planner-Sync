@@ -150,3 +150,50 @@ def build_timed_ics(
         "END:VCALENDAR",
     ]
     return "\r\n".join(_fold(line) for line in lines) + "\r\n"
+
+
+def block_event_uid(d: date, hour: int, minute: int) -> str:
+    return f"planner-{d.isoformat()}-{hour:02d}{minute:02d}@{UID_DOMAIN}"
+
+
+def build_block_ics(
+    d: date,
+    start_hour: int,
+    start_minute: int,
+    end_hour: int,
+    end_minute: int,
+    sequence: int = 0,
+    now: datetime | None = None,
+) -> str:
+    """Timed VEVENT blocking bracketed hours as an appointment.
+
+    Floating local times matching the planner's printed wall clock.
+    End at or before start rolls to the next hour (minimum block).
+    """
+    now = now or datetime.now(UTC)
+    start = datetime.combine(d, time(start_hour, start_minute))
+    end = datetime.combine(d, time(end_hour, end_minute))
+    if end <= start:
+        end = start + timedelta(hours=1)
+
+    def disp(h: int, m: int) -> str:
+        return f"{h % 12 or 12}:{m:02d} {'AM' if h < 12 else 'PM'}"
+
+    label = f"{disp(start_hour, start_minute)}-{disp(end.hour, end.minute)}"
+    lines = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//boox-planner-sync//EN",
+        "METHOD:PUBLISH",
+        "BEGIN:VEVENT",
+        f"UID:{block_event_uid(d, start_hour, start_minute)}",
+        f"SEQUENCE:{sequence}",
+        f"DTSTAMP:{now.strftime('%Y%m%dT%H%M%SZ')}",
+        f"DTSTART:{start.strftime('%Y%m%dT%H%M%S')}",
+        f"DTEND:{end.strftime('%Y%m%dT%H%M%S')}",
+        f"SUMMARY:{_escape(f'Planner block - {d.isoformat()} {label}')}",
+        f"DESCRIPTION:{_escape(f'Bracketed time block {label} from planner margin.')}",
+        "END:VEVENT",
+        "END:VCALENDAR",
+    ]
+    return "\r\n".join(_fold(line) for line in lines) + "\r\n"

@@ -70,6 +70,7 @@ glyph in the margin strip left of a time label:
 |---|---|---|---|
 | plus `+` | narrow-tall stroke crossing a wide-short stroke | `ocr-create` | implemented: that hour's handwritten block is cropped (300 dpi) and OCR'd; rows without the OCR glyph are never OCR'd |
 | minus `-` | one wide-short stroke | `attach-existing` | record-only: noted in the manifest/state for a later step that attaches the ink to the existing meeting at that hour |
+| bracket `]` | tall vertical stroke spanning hours, optional horizontal caps top/bottom | `block-time` | timed ICS event blocking start-end hours (snapped to rows), alongside the all-day event |
 | triangle `△` | point-up triangle: two diagonals + base, a chevron over a base, or one closed stroke | `flag-followup` | record-only: noted in the manifest/state as a follow-up flag for that hour |
 | square `□` | one compact, roughly square stroke | `none` | recognised, no action |
 

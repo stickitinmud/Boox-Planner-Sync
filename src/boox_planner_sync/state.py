@@ -15,7 +15,7 @@ import tempfile
 from pathlib import Path
 
 from .diff import PageSignature
-from .pagemap import PageMap
+from .pagemap import PROFILE_VERSION, PageMap
 
 _SCOPED_KEYS = (
     "fingerprint",
@@ -114,6 +114,10 @@ class State:
             self.data.get("fingerprint") == fingerprint
             and profile is not None
             and profile.get("fingerprint") == fingerprint
+            # Stale-shape cache (pre-versioning / missing hour_rows)
+            # must re-derive immediately, not wait for a hot-swap.
+            and profile.get("profile_version") == PROFILE_VERSION
+            and "hour_rows" in profile
         ):
             return profile
         return None

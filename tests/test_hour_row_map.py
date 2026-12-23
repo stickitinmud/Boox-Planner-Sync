@@ -10,7 +10,8 @@ from boox_planner_sync.glyphs import (
     parse_time_labels,
     snap_to_quarter_hour,
 )
-from boox_planner_sync.pagemap import derive_planner_profile
+from boox_planner_sync.pagemap import PROFILE_VERSION, derive_planner_profile
+from boox_planner_sync.state import State
 
 ROWS = [
     HourRow(h, 0, pymupdf.Rect(39.8, y - 6, 65.2, y + 6), y, 28.3)
@@ -49,6 +50,22 @@ def test_profile_caches_hour_rows(variant_a):
         profile = derive_planner_profile(doc)
     assert profile["hour_rows"]
     assert all(r["samples"] == profile["day_count"] for r in profile["hour_rows"])
+    assert profile["profile_version"] == PROFILE_VERSION
+
+
+def test_stale_cached_profile_without_hour_rows_rederives(tmp_path):
+    state = State(tmp_path / "state.json")
+    state.data["fingerprint"] = "fp"
+    # Pre-v2 cache: matching fingerprint, no version, no hour_rows.
+    state.store_profile({"fingerprint": "fp"})
+    assert state.cached_profile("fp") is None
+    # Versioned but hour_rows stripped: still stale.
+    state.store_profile({"fingerprint": "fp", "profile_version": PROFILE_VERSION})
+    assert state.cached_profile("fp") is None
+    # Current shape: served from cache.
+    fresh = {"fingerprint": "fp", "profile_version": PROFILE_VERSION, "hour_rows": []}
+    state.store_profile(fresh)
+    assert state.cached_profile("fp") == fresh
 
 
 def test_snap_to_quarter_hour_deadband():

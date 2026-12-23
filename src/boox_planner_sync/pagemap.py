@@ -17,6 +17,11 @@ from datetime import date
 
 import pymupdf
 
+# Bump whenever derive_planner_profile() gains/changes fields so
+# cached profiles in state re-derive instead of serving stale shape.
+# v2: hour_rows (median row map over all day pages).
+PROFILE_VERSION = 2
+
 MONTHS = {
     "january": 1,
     "february": 2,
@@ -467,6 +472,7 @@ def derive_planner_profile(doc: pymupdf.Document, page_map: PageMap | None = Non
 
     dates = page_map.dates()
     return {
+        "profile_version": PROFILE_VERSION,
         "fingerprint": page_map.fingerprint,
         "page_count": doc.page_count,
         "page_size": (

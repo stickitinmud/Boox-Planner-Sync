@@ -424,7 +424,9 @@ poll to verify.
 `boox-planner-sync gui` serves a responsive, stdlib-only page on
 `http://<host>:8766/` (`BPS_GUI_HOST`/`BPS_GUI_PORT`): status,
 **Pull + Poll** (`git pull`, `pip install -e .`, `poll --once`) and
-**Poll Now** buttons, logs (journal, falling back to state history),
+**Poll Now** buttons, logs (journal, falling back to state history)
+with a **Copy Last Error** button (copies the log from the last
+error/failure line through the end, ready to paste into a chat),
 pending queue, planner list, route info, and a WebDAV folder
 browser (planner folder + Extracts: names/sizes/mtimes) -- usable from a phone
 browser on the same LAN, no terminal needed. Secrets are never shown.

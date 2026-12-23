@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- GUI Logs card gains a **Copy Last Error** button: copies the log
+  lines from the last error/failure line (including the
+  non-planner rejection) through the end to the clipboard, with a
+  textarea fallback for plain-HTTP LAN pages where the Clipboard
+  API is unavailable.
+
 - Months-on-side (MOS) dailycal variants
   (`rm2_ddvk_lh.mos.lined.default.ampm.dailycal.2027.pdf`) are now
   detected as planners instead of being ignored as non-planner

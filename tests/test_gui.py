@@ -93,6 +93,48 @@ def test_logs_from_journal(tmp_path):
     assert make_app(tmp_path).logs()["source"] == "journal"
 
 
+def test_last_error_excerpt_from_last_error_line_to_end():
+    from boox_planner_sync.gui import last_error_excerpt
+
+    text = "\n".join(
+        [
+            "poll: no change",
+            "email delivery failed for 2027-01-12: SMTP authentication fail",
+            "no change",
+            "ignoring non-planner PDF in planner folder: BooxCalendar/x.dailycal.2027.pdf",
+            "no change",
+            "Finished boox-planner-sync.service",
+        ]
+    )
+    assert last_error_excerpt(text) == (
+        "ignoring non-planner PDF in planner folder: BooxCalendar/x.dailycal.2027.pdf\n"
+        "no change\n"
+        "Finished boox-planner-sync.service"
+    )
+    # Error as the final line copies just that line.
+    assert last_error_excerpt("ok\nTraceback (most recent call last):") == (
+        "Traceback (most recent call last):"
+    )
+    assert last_error_excerpt("poll: no change\nprocessed 1 day(s)") == ""
+    assert last_error_excerpt("") == ""
+
+
+def test_logs_include_last_error_and_page_has_copy_button(tmp_path):
+    app = make_app(tmp_path)
+    assert app.logs()["last_error"] == ""  # fake journal: no change
+    server, base = serve(app)
+    try:
+        code, page = fetch(base + "/")
+        assert code == 200
+        assert 'id="copy-error"' in page and "Copy Last Error" in page
+        # Plain-HTTP LAN: clipboard API fallback must be present.
+        assert "execCommand('copy')" in page
+        code, body = fetch(base + "/api/logs")
+        assert code == 200 and "last_error" in json.loads(body)
+    finally:
+        server.shutdown()
+
+
 def serve(app):
     server = make_server("127.0.0.1", 0, app)
     threading.Thread(target=server.serve_forever, daemon=True).start()

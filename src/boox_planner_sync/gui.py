@@ -30,6 +30,7 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -68,6 +69,28 @@ SAFE_CONFIG_KEYS = (
 )
 
 Runner = Callable[..., subprocess.CompletedProcess]
+
+# A log line that counts as "the last known error" for the Copy
+# Last Error button: explicit failures plus the non-planner
+# rejection, which is how a planner silently not registering shows
+# up in the journal.
+ERROR_LINE_RE = re.compile(
+    r"\b(error|failed|failure|fail|exception|traceback|denied|refused)\b"
+    r"|ignoring non-planner",
+    re.IGNORECASE,
+)
+
+
+def last_error_excerpt(text: str) -> str:
+    """Log lines from the last error/failure line through the end.
+
+    Empty string when no line looks like an error.
+    """
+    lines = text.splitlines()
+    for index in range(len(lines) - 1, -1, -1):
+        if ERROR_LINE_RE.search(lines[index]):
+            return "\n".join(lines[index:])
+    return ""
 
 
 def _run(argv: list[str], cwd: Path, timeout: int = 900) -> subprocess.CompletedProcess:
@@ -358,12 +381,14 @@ class GuiApp:
         except (OSError, subprocess.TimeoutExpired):
             text = ""
         if text:
-            return {"source": "journal", "text": text}
+            return {"source": "journal", "text": text, "last_error": last_error_excerpt(text)}
         history = self.load_state().get("history") or []
         rendered = "\n".join(json.dumps(h) for h in history[-lines:])
+        rendered = rendered or "(no journal and no state history yet)"
         return {
             "source": "state-history",
-            "text": rendered or "(no journal and no state history yet)",
+            "text": rendered,
+            "last_error": last_error_excerpt(rendered),
         }
 
     # -- actions -----------------------------------------------------------
@@ -449,7 +474,9 @@ pre{white-space:pre-wrap;word-break:break-word;font-size:.8rem;max-height:22rem;
 <h2>Files (WebDAV)</h2><div class="card">
 <div class="row"><button id="files-root" class="secondary">Planner + Extracts</button></div>
 <pre id="files">loading...</pre></div>
-<h2>Logs</h2><div class="card"><pre id="logs">loading...</pre></div>
+<h2>Logs</h2><div class="card">
+<div class="row"><button id="copy-error" class="secondary">Copy Last Error</button></div>
+<pre id="logs">loading...</pre></div>
 <script>
 const $=id=>document.getElementById(id);
 function token(){return localStorage.getItem('bps_gui_token')||''}
@@ -499,7 +526,31 @@ async function refresh(){
   $('routes').textContent=JSON.stringify(s.routes,null,1);
   const l=await api('/api/logs?lines=100');
   $('logs').textContent=l.text||'';
+  lastError=l.last_error||'';
   $('logs').scrollTop=$('logs').scrollHeight;
+}
+let lastError='';
+async function copyText(text){
+  // Clipboard API needs a secure context; the LAN page is plain
+  // HTTP, so fall back to a temporary textarea + execCommand.
+  if(navigator.clipboard&&window.isSecureContext){
+    await navigator.clipboard.writeText(text);return;
+  }
+  const ta=document.createElement('textarea');
+  ta.value=text;ta.style.position='fixed';ta.style.opacity='0';
+  document.body.appendChild(ta);ta.focus();ta.select();
+  try{if(!document.execCommand('copy'))throw new Error('copy refused')}
+  finally{ta.remove()}
+}
+async function copyLastError(){
+  const btn=$('copy-error');
+  const label='Copy Last Error';
+  if(!lastError){btn.textContent='No error in log';}
+  else{
+    try{await copyText(lastError);btn.textContent='Copied';}
+    catch(e){btn.textContent='Copy failed';}
+  }
+  setTimeout(()=>{btn.textContent=label},2000);
 }
 async function act(name,btn){
   document.querySelectorAll('button').forEach(b=>b.disabled=true);
@@ -516,6 +567,7 @@ $('pullpoll').onclick=()=>act('pull-poll');
 $('poll').onclick=()=>act('poll');
 $('refresh').onclick=refresh;
 $('files-root').onclick=()=>loadFiles();
+$('copy-error').onclick=copyLastError;
 refresh().catch(e=>{$('status').textContent='error: '+e});
 loadFiles().catch(e=>{$('files').textContent='error: '+e});
 </script></body></html>

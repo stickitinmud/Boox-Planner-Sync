@@ -2,6 +2,10 @@
 
 ## Unreleased (0.2.0 sprint)
 
+- Box-around glyph (rectangle around a whole row, record-only by
+  default), Shape-Perfection single-closed-stroke tolerance for
+  square/triangle/box, bracket caps extending over the time label.
+
 - Generic glyph framework: detectors registry with claim priority,
   pipeline/session logic keyed on mapped action not glyph kind,
   GLYPHS.md explains adding new glyphs. Single-hour brackets

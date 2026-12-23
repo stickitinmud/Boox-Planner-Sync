@@ -10,3 +10,4 @@ out/
 config.toml
 .coverage
 htmlcov/
+!examples/planners/*.pdf

@@ -1,0 +1,4371 @@
+{
+ "file": "rm2_ddvk_lh.mos.lined.default.ampm.dailycal.2027.pdf",
+ "pages": 1283,
+ "year": 2027,
+ "sections": [
+  {
+   "kind": "title",
+   "pages": [
+    1,
+    1
+   ],
+   "count": 1
+  },
+  {
+   "kind": "annual",
+   "pages": [
+    2,
+    2
+   ],
+   "count": 1,
+   "period": "2027"
+  },
+  {
+   "kind": "quarterly",
+   "pages": [
+    3,
+    6
+   ],
+   "count": 4
+  },
+  {
+   "kind": "monthly",
+   "pages": [
+    7,
+    18
+   ],
+   "count": 12
+  },
+  {
+   "kind": "weekly",
+   "pages": [
+    19,
+    71
+   ],
+   "count": 53
+  },
+  {
+   "kind": "daily",
+   "pages": [
+    72,
+    436
+   ],
+   "count": 365
+  },
+  {
+   "kind": "daily_reflect",
+   "pages": [
+    437,
+    801
+   ],
+   "count": 365
+  },
+  {
+   "kind": "daily_notes_more",
+   "pages": [
+    802,
+    1166
+   ],
+   "count": 365
+  },
+  {
+   "kind": "notes_index",
+   "pages": [
+    1167,
+    1169
+   ],
+   "count": 3
+  },
+  {
+   "kind": "indexed_notes_undated",
+   "pages": [
+    1170,
+    1283
+   ],
+   "count": 114
+  }
+ ],
+ "quarters": [
+  {
+   "quarter": 1,
+   "page": 3,
+   "day_pages": [
+    72,
+    161
+   ],
+   "dates": [
+    "2027-01-01",
+    "2027-03-31"
+   ],
+   "count": 90
+  },
+  {
+   "quarter": 2,
+   "page": 4,
+   "day_pages": [
+    162,
+    252
+   ],
+   "dates": [
+    "2027-04-01",
+    "2027-06-30"
+   ],
+   "count": 91
+  },
+  {
+   "quarter": 3,
+   "page": 5,
+   "day_pages": [
+    253,
+    344
+   ],
+   "dates": [
+    "2027-07-01",
+    "2027-09-30"
+   ],
+   "count": 92
+  },
+  {
+   "quarter": 4,
+   "page": 6,
+   "day_pages": [
+    345,
+    436
+   ],
+   "dates": [
+    "2027-10-01",
+    "2027-12-31"
+   ],
+   "count": 92
+  }
+ ],
+ "months": [
+  {
+   "month": 1,
+   "page": 7,
+   "day_pages": [
+    72,
+    102
+   ],
+   "dates": [
+    "2027-01-01",
+    "2027-01-31"
+   ],
+   "count": 31
+  },
+  {
+   "month": 2,
+   "page": 8,
+   "day_pages": [
+    103,
+    130
+   ],
+   "dates": [
+    "2027-02-01",
+    "2027-02-28"
+   ],
+   "count": 28
+  },
+  {
+   "month": 3,
+   "page": 9,
+   "day_pages": [
+    131,
+    161
+   ],
+   "dates": [
+    "2027-03-01",
+    "2027-03-31"
+   ],
+   "count": 31
+  },
+  {
+   "month": 4,
+   "page": 10,
+   "day_pages": [
+    162,
+    191
+   ],
+   "dates": [
+    "2027-04-01",
+    "2027-04-30"
+   ],
+   "count": 30
+  },
+  {
+   "month": 5,
+   "page": 11,
+   "day_pages": [
+    192,
+    222
+   ],
+   "dates": [
+    "2027-05-01",
+    "2027-05-31"
+   ],
+   "count": 31
+  },
+  {
+   "month": 6,
+   "page": 12,
+   "day_pages": [
+    223,
+    252
+   ],
+   "dates": [
+    "2027-06-01",
+    "2027-06-30"
+   ],
+   "count": 30
+  },
+  {
+   "month": 7,
+   "page": 13,
+   "day_pages": [
+    253,
+    283
+   ],
+   "dates": [
+    "2027-07-01",
+    "2027-07-31"
+   ],
+   "count": 31
+  },
+  {
+   "month": 8,
+   "page": 14,
+   "day_pages": [
+    284,
+    314
+   ],
+   "dates": [
+    "2027-08-01",
+    "2027-08-31"
+   ],
+   "count": 31
+  },
+  {
+   "month": 9,
+   "page": 15,
+   "day_pages": [
+    315,
+    344
+   ],
+   "dates": [
+    "2027-09-01",
+    "2027-09-30"
+   ],
+   "count": 30
+  },
+  {
+   "month": 10,
+   "page": 16,
+   "day_pages": [
+    345,
+    375
+   ],
+   "dates": [
+    "2027-10-01",
+    "2027-10-31"
+   ],
+   "count": 31
+  },
+  {
+   "month": 11,
+   "page": 17,
+   "day_pages": [
+    376,
+    405
+   ],
+   "dates": [
+    "2027-11-01",
+    "2027-11-30"
+   ],
+   "count": 30
+  },
+  {
+   "month": 12,
+   "page": 18,
+   "day_pages": [
+    406,
+    436
+   ],
+   "dates": [
+    "2027-12-01",
+    "2027-12-31"
+   ],
+   "count": 31
+  }
+ ],
+ "weeks": [
+  {
+   "page": 19,
+   "day_pages": [
+    72,
+    73,
+    74
+   ],
+   "dates": [
+    "2027-01-01",
+    "2027-01-02",
+    "2027-01-03"
+   ]
+  },
+  {
+   "page": 20,
+   "day_pages": [
+    75,
+    76,
+    77,
+    78,
+    79,
+    80,
+    81
+   ],
+   "dates": [
+    "2027-01-04",
+    "2027-01-05",
+    "2027-01-06",
+    "2027-01-07",
+    "2027-01-08",
+    "2027-01-09",
+    "2027-01-10"
+   ]
+  },
+  {
+   "page": 21,
+   "day_pages": [
+    82,
+    83,
+    84,
+    85,
+    86,
+    87,
+    88
+   ],
+   "dates": [
+    "2027-01-11",
+    "2027-01-12",
+    "2027-01-13",
+    "2027-01-14",
+    "2027-01-15",
+    "2027-01-16",
+    "2027-01-17"
+   ]
+  },
+  {
+   "page": 22,
+   "day_pages": [
+    89,
+    90,
+    91,
+    92,
+    93,
+    94,
+    95
+   ],
+   "dates": [
+    "2027-01-18",
+    "2027-01-19",
+    "2027-01-20",
+    "2027-01-21",
+    "2027-01-22",
+    "2027-01-23",
+    "2027-01-24"
+   ]
+  },
+  {
+   "page": 23,
+   "day_pages": [
+    96,
+    97,
+    98,
+    99,
+    100,
+    101,
+    102
+   ],
+   "dates": [
+    "2027-01-25",
+    "2027-01-26",
+    "2027-01-27",
+    "2027-01-28",
+    "2027-01-29",
+    "2027-01-30",
+    "2027-01-31"
+   ]
+  },
+  {
+   "page": 24,
+   "day_pages": [
+    103,
+    104,
+    105,
+    106,
+    107,
+    108,
+    109
+   ],
+   "dates": [
+    "2027-02-01",
+    "2027-02-02",
+    "2027-02-03",
+    "2027-02-04",
+    "2027-02-05",
+    "2027-02-06",
+    "2027-02-07"
+   ]
+  },
+  {
+   "page": 25,
+   "day_pages": [
+    110,
+    111,
+    112,
+    113,
+    114,
+    115,
+    116
+   ],
+   "dates": [
+    "2027-02-08",
+    "2027-02-09",
+    "2027-02-10",
+    "2027-02-11",
+    "2027-02-12",
+    "2027-02-13",
+    "2027-02-14"
+   ]
+  },
+  {
+   "page": 26,
+   "day_pages": [
+    117,
+    118,
+    119,
+    120,
+    121,
+    122,
+    123
+   ],
+   "dates": [
+    "2027-02-15",
+    "2027-02-16",
+    "2027-02-17",
+    "2027-02-18",
+    "2027-02-19",
+    "2027-02-20",
+    "2027-02-21"
+   ]
+  },
+  {
+   "page": 27,
+   "day_pages": [
+    124,
+    125,
+    126,
+    127,
+    128,
+    129,
+    130
+   ],
+   "dates": [
+    "2027-02-22",
+    "2027-02-23",
+    "2027-02-24",
+    "2027-02-25",
+    "2027-02-26",
+    "2027-02-27",
+    "2027-02-28"
+   ]
+  },
+  {
+   "page": 28,
+   "day_pages": [
+    131,
+    132,
+    133,
+    134,
+    135,
+    136,
+    137
+   ],
+   "dates": [
+    "2027-03-01",
+    "2027-03-02",
+    "2027-03-03",
+    "2027-03-04",
+    "2027-03-05",
+    "2027-03-06",
+    "2027-03-07"
+   ]
+  },
+  {
+   "page": 29,
+   "day_pages": [
+    138,
+    139,
+    140,
+    141,
+    142,
+    143,
+    144
+   ],
+   "dates": [
+    "2027-03-08",
+    "2027-03-09",
+    "2027-03-10",
+    "2027-03-11",
+    "2027-03-12",
+    "2027-03-13",
+    "2027-03-14"
+   ]
+  },
+  {
+   "page": 30,
+   "day_pages": [
+    145,
+    146,
+    147,
+    148,
+    149,
+    150,
+    151
+   ],
+   "dates": [
+    "2027-03-15",
+    "2027-03-16",
+    "2027-03-17",
+    "2027-03-18",
+    "2027-03-19",
+    "2027-03-20",
+    "2027-03-21"
+   ]
+  },
+  {
+   "page": 31,
+   "day_pages": [
+    152,
+    153,
+    154,
+    155,
+    156,
+    157,
+    158
+   ],
+   "dates": [
+    "2027-03-22",
+    "2027-03-23",
+    "2027-03-24",
+    "2027-03-25",
+    "2027-03-26",
+    "2027-03-27",
+    "2027-03-28"
+   ]
+  },
+  {
+   "page": 32,
+   "day_pages": [
+    159,
+    160,
+    161,
+    162,
+    163,
+    164,
+    165
+   ],
+   "dates": [
+    "2027-03-29",
+    "2027-03-30",
+    "2027-03-31",
+    "2027-04-01",
+    "2027-04-02",
+    "2027-04-03",
+    "2027-04-04"
+   ]
+  },
+  {
+   "page": 33,
+   "day_pages": [
+    166,
+    167,
+    168,
+    169,
+    170,
+    171,
+    172
+   ],
+   "dates": [
+    "2027-04-05",
+    "2027-04-06",
+    "2027-04-07",
+    "2027-04-08",
+    "2027-04-09",
+    "2027-04-10",
+    "2027-04-11"
+   ]
+  },
+  {
+   "page": 34,
+   "day_pages": [
+    173,
+    174,
+    175,
+    176,
+    177,
+    178,
+    179
+   ],
+   "dates": [
+    "2027-04-12",
+    "2027-04-13",
+    "2027-04-14",
+    "2027-04-15",
+    "2027-04-16",
+    "2027-04-17",
+    "2027-04-18"
+   ]
+  },
+  {
+   "page": 35,
+   "day_pages": [
+    180,
+    181,
+    182,
+    183,
+    184,
+    185,
+    186
+   ],
+   "dates": [
+    "2027-04-19",
+    "2027-04-20",
+    "2027-04-21",
+    "2027-04-22",
+    "2027-04-23",
+    "2027-04-24",
+    "2027-04-25"
+   ]
+  },
+  {
+   "page": 36,
+   "day_pages": [
+    187,
+    188,
+    189,
+    190,
+    191,
+    192,
+    193
+   ],
+   "dates": [
+    "2027-04-26",
+    "2027-04-27",
+    "2027-04-28",
+    "2027-04-29",
+    "2027-04-30",
+    "2027-05-01",
+    "2027-05-02"
+   ]
+  },
+  {
+   "page": 37,
+   "day_pages": [
+    194,
+    195,
+    196,
+    197,
+    198,
+    199,
+    200
+   ],
+   "dates": [
+    "2027-05-03",
+    "2027-05-04",
+    "2027-05-05",
+    "2027-05-06",
+    "2027-05-07",
+    "2027-05-08",
+    "2027-05-09"
+   ]
+  },
+  {
+   "page": 38,
+   "day_pages": [
+    201,
+    202,
+    203,
+    204,
+    205,
+    206,
+    207
+   ],
+   "dates": [
+    "2027-05-10",
+    "2027-05-11",
+    "2027-05-12",
+    "2027-05-13",
+    "2027-05-14",
+    "2027-05-15",
+    "2027-05-16"
+   ]
+  },
+  {
+   "page": 39,
+   "day_pages": [
+    208,
+    209,
+    210,
+    211,
+    212,
+    213,
+    214
+   ],
+   "dates": [
+    "2027-05-17",
+    "2027-05-18",
+    "2027-05-19",
+    "2027-05-20",
+    "2027-05-21",
+    "2027-05-22",
+    "2027-05-23"
+   ]
+  },
+  {
+   "page": 40,
+   "day_pages": [
+    215,
+    216,
+    217,
+    218,
+    219,
+    220,
+    221
+   ],
+   "dates": [
+    "2027-05-24",
+    "2027-05-25",
+    "2027-05-26",
+    "2027-05-27",
+    "2027-05-28",
+    "2027-05-29",
+    "2027-05-30"
+   ]
+  },
+  {
+   "page": 41,
+   "day_pages": [
+    222,
+    223,
+    224,
+    225,
+    226,
+    227,
+    228
+   ],
+   "dates": [
+    "2027-05-31",
+    "2027-06-01",
+    "2027-06-02",
+    "2027-06-03",
+    "2027-06-04",
+    "2027-06-05",
+    "2027-06-06"
+   ]
+  },
+  {
+   "page": 42,
+   "day_pages": [
+    229,
+    230,
+    231,
+    232,
+    233,
+    234,
+    235
+   ],
+   "dates": [
+    "2027-06-07",
+    "2027-06-08",
+    "2027-06-09",
+    "2027-06-10",
+    "2027-06-11",
+    "2027-06-12",
+    "2027-06-13"
+   ]
+  },
+  {
+   "page": 43,
+   "day_pages": [
+    236,
+    237,
+    238,
+    239,
+    240,
+    241,
+    242
+   ],
+   "dates": [
+    "2027-06-14",
+    "2027-06-15",
+    "2027-06-16",
+    "2027-06-17",
+    "2027-06-18",
+    "2027-06-19",
+    "2027-06-20"
+   ]
+  },
+  {
+   "page": 44,
+   "day_pages": [
+    243,
+    244,
+    245,
+    246,
+    247,
+    248,
+    249
+   ],
+   "dates": [
+    "2027-06-21",
+    "2027-06-22",
+    "2027-06-23",
+    "2027-06-24",
+    "2027-06-25",
+    "2027-06-26",
+    "2027-06-27"
+   ]
+  },
+  {
+   "page": 45,
+   "day_pages": [
+    250,
+    251,
+    252,
+    253,
+    254,
+    255,
+    256
+   ],
+   "dates": [
+    "2027-06-28",
+    "2027-06-29",
+    "2027-06-30",
+    "2027-07-01",
+    "2027-07-02",
+    "2027-07-03",
+    "2027-07-04"
+   ]
+  },
+  {
+   "page": 46,
+   "day_pages": [
+    257,
+    258,
+    259,
+    260,
+    261,
+    262,
+    263
+   ],
+   "dates": [
+    "2027-07-05",
+    "2027-07-06",
+    "2027-07-07",
+    "2027-07-08",
+    "2027-07-09",
+    "2027-07-10",
+    "2027-07-11"
+   ]
+  },
+  {
+   "page": 47,
+   "day_pages": [
+    264,
+    265,
+    266,
+    267,
+    268,
+    269,
+    270
+   ],
+   "dates": [
+    "2027-07-12",
+    "2027-07-13",
+    "2027-07-14",
+    "2027-07-15",
+    "2027-07-16",
+    "2027-07-17",
+    "2027-07-18"
+   ]
+  },
+  {
+   "page": 48,
+   "day_pages": [
+    271,
+    272,
+    273,
+    274,
+    275,
+    276,
+    277
+   ],
+   "dates": [
+    "2027-07-19",
+    "2027-07-20",
+    "2027-07-21",
+    "2027-07-22",
+    "2027-07-23",
+    "2027-07-24",
+    "2027-07-25"
+   ]
+  },
+  {
+   "page": 49,
+   "day_pages": [
+    278,
+    279,
+    280,
+    281,
+    282,
+    283,
+    284
+   ],
+   "dates": [
+    "2027-07-26",
+    "2027-07-27",
+    "2027-07-28",
+    "2027-07-29",
+    "2027-07-30",
+    "2027-07-31",
+    "2027-08-01"
+   ]
+  },
+  {
+   "page": 50,
+   "day_pages": [
+    285,
+    286,
+    287,
+    288,
+    289,
+    290,
+    291
+   ],
+   "dates": [
+    "2027-08-02",
+    "2027-08-03",
+    "2027-08-04",
+    "2027-08-05",
+    "2027-08-06",
+    "2027-08-07",
+    "2027-08-08"
+   ]
+  },
+  {
+   "page": 51,
+   "day_pages": [
+    292,
+    293,
+    294,
+    295,
+    296,
+    297,
+    298
+   ],
+   "dates": [
+    "2027-08-09",
+    "2027-08-10",
+    "2027-08-11",
+    "2027-08-12",
+    "2027-08-13",
+    "2027-08-14",
+    "2027-08-15"
+   ]
+  },
+  {
+   "page": 52,
+   "day_pages": [
+    299,
+    300,
+    301,
+    302,
+    303,
+    304,
+    305
+   ],
+   "dates": [
+    "2027-08-16",
+    "2027-08-17",
+    "2027-08-18",
+    "2027-08-19",
+    "2027-08-20",
+    "2027-08-21",
+    "2027-08-22"
+   ]
+  },
+  {
+   "page": 53,
+   "day_pages": [
+    306,
+    307,
+    308,
+    309,
+    310,
+    311,
+    312
+   ],
+   "dates": [
+    "2027-08-23",
+    "2027-08-24",
+    "2027-08-25",
+    "2027-08-26",
+    "2027-08-27",
+    "2027-08-28",
+    "2027-08-29"
+   ]
+  },
+  {
+   "page": 54,
+   "day_pages": [
+    313,
+    314,
+    315,
+    316,
+    317,
+    318,
+    319
+   ],
+   "dates": [
+    "2027-08-30",
+    "2027-08-31",
+    "2027-09-01",
+    "2027-09-02",
+    "2027-09-03",
+    "2027-09-04",
+    "2027-09-05"
+   ]
+  },
+  {
+   "page": 55,
+   "day_pages": [
+    320,
+    321,
+    322,
+    323,
+    324,
+    325,
+    326
+   ],
+   "dates": [
+    "2027-09-06",
+    "2027-09-07",
+    "2027-09-08",
+    "2027-09-09",
+    "2027-09-10",
+    "2027-09-11",
+    "2027-09-12"
+   ]
+  },
+  {
+   "page": 56,
+   "day_pages": [
+    327,
+    328,
+    329,
+    330,
+    331,
+    332,
+    333
+   ],
+   "dates": [
+    "2027-09-13",
+    "2027-09-14",
+    "2027-09-15",
+    "2027-09-16",
+    "2027-09-17",
+    "2027-09-18",
+    "2027-09-19"
+   ]
+  },
+  {
+   "page": 57,
+   "day_pages": [
+    334,
+    335,
+    336,
+    337,
+    338,
+    339,
+    340
+   ],
+   "dates": [
+    "2027-09-20",
+    "2027-09-21",
+    "2027-09-22",
+    "2027-09-23",
+    "2027-09-24",
+    "2027-09-25",
+    "2027-09-26"
+   ]
+  },
+  {
+   "page": 58,
+   "day_pages": [
+    341,
+    342,
+    343,
+    344,
+    345,
+    346,
+    347
+   ],
+   "dates": [
+    "2027-09-27",
+    "2027-09-28",
+    "2027-09-29",
+    "2027-09-30",
+    "2027-10-01",
+    "2027-10-02",
+    "2027-10-03"
+   ]
+  },
+  {
+   "page": 59,
+   "day_pages": [
+    348,
+    349,
+    350,
+    351,
+    352,
+    353,
+    354
+   ],
+   "dates": [
+    "2027-10-04",
+    "2027-10-05",
+    "2027-10-06",
+    "2027-10-07",
+    "2027-10-08",
+    "2027-10-09",
+    "2027-10-10"
+   ]
+  },
+  {
+   "page": 60,
+   "day_pages": [
+    355,
+    356,
+    357,
+    358,
+    359,
+    360,
+    361
+   ],
+   "dates": [
+    "2027-10-11",
+    "2027-10-12",
+    "2027-10-13",
+    "2027-10-14",
+    "2027-10-15",
+    "2027-10-16",
+    "2027-10-17"
+   ]
+  },
+  {
+   "page": 61,
+   "day_pages": [
+    362,
+    363,
+    364,
+    365,
+    366,
+    367,
+    368
+   ],
+   "dates": [
+    "2027-10-18",
+    "2027-10-19",
+    "2027-10-20",
+    "2027-10-21",
+    "2027-10-22",
+    "2027-10-23",
+    "2027-10-24"
+   ]
+  },
+  {
+   "page": 62,
+   "day_pages": [
+    369,
+    370,
+    371,
+    372,
+    373,
+    374,
+    375
+   ],
+   "dates": [
+    "2027-10-25",
+    "2027-10-26",
+    "2027-10-27",
+    "2027-10-28",
+    "2027-10-29",
+    "2027-10-30",
+    "2027-10-31"
+   ]
+  },
+  {
+   "page": 63,
+   "day_pages": [
+    376,
+    377,
+    378,
+    379,
+    380,
+    381,
+    382
+   ],
+   "dates": [
+    "2027-11-01",
+    "2027-11-02",
+    "2027-11-03",
+    "2027-11-04",
+    "2027-11-05",
+    "2027-11-06",
+    "2027-11-07"
+   ]
+  },
+  {
+   "page": 64,
+   "day_pages": [
+    383,
+    384,
+    385,
+    386,
+    387,
+    388,
+    389
+   ],
+   "dates": [
+    "2027-11-08",
+    "2027-11-09",
+    "2027-11-10",
+    "2027-11-11",
+    "2027-11-12",
+    "2027-11-13",
+    "2027-11-14"
+   ]
+  },
+  {
+   "page": 65,
+   "day_pages": [
+    390,
+    391,
+    392,
+    393,
+    394,
+    395,
+    396
+   ],
+   "dates": [
+    "2027-11-15",
+    "2027-11-16",
+    "2027-11-17",
+    "2027-11-18",
+    "2027-11-19",
+    "2027-11-20",
+    "2027-11-21"
+   ]
+  },
+  {
+   "page": 66,
+   "day_pages": [
+    397,
+    398,
+    399,
+    400,
+    401,
+    402,
+    403
+   ],
+   "dates": [
+    "2027-11-22",
+    "2027-11-23",
+    "2027-11-24",
+    "2027-11-25",
+    "2027-11-26",
+    "2027-11-27",
+    "2027-11-28"
+   ]
+  },
+  {
+   "page": 67,
+   "day_pages": [
+    404,
+    405,
+    406,
+    407,
+    408,
+    409,
+    410
+   ],
+   "dates": [
+    "2027-11-29",
+    "2027-11-30",
+    "2027-12-01",
+    "2027-12-02",
+    "2027-12-03",
+    "2027-12-04",
+    "2027-12-05"
+   ]
+  },
+  {
+   "page": 68,
+   "day_pages": [
+    411,
+    412,
+    413,
+    414,
+    415,
+    416,
+    417
+   ],
+   "dates": [
+    "2027-12-06",
+    "2027-12-07",
+    "2027-12-08",
+    "2027-12-09",
+    "2027-12-10",
+    "2027-12-11",
+    "2027-12-12"
+   ]
+  },
+  {
+   "page": 69,
+   "day_pages": [
+    418,
+    419,
+    420,
+    421,
+    422,
+    423,
+    424
+   ],
+   "dates": [
+    "2027-12-13",
+    "2027-12-14",
+    "2027-12-15",
+    "2027-12-16",
+    "2027-12-17",
+    "2027-12-18",
+    "2027-12-19"
+   ]
+  },
+  {
+   "page": 70,
+   "day_pages": [
+    425,
+    426,
+    427,
+    428,
+    429,
+    430,
+    431
+   ],
+   "dates": [
+    "2027-12-20",
+    "2027-12-21",
+    "2027-12-22",
+    "2027-12-23",
+    "2027-12-24",
+    "2027-12-25",
+    "2027-12-26"
+   ]
+  },
+  {
+   "page": 71,
+   "day_pages": [
+    432,
+    433,
+    434,
+    435,
+    436
+   ],
+   "dates": [
+    "2027-12-27",
+    "2027-12-28",
+    "2027-12-29",
+    "2027-12-30",
+    "2027-12-31"
+   ]
+  }
+ ],
+ "days": [
+  {
+   "date": "2027-01-01",
+   "weekday": "Friday",
+   "daily_page": 72,
+   "reflect_page": 437,
+   "more_notes_page": 802,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-01-02",
+   "weekday": "Saturday",
+   "daily_page": 73,
+   "reflect_page": 438,
+   "more_notes_page": 803,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-01-03",
+   "weekday": "Sunday",
+   "daily_page": 74,
+   "reflect_page": 439,
+   "more_notes_page": 804,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-01-04",
+   "weekday": "Monday",
+   "daily_page": 75,
+   "reflect_page": 440,
+   "more_notes_page": 805,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-01-05",
+   "weekday": "Tuesday",
+   "daily_page": 76,
+   "reflect_page": 441,
+   "more_notes_page": 806,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-01-06",
+   "weekday": "Wednesday",
+   "daily_page": 77,
+   "reflect_page": 442,
+   "more_notes_page": 807,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-01-07",
+   "weekday": "Thursday",
+   "daily_page": 78,
+   "reflect_page": 443,
+   "more_notes_page": 808,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-01-08",
+   "weekday": "Friday",
+   "daily_page": 79,
+   "reflect_page": 444,
+   "more_notes_page": 809,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-01-09",
+   "weekday": "Saturday",
+   "daily_page": 80,
+   "reflect_page": 445,
+   "more_notes_page": 810,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-01-10",
+   "weekday": "Sunday",
+   "daily_page": 81,
+   "reflect_page": 446,
+   "more_notes_page": 811,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-01-11",
+   "weekday": "Monday",
+   "daily_page": 82,
+   "reflect_page": 447,
+   "more_notes_page": 812,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-01-12",
+   "weekday": "Tuesday",
+   "daily_page": 83,
+   "reflect_page": 448,
+   "more_notes_page": 813,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-01-13",
+   "weekday": "Wednesday",
+   "daily_page": 84,
+   "reflect_page": 449,
+   "more_notes_page": 814,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-01-14",
+   "weekday": "Thursday",
+   "daily_page": 85,
+   "reflect_page": 450,
+   "more_notes_page": 815,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-01-15",
+   "weekday": "Friday",
+   "daily_page": 86,
+   "reflect_page": 451,
+   "more_notes_page": 816,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-01-16",
+   "weekday": "Saturday",
+   "daily_page": 87,
+   "reflect_page": 452,
+   "more_notes_page": 817,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-01-17",
+   "weekday": "Sunday",
+   "daily_page": 88,
+   "reflect_page": 453,
+   "more_notes_page": 818,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-01-18",
+   "weekday": "Monday",
+   "daily_page": 89,
+   "reflect_page": 454,
+   "more_notes_page": 819,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-01-19",
+   "weekday": "Tuesday",
+   "daily_page": 90,
+   "reflect_page": 455,
+   "more_notes_page": 820,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-01-20",
+   "weekday": "Wednesday",
+   "daily_page": 91,
+   "reflect_page": 456,
+   "more_notes_page": 821,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-01-21",
+   "weekday": "Thursday",
+   "daily_page": 92,
+   "reflect_page": 457,
+   "more_notes_page": 822,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-01-22",
+   "weekday": "Friday",
+   "daily_page": 93,
+   "reflect_page": 458,
+   "more_notes_page": 823,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-01-23",
+   "weekday": "Saturday",
+   "daily_page": 94,
+   "reflect_page": 459,
+   "more_notes_page": 824,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-01-24",
+   "weekday": "Sunday",
+   "daily_page": 95,
+   "reflect_page": 460,
+   "more_notes_page": 825,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-01-25",
+   "weekday": "Monday",
+   "daily_page": 96,
+   "reflect_page": 461,
+   "more_notes_page": 826,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-01-26",
+   "weekday": "Tuesday",
+   "daily_page": 97,
+   "reflect_page": 462,
+   "more_notes_page": 827,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-01-27",
+   "weekday": "Wednesday",
+   "daily_page": 98,
+   "reflect_page": 463,
+   "more_notes_page": 828,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-01-28",
+   "weekday": "Thursday",
+   "daily_page": 99,
+   "reflect_page": 464,
+   "more_notes_page": 829,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-01-29",
+   "weekday": "Friday",
+   "daily_page": 100,
+   "reflect_page": 465,
+   "more_notes_page": 830,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-01-30",
+   "weekday": "Saturday",
+   "daily_page": 101,
+   "reflect_page": 466,
+   "more_notes_page": 831,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-01-31",
+   "weekday": "Sunday",
+   "daily_page": 102,
+   "reflect_page": 467,
+   "more_notes_page": 832,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-02-01",
+   "weekday": "Monday",
+   "daily_page": 103,
+   "reflect_page": 468,
+   "more_notes_page": 833,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-02-02",
+   "weekday": "Tuesday",
+   "daily_page": 104,
+   "reflect_page": 469,
+   "more_notes_page": 834,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-02-03",
+   "weekday": "Wednesday",
+   "daily_page": 105,
+   "reflect_page": 470,
+   "more_notes_page": 835,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-02-04",
+   "weekday": "Thursday",
+   "daily_page": 106,
+   "reflect_page": 471,
+   "more_notes_page": 836,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-02-05",
+   "weekday": "Friday",
+   "daily_page": 107,
+   "reflect_page": 472,
+   "more_notes_page": 837,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-02-06",
+   "weekday": "Saturday",
+   "daily_page": 108,
+   "reflect_page": 473,
+   "more_notes_page": 838,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-02-07",
+   "weekday": "Sunday",
+   "daily_page": 109,
+   "reflect_page": 474,
+   "more_notes_page": 839,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-02-08",
+   "weekday": "Monday",
+   "daily_page": 110,
+   "reflect_page": 475,
+   "more_notes_page": 840,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-02-09",
+   "weekday": "Tuesday",
+   "daily_page": 111,
+   "reflect_page": 476,
+   "more_notes_page": 841,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-02-10",
+   "weekday": "Wednesday",
+   "daily_page": 112,
+   "reflect_page": 477,
+   "more_notes_page": 842,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-02-11",
+   "weekday": "Thursday",
+   "daily_page": 113,
+   "reflect_page": 478,
+   "more_notes_page": 843,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-02-12",
+   "weekday": "Friday",
+   "daily_page": 114,
+   "reflect_page": 479,
+   "more_notes_page": 844,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-02-13",
+   "weekday": "Saturday",
+   "daily_page": 115,
+   "reflect_page": 480,
+   "more_notes_page": 845,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-02-14",
+   "weekday": "Sunday",
+   "daily_page": 116,
+   "reflect_page": 481,
+   "more_notes_page": 846,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-02-15",
+   "weekday": "Monday",
+   "daily_page": 117,
+   "reflect_page": 482,
+   "more_notes_page": 847,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-02-16",
+   "weekday": "Tuesday",
+   "daily_page": 118,
+   "reflect_page": 483,
+   "more_notes_page": 848,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-02-17",
+   "weekday": "Wednesday",
+   "daily_page": 119,
+   "reflect_page": 484,
+   "more_notes_page": 849,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-02-18",
+   "weekday": "Thursday",
+   "daily_page": 120,
+   "reflect_page": 485,
+   "more_notes_page": 850,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-02-19",
+   "weekday": "Friday",
+   "daily_page": 121,
+   "reflect_page": 486,
+   "more_notes_page": 851,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-02-20",
+   "weekday": "Saturday",
+   "daily_page": 122,
+   "reflect_page": 487,
+   "more_notes_page": 852,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-02-21",
+   "weekday": "Sunday",
+   "daily_page": 123,
+   "reflect_page": 488,
+   "more_notes_page": 853,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-02-22",
+   "weekday": "Monday",
+   "daily_page": 124,
+   "reflect_page": 489,
+   "more_notes_page": 854,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-02-23",
+   "weekday": "Tuesday",
+   "daily_page": 125,
+   "reflect_page": 490,
+   "more_notes_page": 855,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-02-24",
+   "weekday": "Wednesday",
+   "daily_page": 126,
+   "reflect_page": 491,
+   "more_notes_page": 856,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-02-25",
+   "weekday": "Thursday",
+   "daily_page": 127,
+   "reflect_page": 492,
+   "more_notes_page": 857,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-02-26",
+   "weekday": "Friday",
+   "daily_page": 128,
+   "reflect_page": 493,
+   "more_notes_page": 858,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-02-27",
+   "weekday": "Saturday",
+   "daily_page": 129,
+   "reflect_page": 494,
+   "more_notes_page": 859,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-02-28",
+   "weekday": "Sunday",
+   "daily_page": 130,
+   "reflect_page": 495,
+   "more_notes_page": 860,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-03-01",
+   "weekday": "Monday",
+   "daily_page": 131,
+   "reflect_page": 496,
+   "more_notes_page": 861,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-03-02",
+   "weekday": "Tuesday",
+   "daily_page": 132,
+   "reflect_page": 497,
+   "more_notes_page": 862,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-03-03",
+   "weekday": "Wednesday",
+   "daily_page": 133,
+   "reflect_page": 498,
+   "more_notes_page": 863,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-03-04",
+   "weekday": "Thursday",
+   "daily_page": 134,
+   "reflect_page": 499,
+   "more_notes_page": 864,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-03-05",
+   "weekday": "Friday",
+   "daily_page": 135,
+   "reflect_page": 500,
+   "more_notes_page": 865,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-03-06",
+   "weekday": "Saturday",
+   "daily_page": 136,
+   "reflect_page": 501,
+   "more_notes_page": 866,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-03-07",
+   "weekday": "Sunday",
+   "daily_page": 137,
+   "reflect_page": 502,
+   "more_notes_page": 867,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-03-08",
+   "weekday": "Monday",
+   "daily_page": 138,
+   "reflect_page": 503,
+   "more_notes_page": 868,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-03-09",
+   "weekday": "Tuesday",
+   "daily_page": 139,
+   "reflect_page": 504,
+   "more_notes_page": 869,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-03-10",
+   "weekday": "Wednesday",
+   "daily_page": 140,
+   "reflect_page": 505,
+   "more_notes_page": 870,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-03-11",
+   "weekday": "Thursday",
+   "daily_page": 141,
+   "reflect_page": 506,
+   "more_notes_page": 871,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-03-12",
+   "weekday": "Friday",
+   "daily_page": 142,
+   "reflect_page": 507,
+   "more_notes_page": 872,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-03-13",
+   "weekday": "Saturday",
+   "daily_page": 143,
+   "reflect_page": 508,
+   "more_notes_page": 873,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-03-14",
+   "weekday": "Sunday",
+   "daily_page": 144,
+   "reflect_page": 509,
+   "more_notes_page": 874,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-03-15",
+   "weekday": "Monday",
+   "daily_page": 145,
+   "reflect_page": 510,
+   "more_notes_page": 875,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-03-16",
+   "weekday": "Tuesday",
+   "daily_page": 146,
+   "reflect_page": 511,
+   "more_notes_page": 876,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-03-17",
+   "weekday": "Wednesday",
+   "daily_page": 147,
+   "reflect_page": 512,
+   "more_notes_page": 877,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-03-18",
+   "weekday": "Thursday",
+   "daily_page": 148,
+   "reflect_page": 513,
+   "more_notes_page": 878,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-03-19",
+   "weekday": "Friday",
+   "daily_page": 149,
+   "reflect_page": 514,
+   "more_notes_page": 879,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-03-20",
+   "weekday": "Saturday",
+   "daily_page": 150,
+   "reflect_page": 515,
+   "more_notes_page": 880,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-03-21",
+   "weekday": "Sunday",
+   "daily_page": 151,
+   "reflect_page": 516,
+   "more_notes_page": 881,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-03-22",
+   "weekday": "Monday",
+   "daily_page": 152,
+   "reflect_page": 517,
+   "more_notes_page": 882,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-03-23",
+   "weekday": "Tuesday",
+   "daily_page": 153,
+   "reflect_page": 518,
+   "more_notes_page": 883,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-03-24",
+   "weekday": "Wednesday",
+   "daily_page": 154,
+   "reflect_page": 519,
+   "more_notes_page": 884,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-03-25",
+   "weekday": "Thursday",
+   "daily_page": 155,
+   "reflect_page": 520,
+   "more_notes_page": 885,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-03-26",
+   "weekday": "Friday",
+   "daily_page": 156,
+   "reflect_page": 521,
+   "more_notes_page": 886,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-03-27",
+   "weekday": "Saturday",
+   "daily_page": 157,
+   "reflect_page": 522,
+   "more_notes_page": 887,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-03-28",
+   "weekday": "Sunday",
+   "daily_page": 158,
+   "reflect_page": 523,
+   "more_notes_page": 888,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-03-29",
+   "weekday": "Monday",
+   "daily_page": 159,
+   "reflect_page": 524,
+   "more_notes_page": 889,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-03-30",
+   "weekday": "Tuesday",
+   "daily_page": 160,
+   "reflect_page": 525,
+   "more_notes_page": 890,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-03-31",
+   "weekday": "Wednesday",
+   "daily_page": 161,
+   "reflect_page": 526,
+   "more_notes_page": 891,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-04-01",
+   "weekday": "Thursday",
+   "daily_page": 162,
+   "reflect_page": 527,
+   "more_notes_page": 892,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-04-02",
+   "weekday": "Friday",
+   "daily_page": 163,
+   "reflect_page": 528,
+   "more_notes_page": 893,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-04-03",
+   "weekday": "Saturday",
+   "daily_page": 164,
+   "reflect_page": 529,
+   "more_notes_page": 894,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-04-04",
+   "weekday": "Sunday",
+   "daily_page": 165,
+   "reflect_page": 530,
+   "more_notes_page": 895,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-04-05",
+   "weekday": "Monday",
+   "daily_page": 166,
+   "reflect_page": 531,
+   "more_notes_page": 896,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-04-06",
+   "weekday": "Tuesday",
+   "daily_page": 167,
+   "reflect_page": 532,
+   "more_notes_page": 897,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-04-07",
+   "weekday": "Wednesday",
+   "daily_page": 168,
+   "reflect_page": 533,
+   "more_notes_page": 898,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-04-08",
+   "weekday": "Thursday",
+   "daily_page": 169,
+   "reflect_page": 534,
+   "more_notes_page": 899,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-04-09",
+   "weekday": "Friday",
+   "daily_page": 170,
+   "reflect_page": 535,
+   "more_notes_page": 900,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-04-10",
+   "weekday": "Saturday",
+   "daily_page": 171,
+   "reflect_page": 536,
+   "more_notes_page": 901,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-04-11",
+   "weekday": "Sunday",
+   "daily_page": 172,
+   "reflect_page": 537,
+   "more_notes_page": 902,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-04-12",
+   "weekday": "Monday",
+   "daily_page": 173,
+   "reflect_page": 538,
+   "more_notes_page": 903,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-04-13",
+   "weekday": "Tuesday",
+   "daily_page": 174,
+   "reflect_page": 539,
+   "more_notes_page": 904,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-04-14",
+   "weekday": "Wednesday",
+   "daily_page": 175,
+   "reflect_page": 540,
+   "more_notes_page": 905,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-04-15",
+   "weekday": "Thursday",
+   "daily_page": 176,
+   "reflect_page": 541,
+   "more_notes_page": 906,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-04-16",
+   "weekday": "Friday",
+   "daily_page": 177,
+   "reflect_page": 542,
+   "more_notes_page": 907,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-04-17",
+   "weekday": "Saturday",
+   "daily_page": 178,
+   "reflect_page": 543,
+   "more_notes_page": 908,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-04-18",
+   "weekday": "Sunday",
+   "daily_page": 179,
+   "reflect_page": 544,
+   "more_notes_page": 909,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-04-19",
+   "weekday": "Monday",
+   "daily_page": 180,
+   "reflect_page": 545,
+   "more_notes_page": 910,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-04-20",
+   "weekday": "Tuesday",
+   "daily_page": 181,
+   "reflect_page": 546,
+   "more_notes_page": 911,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-04-21",
+   "weekday": "Wednesday",
+   "daily_page": 182,
+   "reflect_page": 547,
+   "more_notes_page": 912,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-04-22",
+   "weekday": "Thursday",
+   "daily_page": 183,
+   "reflect_page": 548,
+   "more_notes_page": 913,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-04-23",
+   "weekday": "Friday",
+   "daily_page": 184,
+   "reflect_page": 549,
+   "more_notes_page": 914,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-04-24",
+   "weekday": "Saturday",
+   "daily_page": 185,
+   "reflect_page": 550,
+   "more_notes_page": 915,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-04-25",
+   "weekday": "Sunday",
+   "daily_page": 186,
+   "reflect_page": 551,
+   "more_notes_page": 916,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-04-26",
+   "weekday": "Monday",
+   "daily_page": 187,
+   "reflect_page": 552,
+   "more_notes_page": 917,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-04-27",
+   "weekday": "Tuesday",
+   "daily_page": 188,
+   "reflect_page": 553,
+   "more_notes_page": 918,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-04-28",
+   "weekday": "Wednesday",
+   "daily_page": 189,
+   "reflect_page": 554,
+   "more_notes_page": 919,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-04-29",
+   "weekday": "Thursday",
+   "daily_page": 190,
+   "reflect_page": 555,
+   "more_notes_page": 920,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-04-30",
+   "weekday": "Friday",
+   "daily_page": 191,
+   "reflect_page": 556,
+   "more_notes_page": 921,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-05-01",
+   "weekday": "Saturday",
+   "daily_page": 192,
+   "reflect_page": 557,
+   "more_notes_page": 922,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-05-02",
+   "weekday": "Sunday",
+   "daily_page": 193,
+   "reflect_page": 558,
+   "more_notes_page": 923,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-05-03",
+   "weekday": "Monday",
+   "daily_page": 194,
+   "reflect_page": 559,
+   "more_notes_page": 924,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-05-04",
+   "weekday": "Tuesday",
+   "daily_page": 195,
+   "reflect_page": 560,
+   "more_notes_page": 925,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-05-05",
+   "weekday": "Wednesday",
+   "daily_page": 196,
+   "reflect_page": 561,
+   "more_notes_page": 926,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-05-06",
+   "weekday": "Thursday",
+   "daily_page": 197,
+   "reflect_page": 562,
+   "more_notes_page": 927,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-05-07",
+   "weekday": "Friday",
+   "daily_page": 198,
+   "reflect_page": 563,
+   "more_notes_page": 928,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-05-08",
+   "weekday": "Saturday",
+   "daily_page": 199,
+   "reflect_page": 564,
+   "more_notes_page": 929,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-05-09",
+   "weekday": "Sunday",
+   "daily_page": 200,
+   "reflect_page": 565,
+   "more_notes_page": 930,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-05-10",
+   "weekday": "Monday",
+   "daily_page": 201,
+   "reflect_page": 566,
+   "more_notes_page": 931,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-05-11",
+   "weekday": "Tuesday",
+   "daily_page": 202,
+   "reflect_page": 567,
+   "more_notes_page": 932,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-05-12",
+   "weekday": "Wednesday",
+   "daily_page": 203,
+   "reflect_page": 568,
+   "more_notes_page": 933,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-05-13",
+   "weekday": "Thursday",
+   "daily_page": 204,
+   "reflect_page": 569,
+   "more_notes_page": 934,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-05-14",
+   "weekday": "Friday",
+   "daily_page": 205,
+   "reflect_page": 570,
+   "more_notes_page": 935,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-05-15",
+   "weekday": "Saturday",
+   "daily_page": 206,
+   "reflect_page": 571,
+   "more_notes_page": 936,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-05-16",
+   "weekday": "Sunday",
+   "daily_page": 207,
+   "reflect_page": 572,
+   "more_notes_page": 937,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-05-17",
+   "weekday": "Monday",
+   "daily_page": 208,
+   "reflect_page": 573,
+   "more_notes_page": 938,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-05-18",
+   "weekday": "Tuesday",
+   "daily_page": 209,
+   "reflect_page": 574,
+   "more_notes_page": 939,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-05-19",
+   "weekday": "Wednesday",
+   "daily_page": 210,
+   "reflect_page": 575,
+   "more_notes_page": 940,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-05-20",
+   "weekday": "Thursday",
+   "daily_page": 211,
+   "reflect_page": 576,
+   "more_notes_page": 941,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-05-21",
+   "weekday": "Friday",
+   "daily_page": 212,
+   "reflect_page": 577,
+   "more_notes_page": 942,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-05-22",
+   "weekday": "Saturday",
+   "daily_page": 213,
+   "reflect_page": 578,
+   "more_notes_page": 943,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-05-23",
+   "weekday": "Sunday",
+   "daily_page": 214,
+   "reflect_page": 579,
+   "more_notes_page": 944,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-05-24",
+   "weekday": "Monday",
+   "daily_page": 215,
+   "reflect_page": 580,
+   "more_notes_page": 945,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-05-25",
+   "weekday": "Tuesday",
+   "daily_page": 216,
+   "reflect_page": 581,
+   "more_notes_page": 946,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-05-26",
+   "weekday": "Wednesday",
+   "daily_page": 217,
+   "reflect_page": 582,
+   "more_notes_page": 947,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-05-27",
+   "weekday": "Thursday",
+   "daily_page": 218,
+   "reflect_page": 583,
+   "more_notes_page": 948,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-05-28",
+   "weekday": "Friday",
+   "daily_page": 219,
+   "reflect_page": 584,
+   "more_notes_page": 949,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-05-29",
+   "weekday": "Saturday",
+   "daily_page": 220,
+   "reflect_page": 585,
+   "more_notes_page": 950,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-05-30",
+   "weekday": "Sunday",
+   "daily_page": 221,
+   "reflect_page": 586,
+   "more_notes_page": 951,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-05-31",
+   "weekday": "Monday",
+   "daily_page": 222,
+   "reflect_page": 587,
+   "more_notes_page": 952,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-06-01",
+   "weekday": "Tuesday",
+   "daily_page": 223,
+   "reflect_page": 588,
+   "more_notes_page": 953,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-06-02",
+   "weekday": "Wednesday",
+   "daily_page": 224,
+   "reflect_page": 589,
+   "more_notes_page": 954,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-06-03",
+   "weekday": "Thursday",
+   "daily_page": 225,
+   "reflect_page": 590,
+   "more_notes_page": 955,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-06-04",
+   "weekday": "Friday",
+   "daily_page": 226,
+   "reflect_page": 591,
+   "more_notes_page": 956,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-06-05",
+   "weekday": "Saturday",
+   "daily_page": 227,
+   "reflect_page": 592,
+   "more_notes_page": 957,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-06-06",
+   "weekday": "Sunday",
+   "daily_page": 228,
+   "reflect_page": 593,
+   "more_notes_page": 958,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-06-07",
+   "weekday": "Monday",
+   "daily_page": 229,
+   "reflect_page": 594,
+   "more_notes_page": 959,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-06-08",
+   "weekday": "Tuesday",
+   "daily_page": 230,
+   "reflect_page": 595,
+   "more_notes_page": 960,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-06-09",
+   "weekday": "Wednesday",
+   "daily_page": 231,
+   "reflect_page": 596,
+   "more_notes_page": 961,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-06-10",
+   "weekday": "Thursday",
+   "daily_page": 232,
+   "reflect_page": 597,
+   "more_notes_page": 962,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-06-11",
+   "weekday": "Friday",
+   "daily_page": 233,
+   "reflect_page": 598,
+   "more_notes_page": 963,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-06-12",
+   "weekday": "Saturday",
+   "daily_page": 234,
+   "reflect_page": 599,
+   "more_notes_page": 964,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-06-13",
+   "weekday": "Sunday",
+   "daily_page": 235,
+   "reflect_page": 600,
+   "more_notes_page": 965,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-06-14",
+   "weekday": "Monday",
+   "daily_page": 236,
+   "reflect_page": 601,
+   "more_notes_page": 966,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-06-15",
+   "weekday": "Tuesday",
+   "daily_page": 237,
+   "reflect_page": 602,
+   "more_notes_page": 967,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-06-16",
+   "weekday": "Wednesday",
+   "daily_page": 238,
+   "reflect_page": 603,
+   "more_notes_page": 968,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-06-17",
+   "weekday": "Thursday",
+   "daily_page": 239,
+   "reflect_page": 604,
+   "more_notes_page": 969,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-06-18",
+   "weekday": "Friday",
+   "daily_page": 240,
+   "reflect_page": 605,
+   "more_notes_page": 970,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-06-19",
+   "weekday": "Saturday",
+   "daily_page": 241,
+   "reflect_page": 606,
+   "more_notes_page": 971,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-06-20",
+   "weekday": "Sunday",
+   "daily_page": 242,
+   "reflect_page": 607,
+   "more_notes_page": 972,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-06-21",
+   "weekday": "Monday",
+   "daily_page": 243,
+   "reflect_page": 608,
+   "more_notes_page": 973,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-06-22",
+   "weekday": "Tuesday",
+   "daily_page": 244,
+   "reflect_page": 609,
+   "more_notes_page": 974,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-06-23",
+   "weekday": "Wednesday",
+   "daily_page": 245,
+   "reflect_page": 610,
+   "more_notes_page": 975,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-06-24",
+   "weekday": "Thursday",
+   "daily_page": 246,
+   "reflect_page": 611,
+   "more_notes_page": 976,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-06-25",
+   "weekday": "Friday",
+   "daily_page": 247,
+   "reflect_page": 612,
+   "more_notes_page": 977,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-06-26",
+   "weekday": "Saturday",
+   "daily_page": 248,
+   "reflect_page": 613,
+   "more_notes_page": 978,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-06-27",
+   "weekday": "Sunday",
+   "daily_page": 249,
+   "reflect_page": 614,
+   "more_notes_page": 979,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-06-28",
+   "weekday": "Monday",
+   "daily_page": 250,
+   "reflect_page": 615,
+   "more_notes_page": 980,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-06-29",
+   "weekday": "Tuesday",
+   "daily_page": 251,
+   "reflect_page": 616,
+   "more_notes_page": 981,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-06-30",
+   "weekday": "Wednesday",
+   "daily_page": 252,
+   "reflect_page": 617,
+   "more_notes_page": 982,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-07-01",
+   "weekday": "Thursday",
+   "daily_page": 253,
+   "reflect_page": 618,
+   "more_notes_page": 983,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-07-02",
+   "weekday": "Friday",
+   "daily_page": 254,
+   "reflect_page": 619,
+   "more_notes_page": 984,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-07-03",
+   "weekday": "Saturday",
+   "daily_page": 255,
+   "reflect_page": 620,
+   "more_notes_page": 985,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-07-04",
+   "weekday": "Sunday",
+   "daily_page": 256,
+   "reflect_page": 621,
+   "more_notes_page": 986,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-07-05",
+   "weekday": "Monday",
+   "daily_page": 257,
+   "reflect_page": 622,
+   "more_notes_page": 987,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-07-06",
+   "weekday": "Tuesday",
+   "daily_page": 258,
+   "reflect_page": 623,
+   "more_notes_page": 988,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-07-07",
+   "weekday": "Wednesday",
+   "daily_page": 259,
+   "reflect_page": 624,
+   "more_notes_page": 989,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-07-08",
+   "weekday": "Thursday",
+   "daily_page": 260,
+   "reflect_page": 625,
+   "more_notes_page": 990,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-07-09",
+   "weekday": "Friday",
+   "daily_page": 261,
+   "reflect_page": 626,
+   "more_notes_page": 991,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-07-10",
+   "weekday": "Saturday",
+   "daily_page": 262,
+   "reflect_page": 627,
+   "more_notes_page": 992,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-07-11",
+   "weekday": "Sunday",
+   "daily_page": 263,
+   "reflect_page": 628,
+   "more_notes_page": 993,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-07-12",
+   "weekday": "Monday",
+   "daily_page": 264,
+   "reflect_page": 629,
+   "more_notes_page": 994,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-07-13",
+   "weekday": "Tuesday",
+   "daily_page": 265,
+   "reflect_page": 630,
+   "more_notes_page": 995,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-07-14",
+   "weekday": "Wednesday",
+   "daily_page": 266,
+   "reflect_page": 631,
+   "more_notes_page": 996,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-07-15",
+   "weekday": "Thursday",
+   "daily_page": 267,
+   "reflect_page": 632,
+   "more_notes_page": 997,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-07-16",
+   "weekday": "Friday",
+   "daily_page": 268,
+   "reflect_page": 633,
+   "more_notes_page": 998,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-07-17",
+   "weekday": "Saturday",
+   "daily_page": 269,
+   "reflect_page": 634,
+   "more_notes_page": 999,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-07-18",
+   "weekday": "Sunday",
+   "daily_page": 270,
+   "reflect_page": 635,
+   "more_notes_page": 1000,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-07-19",
+   "weekday": "Monday",
+   "daily_page": 271,
+   "reflect_page": 636,
+   "more_notes_page": 1001,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-07-20",
+   "weekday": "Tuesday",
+   "daily_page": 272,
+   "reflect_page": 637,
+   "more_notes_page": 1002,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-07-21",
+   "weekday": "Wednesday",
+   "daily_page": 273,
+   "reflect_page": 638,
+   "more_notes_page": 1003,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-07-22",
+   "weekday": "Thursday",
+   "daily_page": 274,
+   "reflect_page": 639,
+   "more_notes_page": 1004,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-07-23",
+   "weekday": "Friday",
+   "daily_page": 275,
+   "reflect_page": 640,
+   "more_notes_page": 1005,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-07-24",
+   "weekday": "Saturday",
+   "daily_page": 276,
+   "reflect_page": 641,
+   "more_notes_page": 1006,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-07-25",
+   "weekday": "Sunday",
+   "daily_page": 277,
+   "reflect_page": 642,
+   "more_notes_page": 1007,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-07-26",
+   "weekday": "Monday",
+   "daily_page": 278,
+   "reflect_page": 643,
+   "more_notes_page": 1008,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-07-27",
+   "weekday": "Tuesday",
+   "daily_page": 279,
+   "reflect_page": 644,
+   "more_notes_page": 1009,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-07-28",
+   "weekday": "Wednesday",
+   "daily_page": 280,
+   "reflect_page": 645,
+   "more_notes_page": 1010,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-07-29",
+   "weekday": "Thursday",
+   "daily_page": 281,
+   "reflect_page": 646,
+   "more_notes_page": 1011,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-07-30",
+   "weekday": "Friday",
+   "daily_page": 282,
+   "reflect_page": 647,
+   "more_notes_page": 1012,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-07-31",
+   "weekday": "Saturday",
+   "daily_page": 283,
+   "reflect_page": 648,
+   "more_notes_page": 1013,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-08-01",
+   "weekday": "Sunday",
+   "daily_page": 284,
+   "reflect_page": 649,
+   "more_notes_page": 1014,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-08-02",
+   "weekday": "Monday",
+   "daily_page": 285,
+   "reflect_page": 650,
+   "more_notes_page": 1015,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-08-03",
+   "weekday": "Tuesday",
+   "daily_page": 286,
+   "reflect_page": 651,
+   "more_notes_page": 1016,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-08-04",
+   "weekday": "Wednesday",
+   "daily_page": 287,
+   "reflect_page": 652,
+   "more_notes_page": 1017,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-08-05",
+   "weekday": "Thursday",
+   "daily_page": 288,
+   "reflect_page": 653,
+   "more_notes_page": 1018,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-08-06",
+   "weekday": "Friday",
+   "daily_page": 289,
+   "reflect_page": 654,
+   "more_notes_page": 1019,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-08-07",
+   "weekday": "Saturday",
+   "daily_page": 290,
+   "reflect_page": 655,
+   "more_notes_page": 1020,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-08-08",
+   "weekday": "Sunday",
+   "daily_page": 291,
+   "reflect_page": 656,
+   "more_notes_page": 1021,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-08-09",
+   "weekday": "Monday",
+   "daily_page": 292,
+   "reflect_page": 657,
+   "more_notes_page": 1022,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-08-10",
+   "weekday": "Tuesday",
+   "daily_page": 293,
+   "reflect_page": 658,
+   "more_notes_page": 1023,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-08-11",
+   "weekday": "Wednesday",
+   "daily_page": 294,
+   "reflect_page": 659,
+   "more_notes_page": 1024,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-08-12",
+   "weekday": "Thursday",
+   "daily_page": 295,
+   "reflect_page": 660,
+   "more_notes_page": 1025,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-08-13",
+   "weekday": "Friday",
+   "daily_page": 296,
+   "reflect_page": 661,
+   "more_notes_page": 1026,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-08-14",
+   "weekday": "Saturday",
+   "daily_page": 297,
+   "reflect_page": 662,
+   "more_notes_page": 1027,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-08-15",
+   "weekday": "Sunday",
+   "daily_page": 298,
+   "reflect_page": 663,
+   "more_notes_page": 1028,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-08-16",
+   "weekday": "Monday",
+   "daily_page": 299,
+   "reflect_page": 664,
+   "more_notes_page": 1029,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-08-17",
+   "weekday": "Tuesday",
+   "daily_page": 300,
+   "reflect_page": 665,
+   "more_notes_page": 1030,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-08-18",
+   "weekday": "Wednesday",
+   "daily_page": 301,
+   "reflect_page": 666,
+   "more_notes_page": 1031,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-08-19",
+   "weekday": "Thursday",
+   "daily_page": 302,
+   "reflect_page": 667,
+   "more_notes_page": 1032,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-08-20",
+   "weekday": "Friday",
+   "daily_page": 303,
+   "reflect_page": 668,
+   "more_notes_page": 1033,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-08-21",
+   "weekday": "Saturday",
+   "daily_page": 304,
+   "reflect_page": 669,
+   "more_notes_page": 1034,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-08-22",
+   "weekday": "Sunday",
+   "daily_page": 305,
+   "reflect_page": 670,
+   "more_notes_page": 1035,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-08-23",
+   "weekday": "Monday",
+   "daily_page": 306,
+   "reflect_page": 671,
+   "more_notes_page": 1036,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-08-24",
+   "weekday": "Tuesday",
+   "daily_page": 307,
+   "reflect_page": 672,
+   "more_notes_page": 1037,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-08-25",
+   "weekday": "Wednesday",
+   "daily_page": 308,
+   "reflect_page": 673,
+   "more_notes_page": 1038,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-08-26",
+   "weekday": "Thursday",
+   "daily_page": 309,
+   "reflect_page": 674,
+   "more_notes_page": 1039,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-08-27",
+   "weekday": "Friday",
+   "daily_page": 310,
+   "reflect_page": 675,
+   "more_notes_page": 1040,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-08-28",
+   "weekday": "Saturday",
+   "daily_page": 311,
+   "reflect_page": 676,
+   "more_notes_page": 1041,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-08-29",
+   "weekday": "Sunday",
+   "daily_page": 312,
+   "reflect_page": 677,
+   "more_notes_page": 1042,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-08-30",
+   "weekday": "Monday",
+   "daily_page": 313,
+   "reflect_page": 678,
+   "more_notes_page": 1043,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-08-31",
+   "weekday": "Tuesday",
+   "daily_page": 314,
+   "reflect_page": 679,
+   "more_notes_page": 1044,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-09-01",
+   "weekday": "Wednesday",
+   "daily_page": 315,
+   "reflect_page": 680,
+   "more_notes_page": 1045,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-09-02",
+   "weekday": "Thursday",
+   "daily_page": 316,
+   "reflect_page": 681,
+   "more_notes_page": 1046,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-09-03",
+   "weekday": "Friday",
+   "daily_page": 317,
+   "reflect_page": 682,
+   "more_notes_page": 1047,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-09-04",
+   "weekday": "Saturday",
+   "daily_page": 318,
+   "reflect_page": 683,
+   "more_notes_page": 1048,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-09-05",
+   "weekday": "Sunday",
+   "daily_page": 319,
+   "reflect_page": 684,
+   "more_notes_page": 1049,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-09-06",
+   "weekday": "Monday",
+   "daily_page": 320,
+   "reflect_page": 685,
+   "more_notes_page": 1050,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-09-07",
+   "weekday": "Tuesday",
+   "daily_page": 321,
+   "reflect_page": 686,
+   "more_notes_page": 1051,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-09-08",
+   "weekday": "Wednesday",
+   "daily_page": 322,
+   "reflect_page": 687,
+   "more_notes_page": 1052,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-09-09",
+   "weekday": "Thursday",
+   "daily_page": 323,
+   "reflect_page": 688,
+   "more_notes_page": 1053,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-09-10",
+   "weekday": "Friday",
+   "daily_page": 324,
+   "reflect_page": 689,
+   "more_notes_page": 1054,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-09-11",
+   "weekday": "Saturday",
+   "daily_page": 325,
+   "reflect_page": 690,
+   "more_notes_page": 1055,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-09-12",
+   "weekday": "Sunday",
+   "daily_page": 326,
+   "reflect_page": 691,
+   "more_notes_page": 1056,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-09-13",
+   "weekday": "Monday",
+   "daily_page": 327,
+   "reflect_page": 692,
+   "more_notes_page": 1057,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-09-14",
+   "weekday": "Tuesday",
+   "daily_page": 328,
+   "reflect_page": 693,
+   "more_notes_page": 1058,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-09-15",
+   "weekday": "Wednesday",
+   "daily_page": 329,
+   "reflect_page": 694,
+   "more_notes_page": 1059,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-09-16",
+   "weekday": "Thursday",
+   "daily_page": 330,
+   "reflect_page": 695,
+   "more_notes_page": 1060,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-09-17",
+   "weekday": "Friday",
+   "daily_page": 331,
+   "reflect_page": 696,
+   "more_notes_page": 1061,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-09-18",
+   "weekday": "Saturday",
+   "daily_page": 332,
+   "reflect_page": 697,
+   "more_notes_page": 1062,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-09-19",
+   "weekday": "Sunday",
+   "daily_page": 333,
+   "reflect_page": 698,
+   "more_notes_page": 1063,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-09-20",
+   "weekday": "Monday",
+   "daily_page": 334,
+   "reflect_page": 699,
+   "more_notes_page": 1064,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-09-21",
+   "weekday": "Tuesday",
+   "daily_page": 335,
+   "reflect_page": 700,
+   "more_notes_page": 1065,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-09-22",
+   "weekday": "Wednesday",
+   "daily_page": 336,
+   "reflect_page": 701,
+   "more_notes_page": 1066,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-09-23",
+   "weekday": "Thursday",
+   "daily_page": 337,
+   "reflect_page": 702,
+   "more_notes_page": 1067,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-09-24",
+   "weekday": "Friday",
+   "daily_page": 338,
+   "reflect_page": 703,
+   "more_notes_page": 1068,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-09-25",
+   "weekday": "Saturday",
+   "daily_page": 339,
+   "reflect_page": 704,
+   "more_notes_page": 1069,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-09-26",
+   "weekday": "Sunday",
+   "daily_page": 340,
+   "reflect_page": 705,
+   "more_notes_page": 1070,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-09-27",
+   "weekday": "Monday",
+   "daily_page": 341,
+   "reflect_page": 706,
+   "more_notes_page": 1071,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-09-28",
+   "weekday": "Tuesday",
+   "daily_page": 342,
+   "reflect_page": 707,
+   "more_notes_page": 1072,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-09-29",
+   "weekday": "Wednesday",
+   "daily_page": 343,
+   "reflect_page": 708,
+   "more_notes_page": 1073,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-09-30",
+   "weekday": "Thursday",
+   "daily_page": 344,
+   "reflect_page": 709,
+   "more_notes_page": 1074,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-10-01",
+   "weekday": "Friday",
+   "daily_page": 345,
+   "reflect_page": 710,
+   "more_notes_page": 1075,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-10-02",
+   "weekday": "Saturday",
+   "daily_page": 346,
+   "reflect_page": 711,
+   "more_notes_page": 1076,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-10-03",
+   "weekday": "Sunday",
+   "daily_page": 347,
+   "reflect_page": 712,
+   "more_notes_page": 1077,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-10-04",
+   "weekday": "Monday",
+   "daily_page": 348,
+   "reflect_page": 713,
+   "more_notes_page": 1078,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-10-05",
+   "weekday": "Tuesday",
+   "daily_page": 349,
+   "reflect_page": 714,
+   "more_notes_page": 1079,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-10-06",
+   "weekday": "Wednesday",
+   "daily_page": 350,
+   "reflect_page": 715,
+   "more_notes_page": 1080,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-10-07",
+   "weekday": "Thursday",
+   "daily_page": 351,
+   "reflect_page": 716,
+   "more_notes_page": 1081,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-10-08",
+   "weekday": "Friday",
+   "daily_page": 352,
+   "reflect_page": 717,
+   "more_notes_page": 1082,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-10-09",
+   "weekday": "Saturday",
+   "daily_page": 353,
+   "reflect_page": 718,
+   "more_notes_page": 1083,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-10-10",
+   "weekday": "Sunday",
+   "daily_page": 354,
+   "reflect_page": 719,
+   "more_notes_page": 1084,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-10-11",
+   "weekday": "Monday",
+   "daily_page": 355,
+   "reflect_page": 720,
+   "more_notes_page": 1085,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-10-12",
+   "weekday": "Tuesday",
+   "daily_page": 356,
+   "reflect_page": 721,
+   "more_notes_page": 1086,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-10-13",
+   "weekday": "Wednesday",
+   "daily_page": 357,
+   "reflect_page": 722,
+   "more_notes_page": 1087,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-10-14",
+   "weekday": "Thursday",
+   "daily_page": 358,
+   "reflect_page": 723,
+   "more_notes_page": 1088,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-10-15",
+   "weekday": "Friday",
+   "daily_page": 359,
+   "reflect_page": 724,
+   "more_notes_page": 1089,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-10-16",
+   "weekday": "Saturday",
+   "daily_page": 360,
+   "reflect_page": 725,
+   "more_notes_page": 1090,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-10-17",
+   "weekday": "Sunday",
+   "daily_page": 361,
+   "reflect_page": 726,
+   "more_notes_page": 1091,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-10-18",
+   "weekday": "Monday",
+   "daily_page": 362,
+   "reflect_page": 727,
+   "more_notes_page": 1092,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-10-19",
+   "weekday": "Tuesday",
+   "daily_page": 363,
+   "reflect_page": 728,
+   "more_notes_page": 1093,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-10-20",
+   "weekday": "Wednesday",
+   "daily_page": 364,
+   "reflect_page": 729,
+   "more_notes_page": 1094,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-10-21",
+   "weekday": "Thursday",
+   "daily_page": 365,
+   "reflect_page": 730,
+   "more_notes_page": 1095,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-10-22",
+   "weekday": "Friday",
+   "daily_page": 366,
+   "reflect_page": 731,
+   "more_notes_page": 1096,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-10-23",
+   "weekday": "Saturday",
+   "daily_page": 367,
+   "reflect_page": 732,
+   "more_notes_page": 1097,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-10-24",
+   "weekday": "Sunday",
+   "daily_page": 368,
+   "reflect_page": 733,
+   "more_notes_page": 1098,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-10-25",
+   "weekday": "Monday",
+   "daily_page": 369,
+   "reflect_page": 734,
+   "more_notes_page": 1099,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-10-26",
+   "weekday": "Tuesday",
+   "daily_page": 370,
+   "reflect_page": 735,
+   "more_notes_page": 1100,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-10-27",
+   "weekday": "Wednesday",
+   "daily_page": 371,
+   "reflect_page": 736,
+   "more_notes_page": 1101,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-10-28",
+   "weekday": "Thursday",
+   "daily_page": 372,
+   "reflect_page": 737,
+   "more_notes_page": 1102,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-10-29",
+   "weekday": "Friday",
+   "daily_page": 373,
+   "reflect_page": 738,
+   "more_notes_page": 1103,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-10-30",
+   "weekday": "Saturday",
+   "daily_page": 374,
+   "reflect_page": 739,
+   "more_notes_page": 1104,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-10-31",
+   "weekday": "Sunday",
+   "daily_page": 375,
+   "reflect_page": 740,
+   "more_notes_page": 1105,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-11-01",
+   "weekday": "Monday",
+   "daily_page": 376,
+   "reflect_page": 741,
+   "more_notes_page": 1106,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-11-02",
+   "weekday": "Tuesday",
+   "daily_page": 377,
+   "reflect_page": 742,
+   "more_notes_page": 1107,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-11-03",
+   "weekday": "Wednesday",
+   "daily_page": 378,
+   "reflect_page": 743,
+   "more_notes_page": 1108,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-11-04",
+   "weekday": "Thursday",
+   "daily_page": 379,
+   "reflect_page": 744,
+   "more_notes_page": 1109,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-11-05",
+   "weekday": "Friday",
+   "daily_page": 380,
+   "reflect_page": 745,
+   "more_notes_page": 1110,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-11-06",
+   "weekday": "Saturday",
+   "daily_page": 381,
+   "reflect_page": 746,
+   "more_notes_page": 1111,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-11-07",
+   "weekday": "Sunday",
+   "daily_page": 382,
+   "reflect_page": 747,
+   "more_notes_page": 1112,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-11-08",
+   "weekday": "Monday",
+   "daily_page": 383,
+   "reflect_page": 748,
+   "more_notes_page": 1113,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-11-09",
+   "weekday": "Tuesday",
+   "daily_page": 384,
+   "reflect_page": 749,
+   "more_notes_page": 1114,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-11-10",
+   "weekday": "Wednesday",
+   "daily_page": 385,
+   "reflect_page": 750,
+   "more_notes_page": 1115,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-11-11",
+   "weekday": "Thursday",
+   "daily_page": 386,
+   "reflect_page": 751,
+   "more_notes_page": 1116,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-11-12",
+   "weekday": "Friday",
+   "daily_page": 387,
+   "reflect_page": 752,
+   "more_notes_page": 1117,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-11-13",
+   "weekday": "Saturday",
+   "daily_page": 388,
+   "reflect_page": 753,
+   "more_notes_page": 1118,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-11-14",
+   "weekday": "Sunday",
+   "daily_page": 389,
+   "reflect_page": 754,
+   "more_notes_page": 1119,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-11-15",
+   "weekday": "Monday",
+   "daily_page": 390,
+   "reflect_page": 755,
+   "more_notes_page": 1120,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-11-16",
+   "weekday": "Tuesday",
+   "daily_page": 391,
+   "reflect_page": 756,
+   "more_notes_page": 1121,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-11-17",
+   "weekday": "Wednesday",
+   "daily_page": 392,
+   "reflect_page": 757,
+   "more_notes_page": 1122,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-11-18",
+   "weekday": "Thursday",
+   "daily_page": 393,
+   "reflect_page": 758,
+   "more_notes_page": 1123,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-11-19",
+   "weekday": "Friday",
+   "daily_page": 394,
+   "reflect_page": 759,
+   "more_notes_page": 1124,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-11-20",
+   "weekday": "Saturday",
+   "daily_page": 395,
+   "reflect_page": 760,
+   "more_notes_page": 1125,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-11-21",
+   "weekday": "Sunday",
+   "daily_page": 396,
+   "reflect_page": 761,
+   "more_notes_page": 1126,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-11-22",
+   "weekday": "Monday",
+   "daily_page": 397,
+   "reflect_page": 762,
+   "more_notes_page": 1127,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-11-23",
+   "weekday": "Tuesday",
+   "daily_page": 398,
+   "reflect_page": 763,
+   "more_notes_page": 1128,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-11-24",
+   "weekday": "Wednesday",
+   "daily_page": 399,
+   "reflect_page": 764,
+   "more_notes_page": 1129,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-11-25",
+   "weekday": "Thursday",
+   "daily_page": 400,
+   "reflect_page": 765,
+   "more_notes_page": 1130,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-11-26",
+   "weekday": "Friday",
+   "daily_page": 401,
+   "reflect_page": 766,
+   "more_notes_page": 1131,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-11-27",
+   "weekday": "Saturday",
+   "daily_page": 402,
+   "reflect_page": 767,
+   "more_notes_page": 1132,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-11-28",
+   "weekday": "Sunday",
+   "daily_page": 403,
+   "reflect_page": 768,
+   "more_notes_page": 1133,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-11-29",
+   "weekday": "Monday",
+   "daily_page": 404,
+   "reflect_page": 769,
+   "more_notes_page": 1134,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-11-30",
+   "weekday": "Tuesday",
+   "daily_page": 405,
+   "reflect_page": 770,
+   "more_notes_page": 1135,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-12-01",
+   "weekday": "Wednesday",
+   "daily_page": 406,
+   "reflect_page": 771,
+   "more_notes_page": 1136,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-12-02",
+   "weekday": "Thursday",
+   "daily_page": 407,
+   "reflect_page": 772,
+   "more_notes_page": 1137,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-12-03",
+   "weekday": "Friday",
+   "daily_page": 408,
+   "reflect_page": 773,
+   "more_notes_page": 1138,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-12-04",
+   "weekday": "Saturday",
+   "daily_page": 409,
+   "reflect_page": 774,
+   "more_notes_page": 1139,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-12-05",
+   "weekday": "Sunday",
+   "daily_page": 410,
+   "reflect_page": 775,
+   "more_notes_page": 1140,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-12-06",
+   "weekday": "Monday",
+   "daily_page": 411,
+   "reflect_page": 776,
+   "more_notes_page": 1141,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-12-07",
+   "weekday": "Tuesday",
+   "daily_page": 412,
+   "reflect_page": 777,
+   "more_notes_page": 1142,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-12-08",
+   "weekday": "Wednesday",
+   "daily_page": 413,
+   "reflect_page": 778,
+   "more_notes_page": 1143,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-12-09",
+   "weekday": "Thursday",
+   "daily_page": 414,
+   "reflect_page": 779,
+   "more_notes_page": 1144,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-12-10",
+   "weekday": "Friday",
+   "daily_page": 415,
+   "reflect_page": 780,
+   "more_notes_page": 1145,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-12-11",
+   "weekday": "Saturday",
+   "daily_page": 416,
+   "reflect_page": 781,
+   "more_notes_page": 1146,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-12-12",
+   "weekday": "Sunday",
+   "daily_page": 417,
+   "reflect_page": 782,
+   "more_notes_page": 1147,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-12-13",
+   "weekday": "Monday",
+   "daily_page": 418,
+   "reflect_page": 783,
+   "more_notes_page": 1148,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-12-14",
+   "weekday": "Tuesday",
+   "daily_page": 419,
+   "reflect_page": 784,
+   "more_notes_page": 1149,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-12-15",
+   "weekday": "Wednesday",
+   "daily_page": 420,
+   "reflect_page": 785,
+   "more_notes_page": 1150,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-12-16",
+   "weekday": "Thursday",
+   "daily_page": 421,
+   "reflect_page": 786,
+   "more_notes_page": 1151,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-12-17",
+   "weekday": "Friday",
+   "daily_page": 422,
+   "reflect_page": 787,
+   "more_notes_page": 1152,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-12-18",
+   "weekday": "Saturday",
+   "daily_page": 423,
+   "reflect_page": 788,
+   "more_notes_page": 1153,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-12-19",
+   "weekday": "Sunday",
+   "daily_page": 424,
+   "reflect_page": 789,
+   "more_notes_page": 1154,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-12-20",
+   "weekday": "Monday",
+   "daily_page": 425,
+   "reflect_page": 790,
+   "more_notes_page": 1155,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-12-21",
+   "weekday": "Tuesday",
+   "daily_page": 426,
+   "reflect_page": 791,
+   "more_notes_page": 1156,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-12-22",
+   "weekday": "Wednesday",
+   "daily_page": 427,
+   "reflect_page": 792,
+   "more_notes_page": 1157,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-12-23",
+   "weekday": "Thursday",
+   "daily_page": 428,
+   "reflect_page": 793,
+   "more_notes_page": 1158,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-12-24",
+   "weekday": "Friday",
+   "daily_page": 429,
+   "reflect_page": 794,
+   "more_notes_page": 1159,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-12-25",
+   "weekday": "Saturday",
+   "daily_page": 430,
+   "reflect_page": 795,
+   "more_notes_page": 1160,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-12-26",
+   "weekday": "Sunday",
+   "daily_page": 431,
+   "reflect_page": 796,
+   "more_notes_page": 1161,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-12-27",
+   "weekday": "Monday",
+   "daily_page": 432,
+   "reflect_page": 797,
+   "more_notes_page": 1162,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-12-28",
+   "weekday": "Tuesday",
+   "daily_page": 433,
+   "reflect_page": 798,
+   "more_notes_page": 1163,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-12-29",
+   "weekday": "Wednesday",
+   "daily_page": 434,
+   "reflect_page": 799,
+   "more_notes_page": 1164,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-12-30",
+   "weekday": "Thursday",
+   "daily_page": 435,
+   "reflect_page": 800,
+   "more_notes_page": 1165,
+   "all_notes_page": 1167
+  },
+  {
+   "date": "2027-12-31",
+   "weekday": "Friday",
+   "daily_page": 436,
+   "reflect_page": 801,
+   "more_notes_page": 1166,
+   "all_notes_page": 1167
+  }
+ ],
+ "notes_index": [
+  {
+   "page": 1167,
+   "note_pages": [
+    1170,
+    1207
+   ],
+   "notes": [
+    1,
+    38
+   ],
+   "count": 38
+  },
+  {
+   "page": 1168,
+   "note_pages": [
+    1208,
+    1245
+   ],
+   "notes": [
+    39,
+    76
+   ],
+   "count": 38
+  },
+  {
+   "page": 1169,
+   "note_pages": [
+    1246,
+    1283
+   ],
+   "notes": [
+    77,
+    114
+   ],
+   "count": 38
+  }
+ ],
+ "validation": {
+  "day_link_errors": [],
+  "unique_daily": 365,
+  "unique_reflect": 365,
+  "unique_more": 365,
+  "all_notes_always_1167": true,
+  "total_accounted": 1283
+ }
+}

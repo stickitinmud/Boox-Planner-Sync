@@ -13,6 +13,14 @@ mailbox.
 
 ## Done and verified end to end
 
+**Catalog-first principle:** the hyperlink-graph page catalog
+(meta table of contents) is the foundation everything else stands
+on. No new glyph or OCR work until the mapper is solid and a
+dailycal change is verified end to end in email. Glyph/OCR
+features built on a wrong page map only produce confidently
+wrong calendar entries; mapper correctness and the dailycal
+email path come first.
+
 - WebDAV ETag poller with stability wait and locking: it notices the
   planner changed on the server, waits until the upload settles,
   processes, uploads outputs, and only then records the new ETag, so

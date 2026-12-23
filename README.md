@@ -54,18 +54,40 @@ configuration, not the author.) Grab a planner PDF from that repo's
 releases, put it on your BOOX, and point the BOOX's WebDAV sync at a
 WebDAV folder so exiting the file uploads the annotated PDF. The
 page map is derived from the file itself, so variants and years can be
-swapped without reconfiguring this tool. A planner filename
+swapped without reconfiguring this tool. A blank dailycal example
+planner (MIT, Copyright (c) 2021 Vitaliy Kudryk) is in
+[examples/](examples/README.md), with its verified meta table of
+contents in [catalog/PLANNER-TOC.md](catalog/PLANNER-TOC.md)
+(365 days, daily/reflect/More per day, shared notes index,
+indexed notes undated) and page renders in
+[catalog/examples/](catalog/examples/). A planner filename
 containing `ampm` is a 12-hour planner: displayed times are always
 12-hour for it, never 24-hour (filenames/UIDs keep HHMM identity).
 
 ## Design decisions
 
+**Catalog-first principle:** the hyperlink-graph page catalog
+(meta table of contents) is the foundation everything else stands
+on. No new glyph or OCR work until the mapper is solid and a
+dailycal change is verified end to end in email. Glyph/OCR
+features built on a wrong page map only produce confidently
+wrong calendar entries; mapper correctness and the dailycal
+email path come first.
+
 - **Hot-swappable planners.** No page numbers are hardcoded. The
-  page-to-(date, type) map is derived from each planner file itself:
-  day pages from the printed date/headings in the text layer,
-  notes/reflect pages from the hyperlink destinations and section
-  position. Duplicated (date, kind) pages are tolerated and resolved
-  by section position, not refused. The map is cached in the state
+  page-to-(date, type) map is derived from each planner file itself,
+  hyperlink graph primary and printed text fallback: a page with
+  More + Reflect + All-notes links is a daily page, More/Reflect
+  targets are its dated notes/reflect pages, All-notes targets the
+  shared notes index (never day-bound), and catalog anchors
+  (year/Qn/month/Week n/index/Note N) classify their targets.
+  Indexed/general notes at the end are undated and never inherit
+  the last day's date. `boox-planner-sync map <planner> --toc`
+  prints the meta table of contents; `--summary` the short form.
+  Verified on the blank dailycal example (365/365 days, 0
+  unclassified); other variants are mapped by the same rules with
+  text fallback. Duplicated (date, kind) pages are tolerated, not
+  refused. The map is cached in the state
   file, keyed by a template fingerprint. Swap planner variant or
   year and a fresh map is derived automatically; a clean new file
   emits nothing, ink already in it is caught up.

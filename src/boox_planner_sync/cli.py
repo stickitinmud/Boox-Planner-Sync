@@ -33,8 +33,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_map = sub.add_parser("map", help="derive and print the page map")
-    p_map.add_argument("planner")
+    p_map = sub.add_parser("map", help="derive and print the page map / meta TOC")
+    p_map.add_argument("planner", help="local PDF path, or WebDAV path with --webdav")
+    p_map.add_argument("--toc", action="store_true", help="print full meta table of contents JSON")
+    p_map.add_argument("--summary", action="store_true", help="print TOC summary only")
+    p_map.add_argument(
+        "--webdav", action="store_true",
+        help="download planner from configured WebDAV (.env) first",
+    )
 
     p_proc = sub.add_parser("process", help="diff a planner PDF, emit extracts+ICS")
     p_proc.add_argument("new_pdf")
@@ -107,15 +113,33 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "map":
-        with pymupdf.open(args.planner) as doc:
+        planner_path = Path(args.planner)
+        if args.webdav:
+            import tempfile
+
+            from .envfile import load_env_file
+            from .webdav import HttpDavClient
+
+            load_env_file()
+            planner_path = Path(tempfile.mkdtemp()) / Path(args.planner).name
+            HttpDavClient(Config.from_env()).download(args.planner, planner_path)
+        with pymupdf.open(planner_path) as doc:
             page_map = derive_page_map(doc)
-        summary = {
-            "fingerprint": page_map.fingerprint,
-            "dates": [d.isoformat() for d in page_map.dates()],
-            "mapped_pages": sum(1 for p in page_map.pages.values() if p.date is not None),
-            "total_pages": len(page_map.pages),
-        }
-        print(json.dumps(summary, indent=1))
+        if args.toc:
+            print(json.dumps(page_map.meta_toc(planner_path.name), indent=1))
+        elif args.summary:
+            print(json.dumps(page_map.toc_summary(), indent=1))
+        else:
+            summary = {
+                "fingerprint": page_map.fingerprint,
+                "dates": [d.isoformat() for d in page_map.dates()],
+                "mapped_pages": sum(
+                    1 for p in page_map.pages.values() if p.date is not None
+                ),
+                "total_pages": len(page_map.pages),
+                "toc": page_map.toc_summary(),
+            }
+            print(json.dumps(summary, indent=1))
         return 0
 
     if args.command == "process":

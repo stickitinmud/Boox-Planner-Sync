@@ -57,9 +57,25 @@ def build_mos(path, day_body=None, reflect_body=None, notes_per_day=1):
         idx["notes"][d] = doc.page_count
         for _ in range(notes_per_day):
             _page(doc, _mos_heading(d))  # blank daily-notes page
+    index_page = doc.page_count
     _page(doc, ["Index Notes", "Calendar", "To Do", "Notes", *SIDE_TABS,
                 *[f"{n:02d}" for n in range(1, 39)]])
     _page(doc, ["Note 1", "Calendar", "To Do", "Notes", *SIDE_TABS])
+    # Hyperlink graph like the real dailycal: each daily page links
+    # More -> its notes page, Reflect -> its reflect page,
+    # All notes -> the shared index (never day-bound).
+    for d in DATES:
+        page = doc[idx["day"][d]]
+        for x, (label, target) in enumerate(
+            [("More", idx["notes"][d]), ("Reflect", idx["reflect"][d]),
+             ("All notes", index_page)]
+        ):
+            rect = pymupdf.Rect(30 + x * 90, 540, 110 + x * 90, 558)
+            page.insert_text((rect.x0, 554), label, fontsize=11)
+            page.insert_link(
+                {"kind": pymupdf.LINK_GOTO, "from": rect, "page": target,
+                 "to": pymupdf.Point(0, 0)}
+            )
     doc.save(path)
     doc.close()
     return idx

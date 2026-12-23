@@ -1,10 +1,18 @@
 """Derive a page -> (date, type) map from a planner PDF itself.
 
-No page numbers are hardcoded. Day pages are found via the printed date in
-the text layer; notes/reflect pages are found via the hyperlink destinations
-on each day page (plus the heading on the target page). This is what makes
-planner variants hot-swappable: a different variant/year produces a
-different map, derived and validated the same way.
+Hyperlink graph is primary, text is fallback. No page numbers are
+hardcoded: a page carrying "More" + "Reflect" + "All notes" links
+is a daily page whatever its heading text says, "More" targets are
+that day's notes page, "Reflect" targets its reflect page, and
+"All notes" targets the shared notes index (never day-bound).
+Catalog anchors (year / Qn / month / Week n / Notes Index / Note N
+/ index numbers) classify their targets. Printed headings/dates
+only seed day dates and classify pages the link graph does not
+reach. This is what makes planner variants hot-swappable, and it
+prevents the Dec 31 error: daily p.436 misread as notes colliding
+with the true More page p.1166, with index/notes pp.1167+ then
+inheriting Dec 31. Nothing after the last dated page inherits
+its date; general/indexed notes at the end are undated.
 """
 
 from __future__ import annotations
@@ -26,7 +34,7 @@ PROFILE_VERSION = 2
 # versions the folder-mode ignored-nonplanner marker: a file
 # ignored by an older classifier is retried once after an upgrade
 # instead of staying ignored until its etag changes.
-PAGEMAP_VERSION = "pagemap-v5"
+PAGEMAP_VERSION = "pagemap-v6-linkgraph"
 
 MONTHS = {
     "january": 1,
@@ -107,6 +115,127 @@ class PageMap:
                 }
                 for p in self.pages.values()
             },
+        }
+
+    # Catalog kind names for the meta table of contents.
+    _TOC_KINDS = {
+        "cover": "title",
+        "year": "annual",
+        "quarter": "quarterly",
+        "month": "monthly",
+        "week": "weekly",
+        "day": "daily",
+        "reflect": "daily_reflect",
+        "notes": "daily_notes_more",
+        "notes-index": "notes_index",
+        "note": "indexed_notes_undated",
+        "other": "other",
+    }
+
+    def meta_toc(self, filename: str | None = None) -> dict:
+        """Meta table of contents: sections, catalog, per-day map.
+
+        Page numbers 1-based. Reproduces catalog/dailycal-2027-map
+        shape generically from the derived map (no hardcoded pages).
+        """
+        ordered = [self.pages[i] for i in sorted(self.pages)]
+        sections = []
+        for info in ordered:
+            kind = self._TOC_KINDS.get(info.kind, info.kind)
+            if sections and sections[-1]["kind"] == kind and sections[-1]["pages"][1] == info.page:
+                sections[-1]["pages"][1] = info.page + 1
+                sections[-1]["count"] += 1
+            else:
+                sections.append(
+                    {"kind": kind, "pages": [info.page + 1, info.page + 1], "count": 1}
+                )
+        days = []
+        for d in self.dates():
+            by_kind = {}
+            for info in self.by_date(d):
+                by_kind.setdefault(info.kind, []).append(info.page + 1)
+            if "day" not in by_kind:
+                continue
+            entry = {
+                "date": d.isoformat(),
+                "weekday": d.strftime("%A"),
+                "daily_page": by_kind["day"][0],
+            }
+            if by_kind.get("reflect"):
+                entry["reflect_page"] = by_kind["reflect"][0]
+            if by_kind.get("notes"):
+                entry["more_notes_page"] = by_kind["notes"][0]
+            all_notes = self.pages[by_kind["day"][0] - 1].meta.get("all_notes_page")
+            if all_notes:
+                entry["all_notes_page"] = all_notes
+            days.append(entry)
+
+        def catalog(kind, key):
+            out = []
+            for info in ordered:
+                if info.kind == kind and info.meta.get(key) is not None:
+                    out.append({key: info.meta[key], "page": info.page + 1})
+            return sorted(out, key=lambda e: e[key])
+
+        index_pages = [p.page + 1 for p in ordered if p.kind == "notes-index"]
+        note_pages = [p for p in ordered if p.kind == "note"]
+        years = [p.meta["year"] for p in ordered if p.meta.get("year")]
+        for section in sections:
+            if section["kind"] == "annual" and years:
+                section["period"] = str(Counter(years).most_common(1)[0][0])
+        toc = {
+            "file": filename,
+            "pages": len(ordered),
+            "year": Counter(years).most_common(1)[0][0] if years else None,
+            "sections": sections,
+            "quarters": catalog("quarter", "quarter"),
+            "months": catalog("month", "month"),
+            "weeks": catalog("week", "week"),
+            "days": days,
+            "notes_index": [
+                {
+                    "page": p.page + 1,
+                    "index": p.meta.get("index"),
+                    "note_from": p.meta.get("note_from"),
+                    "note_to": p.meta.get("note_to"),
+                }
+                for p in ordered
+                if p.kind == "notes-index"
+            ],
+            "indexed_notes": {
+                "count": len(note_pages),
+                "pages": [note_pages[0].page + 1, note_pages[-1].page + 1]
+                if note_pages
+                else None,
+                "undated": all(p.date is None for p in note_pages),
+            },
+        }
+        toc["validation"] = {
+            "unique_daily": len({e["daily_page"] for e in days}),
+            "unique_reflect": len(
+                {e["reflect_page"] for e in days if "reflect_page" in e}
+            ),
+            "unique_more": len(
+                {e["more_notes_page"] for e in days if "more_notes_page" in e}
+            ),
+            "all_notes_shared": len(
+                {e["all_notes_page"] for e in days if "all_notes_page" in e}
+            )
+            <= 1,
+            "all_notes_page": index_pages[0] if index_pages else None,
+            "total_accounted": sum(s["count"] for s in sections),
+            "unclassified": sum(1 for p in ordered if p.kind == "other"),
+            "days": len(days),
+        }
+        return toc
+
+    def toc_summary(self) -> dict:
+        toc = self.meta_toc()
+        return {
+            "pages": toc["pages"],
+            "year": toc["year"],
+            "sections": toc["sections"],
+            "validation": toc["validation"],
         }
 
     @classmethod
@@ -198,8 +327,12 @@ def _parse_header(text: str):
 # pages, so it is inferred once for the whole document and every
 # heading is validated against its printed weekday.
 _MOS_HEAD = re.compile(
+    # Real dailycal extraction: "⟨31\nFriday\nDecember" and
+    # "1\nFriday\n⟩\nJanuary" (chevron on its own line, absent on
+    # the last day). Synthetic fixtures omit the chevrons.
     r"(?:^|\n)\s*[<\u27e8]?\s*(\d{1,2})\s*[>\u27e9]?\s*\n"
     r"\s*(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s*\n"
+    r"(?:\s*[>\u27e9]\s*\n)?"
     r"\s*(" + "|".join(MONTHS) + r")\b",
     re.IGNORECASE,
 )
@@ -371,91 +504,251 @@ def _resolve_header_duplicates(
     return resolved
 
 
+def _anchor_text(words: list, rect) -> str:
+    """Printed words whose centre falls in a link rect, x-ordered."""
+    inside = [
+        w
+        for w in words
+        if rect.x0 - 2 <= (w[0] + w[2]) / 2 <= rect.x1 + 2
+        and rect.y0 - 2 <= (w[1] + w[3]) / 2 <= rect.y1 + 2
+    ]
+    return " ".join(w[4] for w in sorted(inside, key=lambda w: w[0])).strip()
+
+
+def link_graph(doc: pymupdf.Document) -> list[list[tuple[str, int]]]:
+    """Per page: [(anchor text normalised, target page 0-based)].
+
+    Anchor text is the printed words inside the link rect. This is
+    the primary classification signal; headings are fallback.
+    """
+    graph: list[list[tuple[str, int]]] = []
+    for page in doc:
+        words = page.get_text("words")
+        # Bucket words by vertical band so each link checks few words.
+        buckets: dict[int, list] = {}
+        for w in words:
+            buckets.setdefault(int(((w[1] + w[3]) / 2) // 24), []).append(w)
+        links = []
+        for link in page.get_links():
+            target = link.get("page")
+            if target is None or not 0 <= target < doc.page_count:
+                continue
+            rect = link["from"]
+            band = int(((rect.y0 + rect.y1) / 2) // 24)
+            nearby = [
+                w for b in (band - 1, band, band + 1) for w in buckets.get(b, [])
+            ]
+            anchor = _anchor_text(nearby, rect).lower().strip(" ⟨⟩<>|")
+            anchor = re.sub(r"\s+", " ", anchor)
+            links.append((anchor, target))
+        graph.append(links)
+    return graph
+
+
+_MONTH_ABBR = {
+    name[:3]: num for name, num in MONTHS.items() if name.isascii()
+}
+
+
+def _catalog_anchor(anchor: str):
+    """(kind, meta) a catalog anchor assigns its target, or None."""
+    if anchor in ("all notes", "notes index", "index notes") or re.fullmatch(
+        r"(?:notes index|index notes)(?: \d+)?", anchor
+    ):
+        m = re.search(r"(\d+)$", anchor)
+        return "notes-index", {"index": int(m[1]) if m else 1}
+    m = re.fullmatch(r"note (\d+)", anchor)
+    if m:
+        return "note", {"note_number": int(m[1])}
+    m = re.fullmatch(r"q([1-4])", anchor)
+    if m:
+        return "quarter", {"quarter": int(m[1])}
+    if anchor in MONTHS:
+        return "month", {"month": MONTHS[anchor]}
+    if anchor in _MONTH_ABBR and len(anchor) == 3:
+        return "month", {"month": _MONTH_ABBR[anchor]}
+    m = re.fullmatch(r"week (\d{1,2})", anchor)
+    if m:
+        return "week", {"week": int(m[1])}
+    if re.fullmatch(r"20\d{2}", anchor):
+        return "year", {"year": int(anchor)}
+    return None
+
+
 def derive_page_map(doc: pymupdf.Document) -> PageMap:
-    """Build and validate the page map for an opened planner document."""
+    """Build and validate the page map: hyperlink graph primary,
+    printed text fallback. See module docstring."""
     texts = [page.get_text() for page in doc]
     pages: dict[int, PageInfo] = {
         i: PageInfo(page=i, date=None, kind="other") for i in range(doc.page_count)
     }
-
-    # 0. Numbered-notes section first: notes-index / Note N pages
-    #    are undated by definition. Their printed breadcrumb/link
-    #    text repeats dates and the word "Notes", which must never
-    #    classify them as a dated notes page (that collision is how
-    #    a planner gets ignored as a non-planner). Ink on Note 1-4
-    #    etc. then processes as numbered-note pages, not a date.
     from .sections import classify_page
 
+    graph = link_graph(doc)
+    anchors_by_page = [
+        {anchor: target for anchor, target in links} for links in graph
+    ]
+
+    # Text seeds: printed headers / MOS headings / dates. These seed
+    # day dates; they do not outrank the link graph on kind.
     section_pages: dict[int, tuple[str, dict]] = {}
     for i, text in enumerate(texts):
         found = classify_page(text)
         if found is not None and found[0] in ("notes-index", "note"):
             section_pages[i] = found
-
-    # 1. Day pages: printed date in the text layer. A page whose heading is
-    #    notes/reflect is not a day page even if it repeats the date.
-    day_pages: dict[date, int] = {}
     mos = _mos_pages(texts)
-    headers = _resolve_header_duplicates(
-        {
-            i: header
-            for i, text in enumerate(texts)
-            if i not in section_pages
-            and (header := _parse_header(text) or mos.get(i)) is not None
-        }
-    )
+    raw_headers = {
+        i: header
+        for i, text in enumerate(texts)
+        if i not in section_pages
+        and (header := _parse_header(text) or mos.get(i)) is not None
+    }
+    headers = _resolve_header_duplicates(raw_headers)
+
+    # 1. Link-authoritative daily pages: More + Reflect + All notes
+    #    outgoing links. Kind comes from the graph even when the
+    #    heading text misreads (Dec 31 daily p.436 as "notes").
+    day_pages: dict[date, int] = {}
+    link_dated: set[int] = set()
+    for i, anchors in enumerate(anchors_by_page):
+        if not {"more", "reflect", "all notes"} <= set(anchors):
+            continue
+        seed = raw_headers.get(i) or headers.get(i)
+        d = seed[0] if seed else parse_date(texts[i])
+        if d is None or d in day_pages:
+            continue
+        day_pages[d] = i
+        pages[i] = PageInfo(
+            page=i,
+            date=d,
+            kind="day",
+            meta={"source": "hyperlink", "all_notes_page": anchors["all notes"] + 1},
+        )
+        link_dated.add(i)
+        for anchor, kind in (("more", "notes"), ("reflect", "reflect")):
+            target = anchors[anchor]
+            if target == i or target in day_pages.values():
+                continue
+            pages[target] = PageInfo(
+                page=target,
+                date=d,
+                kind=kind,
+                meta={"source": "hyperlink", "anchor": anchor, "from_page": i + 1},
+            )
+            link_dated.add(target)
+        index_target = anchors["all notes"]
+        pages[index_target] = PageInfo(
+            page=index_target,
+            date=None,
+            kind="notes-index",
+            meta={"source": "hyperlink", "anchor": "all notes", "shared": True},
+        )
+
+    # 2. Text fallback for dated pages the graph did not claim.
     for i, (d, kind) in headers.items():
+        if i in link_dated or pages[i].kind == "notes-index":
+            continue
         pages[i] = PageInfo(page=i, date=d, kind=kind)
         if kind == "day" and d not in day_pages:
             day_pages[d] = i
     for i, text in enumerate(texts):
-        if i in headers or i in section_pages:
+        if i in headers or i in section_pages or i in link_dated:
             continue
         first_lines = "\n".join(text.splitlines()[:3])
         if _classify(first_lines) in ("notes", "reflect"):
             continue
         d = parse_date(text)
-        if d is None:
-            continue
-        if d in day_pages:
-            # Duplicate dated page (e.g. Dec 31 day page 436 plus a
-            # later page repeating its date): keep the first, leave
-            # the duplicate to section classification. Never refuse
-            # the whole planner over one duplicated date.
-            continue
+        if d is None or d in day_pages:
+            continue  # duplicate dated page: first wins, tolerated
         day_pages[d] = i
         pages[i] = PageInfo(page=i, date=d, kind="day")
 
     if not day_pages:
         raise PageMapError("no dated day pages found; is this a planner PDF?")
 
-    # 2. Notes/reflect pages: hyperlink targets of day pages, classified by
-    #    the heading on the target page.
+    # 3. Remaining day-page links, classified by target heading
+    #    (variants without More/Reflect anchor text).
     for d, day_idx in day_pages.items():
-        for link in doc[day_idx].get_links():
-            target = link.get("page")
+        for anchor, target in graph[day_idx]:
+            if anchor and _catalog_anchor(anchor) is not None:
+                continue  # catalog tab, not day-bound
+            if anchor in ("calendar", "notes", "all notes"):
+                continue  # shared tab, never day-bound
             if (
-                target is None
-                or target == day_idx
+                target == day_idx
                 or target in day_pages.values()
                 or target in section_pages
+                or pages[target].date is not None
+                or pages[target].kind == "notes-index"
             ):
                 continue
-            if pages[target].date is not None:
-                continue
-            heading = "\n".join(texts[target].splitlines()[:3])
+            heading_lines = texts[target].splitlines()[:3]
+            heading = "\n".join(heading_lines)
             if "index" in heading.lower():
                 continue
-            kind = _classify(heading)
-            if kind is None:
+            # Date-cell/catalog links land on overview pages whose
+            # side tabs mention Notes; only a page whose own first
+            # heading is Notes/Reflect (or a More/Reflect/blank
+            # anchor) is this day's notes/reflect page.
+            first = heading_lines[0].strip().lower() if heading_lines else ""
+            if anchor not in ("", "more", "reflect") and not first.startswith(
+                ("notes", "reflect", "reflection", "meeting")
+            ):
                 continue
-            existing = pages[target]
-            if existing.date is not None and existing.date != d:
-                continue  # first link wins; duplicate tolerated
-            pages[target] = PageInfo(page=target, date=d, kind=kind)
+            kind = _classify(heading)
+            if kind is not None:
+                pages[target] = PageInfo(page=target, date=d, kind=kind)
 
-    # 3. Everything else: cover/year/quarter/month/week overviews,
-    #    notes index and numbered note pages, from printed headings.
+    # 4. Catalog anchors: year/quarter/month/week/index/note targets.
+    #    Votes per target; dated link-authoritative pages never move.
+    votes: dict[int, Counter] = {}
+    notes_anchor_sources: Counter = Counter()
+    for i, links in enumerate(graph):
+        for anchor, target in links:
+            if anchor == "notes":
+                notes_anchor_sources[target] += 1
+            found = _catalog_anchor(anchor)
+            if found is not None:
+                kind, meta = found
+                votes.setdefault(target, Counter())[(kind, tuple(sorted(meta.items())))] += 1
+            elif anchor.isdigit() and (
+                pages[i].kind == "notes-index"
+                or section_pages.get(i, (None,))[0] == "notes-index"
+            ):
+                # Index number -> numbered note page, undated.
+                votes.setdefault(target, Counter())[
+                    ("note", (("note_number", int(anchor)),))
+                ] += 1
+    for target, counter in votes.items():
+        if target in link_dated or pages[target].date is not None:
+            continue
+        (kind, meta_items), _count = counter.most_common(1)[0]
+        text_found = classify_page(texts[target])
+        # Week/year anchors also appear as side tabs pointing at
+        # title/annual pages; only trust them when text agrees or
+        # the page is otherwise unclassified and not the cover.
+        if kind in ("week", "year") and text_found is not None and text_found[0] != kind:
+            continue
+        if kind == "week" and target == 0:
+            continue
+        meta = dict(meta_items)
+        if text_found is not None and text_found[0] == kind:
+            meta = {**text_found[1], **meta}
+        pages[target] = PageInfo(
+            page=target, date=None, kind=kind, meta={**meta, "source": "hyperlink"}
+        )
+    # Shared "Notes" tab target (many sources) is the notes index.
+    for target, count in notes_anchor_sources.items():
+        if count >= 10 and target not in link_dated and pages[target].date is None:
+            if pages[target].kind in ("other", "notes-index"):
+                pages[target] = PageInfo(
+                    page=target,
+                    date=None,
+                    kind="notes-index",
+                    meta={**pages[target].meta, "source": "hyperlink", "shared": True},
+                )
+
+    # 5. Text fallback for everything still unclassified.
     for i, text in enumerate(texts):
         if pages[i].kind != "other":
             continue
@@ -463,6 +756,23 @@ def derive_page_map(doc: pymupdf.Document) -> PageMap:
         if found is not None:
             kind, meta = found
             pages[i] = PageInfo(page=i, date=None, kind=kind, meta=meta)
+
+    # 6. End-of-planner guard: index/indexed/general notes are
+    #    undated, and nothing at/after the notes index inherits
+    #    the last day's date (Dec 31 stops at its More page).
+    index_starts = [p.page for p in pages.values() if p.kind == "notes-index"]
+    index_start = min(index_starts) if index_starts else None
+    for info in pages.values():
+        if info.kind in ("notes-index", "note"):
+            info.date = None
+        elif (
+            index_start is not None
+            and info.page >= index_start
+            and info.page not in link_dated
+            and info.date is not None
+        ):
+            info.kind = "note" if info.meta.get("note_number") else "other"
+            info.date = None
 
     return PageMap(fingerprint=planner_fingerprint(doc), pages=pages)
 

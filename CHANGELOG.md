@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Hyperlink-graph page mapper is now primary, printed text
+  fallback: More/Reflect/All-notes links define daily/reflect/
+  notes/index pages, catalog anchors define year/quarter/month/
+  week/index/note pages, indexed notes stay undated and nothing
+  after the last day inherits its date. `map --toc` / `--summary`
+  prints the meta table of contents. Verified against the blank
+  dailycal example in `examples/planners/` (kudrykv/
+  latex-yearly-planner, MIT): 365 days, sections/days reproduce
+  `catalog/dailycal-2027-map.json`, Dec 31 daily 436 / reflect
+  801 / More 1166 / index 1167. Catalog TOC + page renders in
+  `catalog/PLANNER-TOC.md` and `catalog/examples/`.
+
 - Heavily annotated planners no longer crash the poll with
   "cannot unpack non-iterable float object": annotation vertices
   are normalised across types (Ink nested strokes, polygon/square

@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- SMTP TLS fix + retry queue: port 465 implicit SSL, 587 STARTTLS with
+  EHLO, clearer errors; failed email/Google deliveries queue in state
+  and retry next poll including no-change polls.
+- Google Calendar/Tasks adapter (off unless BPS_GOOGLE_TOKEN_FILE):
+  separate named calendar (default ONYX Calendar), tagged deterministic
+  upserts, Top Priorities tasks, `google-status` and tag-only
+  `google-cleanup --dry-run/--yes`.
+- Work/personal routing: empty circle=personal only, circle+X=work
+  only, no circle=personal (BPS_GLYPH_ROUTES/BPS_DEFAULT_ROUTE),
+  reflect/journal never to work (reflect-free work extract), Google
+  personal-only, BPS_EMAIL_TO_WORK for the work route.
+- Retention: history pruned after 3 days by default; extracts/ICS/OCR
+  pruning opt-in (BPS_RETENTION_DAYS, dry-run preview), local + WebDAV.
+
 - Provenance rule: every emitted object links to its page date
   (printed/link-target/date-range-cells); undated pages fall back to
   today, flagged `undated` in manifest/ICS/extract filename.

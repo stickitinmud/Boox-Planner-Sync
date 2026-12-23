@@ -15,6 +15,9 @@ is a signal, and telling glyphs apart is pure stroke geometry -- no OCR:
   several per day are fine, identical spans dedupe to one
 - box-around = big rectangle drawn around a whole row (label +
   writing); action unassigned (record-only) until configured
+- circle = empty circle, routing glyph (personal only);
+  circle-x = circle with X through it, X may exceed the circle
+  (work only); no circle = personal. See routing.py / BPS_GLYPH_ROUTES.
 
 Smart Scribe "Shape Perfection" may replace a hand-drawn shape with
 one clean closed stroke (or a Stamp with only a rect). Detectors
@@ -53,6 +56,8 @@ GLYPH_KINDS = (
     "envelope",
     "box-around",
     "checked-task",
+    "circle",
+    "circle-x",
 )
 
 
@@ -92,6 +97,8 @@ for _d in [
     GlyphDetector("minus", "attach-existing", 50, "single horizontal"),
     GlyphDetector("square", "none", 60, "compact square stroke"),
     GlyphDetector("checked-task", "task-done", 5, "hand check over printed checkbox"),
+    GlyphDetector("circle-x", "none", 24, "routing: circle with X, work only"),
+    GlyphDetector("circle", "none", 25, "routing: empty circle, personal only"),
 ]:
     register_detector(_d)
 DEFAULT_GLYPH_OCR = "plus"
@@ -933,6 +940,92 @@ def _find_squares(margin, rects, strokes):
     return squares, used
 
 
+def _is_circle_points(points, u) -> bool:
+    """Closed round stroke: reaches all four sides, no corner ink
+    (a square outline puts ink in the corners; a circle does not),
+    hull fills most of the box, center stays empty."""
+    if len(points) < 8 or not (10 <= u.width <= 36 and 10 <= u.height <= 36):
+        return False
+    if not 0.6 <= u.width / u.height <= 1.67:
+        return False
+    tol = 0.2 * min(u.width, u.height)
+    if not (
+        min(p[1] for p in points) <= u.y0 + tol
+        and max(p[1] for p in points) >= u.y1 - tol
+        and min(p[0] for p in points) <= u.x0 + tol
+        and max(p[0] for p in points) >= u.x1 - tol
+    ):
+        return False
+    for corner in [(u.x0, u.y0), (u.x1, u.y0), (u.x0, u.y1), (u.x1, u.y1)]:
+        if min(math.dist(p, corner) for p in points) <= 0.16 * min(u.width, u.height):
+            return False  # corner ink: square/box, not circle
+    if _hull_area(points) / (u.width * u.height) < 0.55:
+        return False
+    cx, cy = (u.x0 + u.x1) / 2, (u.y0 + u.y1) / 2
+    return not any(
+        abs(p[0] - cx) <= 0.18 * u.width and abs(p[1] - cy) <= 0.18 * u.height for p in points
+    )
+
+
+def _is_diagonal_stroke(rect, points) -> bool:
+    if rect.width < 8 or rect.height < 8:
+        return False
+    if not 0.4 <= rect.width / rect.height <= 2.5:
+        return False
+    if points and len(points) >= 2:
+        dx = points[-1][0] - points[0][0]
+        dy = points[-1][1] - points[0][1]
+        return abs(dx) >= 6 and abs(dy) >= 6
+    return True
+
+
+def _find_routing_glyphs(margin, rects, strokes):
+    """Circle / circle-x in the margin. Vertex shapes only: rect-only
+    ink cannot tell a circle from a square, so it never guesses.
+    The X is two diagonal strokes crossing near the circle center;
+    it may exceed the circle bounds, so X strokes are searched in a
+    widened pool around each circle, not just inside it."""
+    found, used = [], set()
+    if not strokes:
+        return found, used
+    for i in margin:
+        if i in used or not strokes[i] or not _is_circle_points(strokes[i], rects[i]):
+            continue
+        u = rects[i]
+        cx, cy = (u.x0 + u.x1) / 2, (u.y0 + u.y1) / 2
+        diagonals = []
+        for j in margin:
+            if j == i or j in used:
+                continue
+            r = rects[j]
+            rcx, rcy = (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2
+            if abs(rcx - cx) > 0.45 * u.width or abs(rcy - cy) > 0.45 * u.height:
+                continue
+            if _is_diagonal_stroke(r, strokes[j]):
+                # Slope sign from endpoints (or rect alone: unknown).
+                pts = strokes[j] or []
+                slope = None
+                if len(pts) >= 2:
+                    slope = (pts[-1][0] - pts[0][0]) * (pts[-1][1] - pts[0][1])
+                diagonals.append((j, slope))
+        x_pair = None
+        for a in range(len(diagonals)):
+            for b in range(a + 1, len(diagonals)):
+                sa, sb = diagonals[a][1], diagonals[b][1]
+                if sa is None or sb is None or sa * sb < 0:
+                    x_pair = (diagonals[a][0], diagonals[b][0])
+                    break
+            if x_pair:
+                break
+        if x_pair:
+            found.append(("circle-x", (i, *x_pair)))
+            used.update((i, *x_pair))
+        else:
+            found.append(("circle", (i,)))
+            used.add(i)
+    return found, used
+
+
 def detect_glyphs(
     rects: list[pymupdf.Rect],
     rows: list[HourRow],
@@ -978,6 +1071,16 @@ def detect_glyphs(
     )
     glyphs.extend(bracket_glyphs)
     used.update(bracket_used)
+    routing, routing_used = _find_routing_glyphs(
+        [i for i in margin if i not in used], rects, strokes
+    )
+    used.update(routing_used)
+    for kind, combo in routing:
+        cluster = [rects[i] for i in combo]
+        u = _union(cluster)
+        row = _nearest_row(rows, (u.y0 + u.y1) / 2)
+        if row is not None:
+            glyphs.append(Glyph(kind=kind, row=row, rects=cluster))
     for combo in _find_triangles([i for i in margin if i not in used], rects, strokes):
         used.update(combo)
         cluster = [rects[i] for i in combo]

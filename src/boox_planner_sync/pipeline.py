@@ -32,6 +32,7 @@ from .ics import build_attach_ics, build_block_ics, build_ics, build_range_ics, 
 from .ocr import OcrFn, default_ocr, ocr_bracket_rows, ocr_disabled, ocr_page, ocr_row
 from .pagemap import PageMap, derive_page_map, planner_fingerprint
 from .provenance import dated, page_provenance, undated_fallback
+from .routing import resolve_routes
 from .sections import CALENDAR_KINDS, detect_date_ranges, index_records, reflect_records
 from .state import State
 from .zones import derive_zones
@@ -76,6 +77,13 @@ class DayResult:
     tasks: list[dict] = field(default_factory=list)
     reflect_sections: list[dict] = field(default_factory=list)
     provenance: dict = field(default_factory=dict)
+    # Work/personal routing (routing.py): glyph-controlled, default
+    # personal, reflect/journal never to work. work_extract_path is
+    # the reflect-free extract safe for a work mailbox, when separable.
+    routes: list[str] = field(default_factory=lambda: ["personal"])
+    route_reason: str = "default-personal (no circle glyph)"
+    work_extract_path: Path | None = None
+    work_kinds: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -283,6 +291,7 @@ def process(
             ocr_path: Path | None = None
             glyph_records: list[dict] = []
             tasks: list[dict] = []
+            glyphs = []
             blocks = []  # (glyph, ocr_lines) per block-time glyph, any kind
             attach_glyphs = []
             draft_glyphs = []
@@ -344,6 +353,17 @@ def process(
             for rec in glyph_records + tasks:
                 rec.setdefault("date", d.isoformat())
                 rec.setdefault("provenance", day_prov.record())
+            routing = resolve_routes([g.kind for g in glyphs] if day_page else [], kinds)
+            work_extract_path = None
+            if "work" in routing["routes"] and routing["work_safe_kinds"]:
+                safe_pages = [p.page for p in include if p.kind in routing["work_safe_kinds"]]
+                if safe_pages == page_numbers:
+                    work_extract_path = extract_path
+                elif safe_pages:
+                    work_rel = Path("extracts") / f"{d:%Y}" / f"{d:%m}" / f"{d}-work.pdf"
+                    work_extract_path = build_extract(doc, safe_pages, out_dir / work_rel)
+            day_state["routes"] = routing["routes"]
+            day_state["route_reason"] = routing["reason"]
             day_state["sequence"] += 1
             day_state["ink_points"] = ink_now
             day_state["extract"] = str(extract_rel)
@@ -486,6 +506,10 @@ def process(
                     tasks=tasks,
                     reflect_sections=reflect_secs,
                     provenance=day_prov.record(),
+                    routes=routing["routes"],
+                    route_reason=routing["reason"],
+                    work_extract_path=work_extract_path,
+                    work_kinds=routing["work_safe_kinds"],
                 )
             )
             state.record(
@@ -500,6 +524,8 @@ def process(
                     "tasks": tasks,
                     "reflect_sections": reflect_secs,
                     "sessions": session_records,
+                    "routes": routing["routes"],
+                    "route_reason": routing["reason"],
                     "provenance": day_prov.record(),
                     "page_provenance": page_provs,
                     "at": _now(),
@@ -628,6 +654,9 @@ def _write_manifest(out_dir: Path, result: RunResult) -> None:
                 "timed_ics": [p.name for p in d.timed_ics_paths],
                 "sessions": [_session_record(s, out_dir) for s in d.sessions],
                 "email_drafts_appended": d.email_drafts_appended,
+                "routes": d.routes,
+                "route_reason": d.route_reason,
+                "work_extract": d.work_extract_path.name if d.work_extract_path else None,
                 "provenance": d.provenance,
                 "extract": d.extract_path.name if d.extract_path else None,
             }

@@ -133,6 +133,8 @@ def test_glyph_action_config_defaults_and_overrides(capsys):
         "envelope": "email-draft",
         "box-around": "none",
         "checked-task": "task-done",
+        "circle": "none",
+        "circle-x": "none",
     }
     env = {"BPS_GLYPH_ACTIONS": "triangle=ocr-create, plus=none"}
     actions = configured_glyph_actions(env)
@@ -140,7 +142,7 @@ def test_glyph_action_config_defaults_and_overrides(capsys):
     assert actions["plus"] == "none"
     assert actions["minus"] == "attach-existing"  # untouched default
     # Bogus entries warn and keep defaults.
-    actions = parse_glyph_actions("plus=bogus,star=none,minus")
+    actions = parse_glyph_actions("plus=bogus,bogus=none,minus")
     assert actions["plus"] == "ocr-create"
     assert "BPS_GLYPH_ACTIONS" in capsys.readouterr().err
 

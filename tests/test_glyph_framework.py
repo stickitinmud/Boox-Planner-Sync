@@ -28,6 +28,8 @@ def test_registry_defaults_match_actions():
         "envelope",
         "box-around",
         "checked-task",
+        "circle",
+        "circle-x",
     }
     assert DEFAULT_GLYPH_ACTIONS == {k: d.default_action for k, d in DETECTORS.items()}
     priorities = [d.priority for d in DETECTORS.values()]
@@ -38,14 +40,14 @@ def test_registry_defaults_match_actions():
 
 
 def test_register_custom_glyph_and_remap_action():
-    register_detector(GlyphDetector("star", "flag-followup", 35, "star"))
+    register_detector(GlyphDetector("sparkle", "flag-followup", 35, "sparkle"))
     try:
         actions = parse_glyph_actions("square=attach-existing")
-        glyphs = [Glyph(kind="square", row=ROW, rects=[]), Glyph(kind="star", row=ROW, rects=[])]
-        records = glyph_action_records(glyphs, {**actions, "star": "flag-followup"})
+        glyphs = [Glyph(kind="square", row=ROW, rects=[]), Glyph(kind="sparkle", row=ROW, rects=[])]
+        records = glyph_action_records(glyphs, {**actions, "sparkle": "flag-followup"})
         assert {r["glyph"]: r["action"] for r in records} == {
             "square": "attach-existing",
-            "star": "flag-followup",
+            "sparkle": "flag-followup",
         }
     finally:
-        DETECTORS.pop("star", None)
+        DETECTORS.pop("sparkle", None)

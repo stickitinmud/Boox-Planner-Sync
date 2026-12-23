@@ -120,12 +120,12 @@ system-wide, edit `/etc/systemd/journald.conf` (needs root), e.g.:
 [Journal]
 Storage=persistent
 SystemMaxUse=500M
-MaxRetentionSec=30day
+MaxRetentionSec=3day
 ```
 
 then `sudo systemctl restart systemd-journald`. To reclaim space
 immediately: `sudo journalctl --vacuum-size=500M` or
-`sudo journalctl --vacuum-time=30d`. These settings affect the whole
+`sudo journalctl --vacuum-time=3d`. These settings affect the whole
 machine's journal, not just this tool — the per-poll line above is
 small, so defaults are usually fine.
 

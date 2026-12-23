@@ -9,11 +9,20 @@ with the flattened extract PDF attached and any glyph-gated OCR lines
 
 Delivery is best-effort by design: it runs after the WebDAV upload has
 succeeded, and a failure is logged to stderr and swallowed -- it must
-never fail the poll or block the baseline/ETag from advancing (the
-uploaded extracts/ICS remain the record; a missed email is not retried).
+never fail the poll or block the baseline/ETag from advancing. Failed
+deliveries queue in state["pending_deliveries"] and retry on the next
+poll (including no-change polls), so a transient SMTP drop (e.g.
+Gmail "Connection unexpectedly closed") does not lose the email.
 
-WARNING: extracts can contain personal/reflect pages. Deliver to a
-personal mailbox only -- never a work mailbox.
+TLS: port 465 = implicit SSL (SMTP_SSL, no STARTTLS); other ports use
+STARTTLS when enabled, with EHLO before and after. BPS_SMTP_SSL
+auto|true|false overrides.
+
+Routing (routing.py): glyph-controlled work vs personal, default
+personal, reflect/journal NEVER to work. Personal mail goes to
+BPS_EMAIL_TO with the full extract; work mail (only when a route glyph
+says work AND BPS_EMAIL_TO_WORK is set) goes there with the
+reflect-free work extract only -- no work extract, no work mail.
 
 Every message is tagged ``[boox-planner-sync]`` (subject, body and
 ``X-Boox-Planner-Sync`` header, plus the event UID) so test mail is
@@ -28,6 +37,7 @@ from __future__ import annotations
 
 import os
 import smtplib
+import ssl
 import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -76,14 +86,29 @@ class SmtpConfig:
     username: str | None = None
     password: str | None = None
     starttls: bool = True
+    use_ssl: bool | None = None  # None = auto (implicit SSL on port 465)
     email_from: str | None = None
-    email_to: str | None = None  # one address, or comma-separated list
+    email_to: str | None = None  # personal route recipient(s)
+    email_to_work: str | None = None  # work route recipient(s), BPS_EMAIL_TO_WORK
     extract_base_url: str | None = None
     email_folder: str | None = None  # test-folder routing, see module doc
 
     @property
+    def implicit_ssl(self) -> bool:
+        return self.port == 465 if self.use_ssl is None else self.use_ssl
+
+    @property
     def enabled(self) -> bool:
-        return bool(self.host and self.email_to)
+        return bool(self.host and (self.email_to or self.email_to_work))
+
+    def recipients_for(self, route: str) -> list[str]:
+        raw_value = self.email_to_work if route == "work" else self.email_to
+        if not raw_value:
+            return []
+        raw = [a.strip() for a in raw_value.split(",") if a.strip()]
+        if route == "personal" and self.email_folder:
+            return [plus_address(a, self.email_folder) for a in raw]
+        return raw
 
     @property
     def sender(self) -> str:
@@ -93,12 +118,7 @@ class SmtpConfig:
 
     @property
     def recipients(self) -> list[str]:
-        if not self.email_to:
-            return []
-        raw = [a.strip() for a in self.email_to.split(",") if a.strip()]
-        if not self.email_folder:
-            return raw
-        return [plus_address(a, self.email_folder) for a in raw]
+        return self.recipients_for("personal")
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> SmtpConfig:
@@ -108,6 +128,9 @@ class SmtpConfig:
             return env.get(name) or None
 
         starttls_raw = get("BPS_SMTP_STARTTLS")
+        ssl_raw = (get("BPS_SMTP_SSL") or "auto").strip().lower()
+        if ssl_raw not in ("auto", "true", "false", "1", "0", "yes", "no", "on", "off"):
+            raise ValueError("BPS_SMTP_SSL must be auto, true or false")
         try:
             port = int(env.get("BPS_SMTP_PORT") or 587)
         except ValueError:
@@ -118,8 +141,10 @@ class SmtpConfig:
             username=get("BPS_SMTP_USER"),
             password=get("BPS_SMTP_PASSWORD"),
             starttls=(True if starttls_raw is None else starttls_raw.strip().lower() not in _FALSE),
+            use_ssl=None if ssl_raw == "auto" else ssl_raw in ("true", "1", "yes", "on"),
             email_from=get("BPS_EMAIL_FROM"),
             email_to=get("BPS_EMAIL_TO"),
+            email_to_work=get("BPS_EMAIL_TO_WORK"),
             extract_base_url=get("BPS_EXTRACT_BASE_URL"),
             email_folder=get("BPS_EMAIL_FOLDER"),
         )
@@ -140,6 +165,7 @@ def build_message(
     day: DayResult,
     extract_pdf: bytes | None = None,
     extract_base_url: str | None = None,
+    route: str = "personal",
 ) -> EmailMessage:
     """Build the invitation email for one touched day.
 
@@ -150,11 +176,24 @@ def build_message(
     not given it is read from ``day.extract_path`` when that exists.
     """
     d = day.date
-    extract_name = Path(day.extract_path).name if day.extract_path else f"{d.isoformat()}.pdf"
-    url = extract_url_for(config, day, extract_base_url)
+    recipients = config.recipients_for(route)
+    if route == "work":
+        # Safety: work mail only ever carries the reflect-free extract.
+        extract_path = getattr(day, "work_extract_path", None)
+        kinds = getattr(day, "work_kinds", None) or [
+            k for k in day.kinds if k not in ("reflect", "journal")
+        ]
+        if extract_path is None or not kinds:
+            raise ValueError("work route blocked: no reflect-free extract")
+        url = None  # full-extract link would expose reflect pages
+    else:
+        extract_path = day.extract_path
+        kinds = day.kinds
+        url = extract_url_for(config, day, extract_base_url)
+    extract_name = Path(extract_path).name if extract_path else f"{d.isoformat()}.pdf"
 
     body_lines = [
-        f"Planner pages for {d.isoformat()} ({', '.join(day.kinds)}).",
+        f"Planner pages for {d.isoformat()} ({', '.join(kinds)}). Route: {route}.",
         "",
     ]
     if day.ocr_lines:
@@ -168,10 +207,11 @@ def build_message(
 
     msg = EmailMessage()
     msg["From"] = config.sender
-    msg["To"] = ", ".join(config.recipients)
+    msg["To"] = ", ".join(recipients)
     msg["Subject"] = f"{PROJECT_TAG} {event_summary(d)}"
     msg["X-Boox-Planner-Sync"] = "1"
     msg["X-Planner-UID"] = event_uid(d)
+    msg["X-Planner-Route"] = route
     if config.email_folder:
         msg["X-Planner-Folder"] = config.email_folder
     msg.set_content("\n".join(body_lines) + "\n")
@@ -180,12 +220,12 @@ def build_message(
         d,
         day.sequence,
         extract_name,
-        day.kinds,
+        kinds,
         extract_url=url,
-        ocr_lines=day.ocr_lines,
+        ocr_lines=day.ocr_lines if route == "personal" else [],
         method="REQUEST",
         organizer=_bare_address(config.sender),
-        attendees=[_bare_address(a) for a in config.recipients],
+        attendees=[_bare_address(a) for a in recipients],
     )
     msg.add_attachment(
         ics_text.encode(),
@@ -195,8 +235,8 @@ def build_message(
         params={"method": "REQUEST"},
     )
 
-    if extract_pdf is None and day.extract_path is not None:
-        path = Path(day.extract_path)
+    if extract_pdf is None and extract_path is not None:
+        path = Path(extract_path)
         if path.exists():
             extract_pdf = path.read_bytes()
     if extract_pdf is not None:
@@ -209,7 +249,13 @@ def build_message(
     return msg
 
 
-def _default_smtp_factory(host: str, port: int) -> smtplib.SMTP:
+class SmtpDeliveryError(RuntimeError):
+    """SMTP failure with an actionable, secret-free message."""
+
+
+def _default_smtp_factory(host: str, port: int, use_ssl: bool = False):
+    if use_ssl:
+        return smtplib.SMTP_SSL(host, port, timeout=30, context=ssl.create_default_context())
     return smtplib.SMTP(host, port, timeout=30)
 
 
@@ -218,13 +264,35 @@ def send_message(
     msg: EmailMessage,
     smtp_factory: SmtpFactory | None = None,
 ) -> None:
-    factory = smtp_factory or _default_smtp_factory
-    with factory(config.host, config.port) as smtp:
-        if config.starttls:
-            smtp.starttls()
-        if config.username:
-            smtp.login(config.username, config.password or "")
-        smtp.send_message(msg)
+    try:
+        if smtp_factory is not None:
+            smtp_cm = smtp_factory(config.host, config.port)
+        else:
+            smtp_cm = _default_smtp_factory(config.host, config.port, config.implicit_ssl)
+        with smtp_cm as smtp:
+            if hasattr(smtp, "ehlo"):
+                smtp.ehlo()
+            if config.starttls and not config.implicit_ssl:
+                try:
+                    smtp.starttls(context=ssl.create_default_context())
+                except TypeError:  # injected fakes without context kwarg
+                    smtp.starttls()
+                if hasattr(smtp, "ehlo"):
+                    smtp.ehlo()
+            if config.username:
+                smtp.login(config.username, config.password or "")
+            smtp.send_message(msg)
+    except smtplib.SMTPAuthenticationError:
+        raise SmtpDeliveryError(
+            "SMTP authentication failed (Gmail needs an app password, not the account password)"
+        ) from None
+    except (smtplib.SMTPException, OSError) as exc:
+        mode = "implicit SSL" if config.implicit_ssl else "STARTTLS" if config.starttls else "plain"
+        raise SmtpDeliveryError(
+            f"SMTP {mode} to {config.host}:{config.port} failed: {exc} "
+            "(Gmail: port 587 + STARTTLS, or 465 + implicit SSL; "
+            "queued for retry next poll)"
+        ) from None
 
 
 def _append_folder_copy(config: SmtpConfig, msg: EmailMessage, imap_factory=None) -> None:
@@ -253,18 +321,111 @@ def deliver_day(
     smtp_factory: SmtpFactory | None = None,
     extract_base_url: str | None = None,
     imap_factory=None,
+    route: str = "personal",
 ) -> bool:
-    """Email one day. Returns False (sending nothing) when disabled.
+    """Email one day on one route. False when disabled/no recipient.
 
     Raises on SMTP/build failure; callers that must not fail (the
     poller) should use deliver_days(), which logs and swallows.
     """
     if not config.enabled or day.skipped_erasure:
         return False
-    msg = build_message(config, day, extract_base_url=extract_base_url)
+    if not config.recipients_for(route):
+        return False
+    msg = build_message(config, day, extract_base_url=extract_base_url, route=route)
     send_message(config, msg, smtp_factory=smtp_factory)
-    _append_folder_copy(config, msg, imap_factory)
+    if route == "personal":
+        _append_folder_copy(config, msg, imap_factory)
     return True
+
+
+def _pending_record(day: DayResult, extract_base_url=None, route="personal") -> dict:
+    return {
+        "date": day.date.isoformat(),
+        "kinds": list(day.kinds),
+        "sequence": day.sequence,
+        "ocr_lines": list(day.ocr_lines),
+        "extract_path": str(day.extract_path) if day.extract_path else None,
+        "extract_base_url": extract_base_url,
+        "provenance": day.provenance or {},
+        "route": route,
+        "routes": list(getattr(day, "routes", ["personal"])),
+        "work_extract_path": str(day.work_extract_path)
+        if getattr(day, "work_extract_path", None)
+        else None,
+        "work_kinds": list(getattr(day, "work_kinds", [])),
+        "attempts": 0,
+    }
+
+
+def _day_from_record(record: dict) -> DayResult:
+    from datetime import date as _date
+
+    from .pipeline import DayResult
+
+    return DayResult(
+        date=_date.fromisoformat(record["date"]),
+        pages=[],
+        kinds=record.get("kinds") or ["day"],
+        extract_path=Path(record["extract_path"]) if record.get("extract_path") else None,
+        ics_path=None,
+        sequence=record.get("sequence", 0),
+        ocr_lines=record.get("ocr_lines") or [],
+        provenance=record.get("provenance") or {},
+        routes=record.get("routes") or [record.get("route", "personal")],
+        work_extract_path=Path(record["work_extract_path"])
+        if record.get("work_extract_path")
+        else None,
+        work_kinds=record.get("work_kinds") or [],
+    )
+
+
+def _queue_pending(state, record: dict) -> None:
+    if state is None:
+        return
+    queue = state.data.setdefault("pending_deliveries", [])
+    key = (record["date"], record["sequence"], record.get("route", "personal"))
+    queue[:] = [
+        r for r in queue if (r.get("date"), r.get("sequence"), r.get("route", "personal")) != key
+    ]
+    record = {**record, "attempts": record.get("attempts", 0) + 1}
+    queue.append(record)
+
+
+def retry_pending_deliveries(
+    config: SmtpConfig | None,
+    state,
+    smtp_factory: SmtpFactory | None = None,
+    imap_factory=None,
+) -> int:
+    """Retry queued email deliveries; successes leave the queue."""
+    if config is None or not config.enabled or state is None:
+        return 0
+    pending = list(state.data.get("pending_deliveries") or [])
+    if not pending:
+        return 0
+    state.data["pending_deliveries"] = []
+    sent = 0
+    for record in pending:
+        day = _day_from_record(record)
+        try:
+            if deliver_day(
+                config,
+                day,
+                smtp_factory=smtp_factory,
+                extract_base_url=record.get("extract_base_url"),
+                imap_factory=imap_factory,
+                route=record.get("route", "personal"),
+            ):
+                sent += 1
+        except Exception as exc:
+            print(
+                f"email delivery retry failed for {record['date']} "
+                f"(attempt {record.get('attempts', 0) + 1}): {exc}",
+                file=sys.stderr,
+            )
+            _queue_pending(state, record)
+    return sent
 
 
 def deliver_days(
@@ -273,29 +434,37 @@ def deliver_days(
     smtp_factory: SmtpFactory | None = None,
     extract_base_url: str | None = None,
     imap_factory=None,
+    state=None,
 ) -> int:
     """Email every touched day, best-effort. Returns how many were sent.
 
-    Never raises: a failure for one day is logged to stderr and the
-    remaining days are still attempted. Disabled/unconfigured config
-    is a silent no-op.
+    Never raises: a failure for one day is logged, queued in
+    state["pending_deliveries"] for the next poll, and the remaining
+    days are still attempted. Disabled config is a silent no-op.
     """
     if config is None or not config.enabled:
         return 0
     sent = 0
     for day in days:
-        try:
-            if deliver_day(
-                config,
-                day,
-                smtp_factory=smtp_factory,
-                extract_base_url=extract_base_url,
-                imap_factory=imap_factory,
-            ):
-                sent += 1
-        except Exception as exc:  # email must never fail the poll
-            print(
-                f"email delivery failed for {day.date.isoformat()}: {exc}",
-                file=sys.stderr,
-            )
+        if day.skipped_erasure:
+            continue
+        for route in getattr(day, "routes", None) or ["personal"]:
+            if not config.recipients_for(route):
+                continue
+            try:
+                if deliver_day(
+                    config,
+                    day,
+                    smtp_factory=smtp_factory,
+                    extract_base_url=extract_base_url,
+                    imap_factory=imap_factory,
+                    route=route,
+                ):
+                    sent += 1
+            except Exception as exc:  # email must never fail the poll
+                print(
+                    f"email delivery failed for {day.date.isoformat()} ({route}): {exc}",
+                    file=sys.stderr,
+                )
+                _queue_pending(state, _pending_record(day, extract_base_url, route))
     return sent

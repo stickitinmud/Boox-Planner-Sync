@@ -56,6 +56,14 @@ def main(argv: list[str] | None = None) -> int:
     p_poll.add_argument("--state", default="state/state.json")
     p_poll.add_argument("--work-dir", default="state/work")
 
+    sub.add_parser("google-status", help="resolve Google calendar/tasks target (env config)")
+    p_cleanup = sub.add_parser(
+        "google-cleanup",
+        help="delete ONLY [boox-planner-sync] tagged events from the target calendar",
+    )
+    p_cleanup.add_argument("--dry-run", action="store_true", help="list, delete nothing")
+    p_cleanup.add_argument("--yes", action="store_true", help="confirm deletion")
+
     args = parser.parse_args(argv)
 
     if args.command == "map":
@@ -160,6 +168,27 @@ def main(argv: list[str] | None = None) -> int:
             print(status_line(message, config.log_format))
         else:
             poller.run_forever()
+        return 0
+
+    if args.command in ("google-status", "google-cleanup"):
+        from .google_adapter import GoogleClient, GoogleConfig
+
+        config = GoogleConfig.from_env()
+        if not config.enabled:
+            print("Google adapter off: set BPS_GOOGLE_TOKEN_FILE")
+            return 2
+        client = GoogleClient(config)
+        if args.command == "google-status":
+            print(f"calendar: {config.calendar_name} -> {client.calendar_id()}")
+            print(f"tasks list: {client.tasks_list_id()}")
+            print(f"tagged events: {len(client.tagged_events())}")
+            return 0
+        if not args.dry_run and not args.yes:
+            print("refusing: pass --dry-run to list or --yes to delete tagged events only")
+            return 2
+        removed = client.cleanup(dry_run=args.dry_run)
+        verb = "would delete" if args.dry_run else "deleted"
+        print(f"{verb} {len(removed)} tagged event(s) from {config.calendar_name}")
         return 0
 
     return 1

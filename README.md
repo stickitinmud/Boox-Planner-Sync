@@ -224,7 +224,7 @@ the project tag with the event UID, and the extract link (when
 uploaded file, so revisions update the same event -- with the extract
 PDF attached. Delivery is best-effort: an SMTP failure is logged to
 stderr and never fails the poll or blocks the baseline advancing; a
-missed email is not retried. Note a PDF attached to an email does not
+failed email queues in state and retries next poll (even a no-change poll). Port 465 uses implicit SSL, other ports STARTTLS (`BPS_SMTP_SSL=auto|true|false`); Gmail needs an app password. Note a PDF attached to an email does not
 become an in-event attachment in Outlook/Google -- the event carries
 the extract filename and, with `BPS_EXTRACT_BASE_URL`, a link to it.
 
@@ -236,6 +236,36 @@ inbox set `BPS_EMAIL_FOLDER=boox-test`: recipients are plus-addressed
 that address (or subject `[boox-planner-sync]`) with **Skip Inbox**
 and **Apply label** `boox-test`. If `BPS_IMAP_*` is also configured, a
 copy is APPENDed to that folder/label directly.
+
+### Work vs personal routing
+
+Top-level deciding glyph: **empty circle = personal only, circle
+with X (X may exceed the circle) = work only, no circle = personal**
+(`BPS_GLYPH_ROUTES` remaps, `BPS_DEFAULT_ROUTE` sets no-glyph route).
+Personal goes to `BPS_EMAIL_TO` + Google Calendar/Tasks; work goes to
+`BPS_EMAIL_TO_WORK` (only when set) with a reflect-free extract.
+**Reflect/journal content never routes to work**, whatever glyph is
+drawn; a reflect-only day sends work nothing.
+
+### Google Calendar / Tasks (optional)
+
+Set `BPS_GOOGLE_TOKEN_FILE` (OAuth token JSON, see `.env.example`) and
+events upsert into one separate calendar -- `BPS_GOOGLE_CALENDAR_NAME`
+(default `ONYX Calendar`) or `BPS_GOOGLE_CALENDAR_ID`, never silently
+primary -- tagged `[boox-planner-sync]` with deterministic ids, so
+revisions update in place. Top Priorities tasks upsert into
+`BPS_GOOGLE_TASKS_LIST` (default list when unset), checked = completed.
+Failures queue and retry next poll. Reset after testing with
+`boox-planner-sync google-cleanup --dry-run`, then `--yes`: it deletes
+only tagged events on that calendar. `google-status` shows the target.
+
+### Retention
+
+State history is pruned after `BPS_LOG_RETENTION_DAYS` (default 3;
+journald equivalent in deploy/README.md). Extracts/ICS/OCR pruning
+(local + WebDAV) is opt-in via `BPS_RETENTION_DAYS`, with
+`BPS_RETENTION_DRY_RUN=1` to preview; planner and manifest are never
+pruned.
 
 **WARNING:** extracts can contain personal/reflect pages. Deliver to a
 **personal mailbox only -- never a work mailbox.** Work-mail delivery,

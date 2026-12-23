@@ -87,3 +87,10 @@ A glyph drawn tall beside a multi-line note/task spans every line
 whose centre falls inside its vertical extent: one bullet-journal
 item covering both lines (`item`..`item_end`, `line_span`), with the
 glyph extent recorded. Covered lines never emit a second item.
+
+
+## Routing glyphs
+
+Empty circle (personal only), circle+X (work only, X may exceed
+the circle), no circle (personal) route the day; see README routing.
+Reflect/journal never routes to work.

@@ -33,9 +33,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol, TypeVar
 
-from .email_delivery import SmtpConfig, SmtpFactory, deliver_days
+from .email_delivery import SmtpConfig, SmtpFactory, deliver_days, retry_pending_deliveries
+from .google_adapter import GoogleConfig, retry_pending_google, sync_google
 from .ocr import OCR_OFF_VALUES, OCR_ON_VALUES, ocr_disabled
 from .pipeline import RunResult, process
+from .retention import RetentionConfig, parse_propfind, prune_history, prune_local, prune_webdav
 from .state import State
 
 logger = logging.getLogger(__name__)
@@ -82,6 +84,8 @@ class Config:
     # unless host + recipient are set. Personal mailbox only -- extracts
     # can contain personal/reflect pages.
     email: SmtpConfig | None = None
+    google: GoogleConfig | None = None
+    retention: RetentionConfig | None = None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Config:
@@ -188,6 +192,8 @@ class Config:
             webdav_retries=webdav_retries,
             log_format=log_format,
             email=SmtpConfig.from_env(env),
+            google=GoogleConfig.from_env(env),
+            retention=RetentionConfig.from_env(env),
         )
 
 
@@ -262,6 +268,8 @@ class DavClient(Protocol):
     def etag(self, path: str) -> str | None: ...
     def download(self, path: str, dest: Path) -> None: ...
     def upload(self, src: Path, path: str) -> None: ...
+    def delete(self, path: str) -> None: ...
+    def list_recursive(self, path: str) -> list[dict]: ...
 
 
 class HttpDavClient:
@@ -327,6 +335,51 @@ class HttpDavClient:
                 pass
         self._request("PUT", path, data=src.read_bytes())
 
+    def delete(self, path: str) -> None:
+        self._request("DELETE", path)
+
+    def list_recursive(self, path: str) -> list[dict]:
+        # Depth: infinity PROPFIND; some servers refuse it, then walk.
+        try:
+            _, body = self._propfind(path, "infinity")
+            return parse_propfind(body)
+        except Exception:
+            entries, stack, seen = [], [path.strip("/")], set()
+            while stack:
+                current = stack.pop()
+                if current in seen:
+                    continue
+                seen.add(current)
+                _, body = self._propfind(current, "1")
+                for entry in parse_propfind(body):
+                    href = entry["href"].strip("/")
+                    if href == current or href.endswith("/" + current):
+                        continue
+                    entries.append(entry)
+                    if entry["is_dir"]:
+                        rel = href.split(current + "/", 1)[-1]
+                        stack.append(f"{current}/{rel.strip('/')}")
+            return entries
+
+    def _propfind(self, path: str, depth: str):
+        req = urllib.request.Request(
+            f"{self.config.webdav_url}/{path.lstrip('/')}",
+            data=b'<?xml version="1.0"?><propfind xmlns="DAV:"><prop>'
+            b"<getlastmodified/><resourcetype/></prop></propfind>",
+            method="PROPFIND",
+            headers={
+                "Authorization": self._auth,
+                "Depth": depth,
+                "Content-Type": "application/xml",
+            },
+        )
+
+        def once():
+            with self._urlopen(req, timeout=120) as resp:
+                return resp.headers, resp.read()
+
+        return call_with_retries(once, retries=self.config.webdav_retries, sleep=self._sleep)
+
 
 class Poller:
     def __init__(
@@ -338,6 +391,7 @@ class Poller:
         sleep=time.sleep,
         log: Callable[[str], None] = print,
         smtp_factory: SmtpFactory | None = None,
+        google_client=None,
     ):
         self.config = config
         self.state = state
@@ -346,12 +400,22 @@ class Poller:
         self.sleep = sleep
         self.log = log
         self.smtp_factory = smtp_factory  # injectable for tests
+        self.google_client = google_client
 
     def _status(self, message: str, level: str = "info") -> None:
         self.log(status_line(message, self.config.log_format, level=level))
 
     def poll_once(self) -> RunResult | None:
         """One check. Returns the run result, or None if nothing changed."""
+        # Queued deliveries retry even when the planner is unchanged.
+        retention = self.config.retention or RetentionConfig()
+        try:
+            retry_pending_deliveries(self.config.email, self.state, self.smtp_factory)
+            retry_pending_google(self.config.google, self.state, self.google_client)
+            prune_history(self.state, retention.log_days)
+            self.state.save()
+        except Exception as exc:
+            print(f"pending-delivery retry failed: {exc}", file=sys.stderr)
         etag = self.client.etag(self.config.planner_path)
         if etag is None or etag == self.state.data.get("webdav_etag"):
             return None
@@ -372,17 +436,20 @@ class Poller:
             ocr_enabled=self.config.ocr_enabled,
             glyph_ocr=self.config.glyph_ocr,
         )
+        uploaded: set = set()
         for day in result.days:
             if day.skipped_erasure:
                 continue
             for local in (
                 day.extract_path,
+                day.work_extract_path,
                 day.ics_path,
                 day.ocr_path,
                 *day.timed_ics_paths,
                 *day.session_extract_paths,
             ):
-                if local is not None:
+                if local is not None and local not in uploaded:
+                    uploaded.add(local)
                     rel = local.relative_to(out_dir).as_posix()
                     self.client.upload(local, f"{self.config.output_path}/{rel}")
         for page in result.pages:
@@ -399,9 +466,27 @@ class Poller:
                 result.days,
                 smtp_factory=self.smtp_factory,
                 extract_base_url=self.config.extract_base_url,
+                state=self.state,
+            )
+            sync_google(
+                self.config.google,
+                result.days,
+                result.pages,
+                state=self.state,
+                client=self.google_client,
             )
         except Exception as exc:  # deliver_days already swallows per-day
             print(f"email delivery failed: {exc}", file=sys.stderr)
+        # Opt-in retention pruning (never fails the poll).
+        try:
+            removed = prune_local(out_dir, retention) + prune_webdav(
+                self.client, self.config.output_path, retention
+            )
+            if removed:
+                verb = "would prune" if retention.dry_run else "pruned"
+                self._status(f"retention: {verb} {len(removed)} old output file(s)")
+        except Exception as exc:
+            print(f"retention pruning failed: {exc}", file=sys.stderr)
         # Advance the trigger only after everything above succeeded.
         self.state.data["webdav_etag"] = etag
         self.state.save()

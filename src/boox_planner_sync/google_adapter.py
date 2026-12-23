@@ -1,0 +1,377 @@
+"""Google Calendar + Google Tasks adapter (optional, off by default).
+
+Off unless BPS_GOOGLE_TOKEN_FILE points at an OAuth token JSON file:
+{"access_token": ..., "refresh_token": ..., "client_id": ...,
+ "client_secret": ..., "expiry": "2026-...Z"} (the shape google-auth
+writes). An expired/missing access token is refreshed against
+https://oauth2.googleapis.com/token and written back. No Google SDK
+dependency: plain HTTPS JSON via urllib, transport injectable for tests.
+
+Calendar: events go to ONE separate calendar, resolved by exact name
+(BPS_GOOGLE_CALENDAR_NAME, default "ONYX Calendar") or explicit
+BPS_GOOGLE_CALENDAR_ID -- never silently to primary. Every event is
+tagged [boox-planner-sync], carries its planner UID in the description
+and in private extended properties, and gets a deterministic Google
+event id derived from the UID, so revisions upsert the same event.
+`google-cleanup` deletes only events carrying that tag/property.
+
+Tasks: Top Priorities records upsert into one task list
+(BPS_GOOGLE_TASKS_LIST name or id; default list when unset), deduped
+by a marker line in the task notes, checked tasks completed.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+
+from .ics import PROJECT_TAG
+
+CAL_BASE = "https://www.googleapis.com/calendar/v3"
+TASKS_BASE = "https://tasks.googleapis.com/tasks/v1"
+TOKEN_URL = "https://oauth2.googleapis.com/token"
+TAG_PROPERTY = "booxPlannerSync"
+
+# transport(method, url, headers, json_body|None) -> (status, parsed_json)
+Transport = Callable[[str, str, dict, dict | None], tuple[int, dict]]
+
+
+class GoogleError(RuntimeError):
+    pass
+
+
+@dataclass
+class GoogleConfig:
+    token_file: str | None = None
+    calendar_id: str | None = None
+    calendar_name: str = "ONYX Calendar"
+    tasks_list: str | None = None  # name or id; None = @default
+    timezone: str = "UTC"
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.token_file)
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> GoogleConfig:
+        env = os.environ if env is None else env
+        return cls(
+            token_file=env.get("BPS_GOOGLE_TOKEN_FILE") or None,
+            calendar_id=env.get("BPS_GOOGLE_CALENDAR_ID") or None,
+            calendar_name=env.get("BPS_GOOGLE_CALENDAR_NAME") or "ONYX Calendar",
+            tasks_list=env.get("BPS_GOOGLE_TASKS_LIST") or None,
+            timezone=env.get("BPS_GOOGLE_TIMEZONE") or "UTC",
+        )
+
+
+def _urllib_transport(method, url, headers, body):
+    data = None
+    headers = dict(headers)
+    if body is not None:
+        if "_form" in body:  # token refresh is form-encoded
+            data = urllib.parse.urlencode(body["_form"]).encode()
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        else:
+            data = json.dumps(body).encode()
+            headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            raw = resp.read()
+            return resp.status, (json.loads(raw) if raw else {})
+    except urllib.error.HTTPError as exc:
+        raw = exc.read()
+        try:
+            return exc.code, json.loads(raw) if raw else {}
+        except ValueError:
+            return exc.code, {"error": raw.decode(errors="replace")[:500]}
+
+
+def google_event_id(uid: str) -> str:
+    """Deterministic Google event id from a planner UID.
+
+    Google ids allow [a-v0-9], 5-1024 chars; hex digest fits."""
+    return "bps" + hashlib.sha256(uid.encode()).hexdigest()
+
+
+def parse_ics_events(text: str) -> list[dict]:
+    """Minimal VEVENT parser for our own ICS (unfold, split props)."""
+    unfolded = text.replace("\r\n ", "").replace("\n ", "")
+    events, current = [], None
+    for line in unfolded.splitlines():
+        if line == "BEGIN:VEVENT":
+            current = {}
+        elif line == "END:VEVENT" and current is not None:
+            events.append(current)
+            current = None
+        elif current is not None and ":" in line:
+            name_params, value = line.split(":", 1)
+            name = name_params.split(";")[0]
+            current[name] = value.replace("\\n", "\n").replace("\\,", ",").replace("\\;", ";")
+            if "VALUE=DATE" in name_params:
+                current[name + "_IS_DATE"] = "1"
+    return events
+
+
+class GoogleClient:
+    def __init__(self, config: GoogleConfig, transport: Transport | None = None):
+        self.config = config
+        self.transport = transport or _urllib_transport
+        self._calendar_id: str | None = config.calendar_id
+        self._tasks_list_id: str | None = None
+
+    # -- auth ---------------------------------------------------------
+    def _access_token(self) -> str:
+        path = Path(self.config.token_file)
+        try:
+            token = json.loads(path.read_text())
+        except (OSError, ValueError) as exc:
+            raise GoogleError(f"cannot read BPS_GOOGLE_TOKEN_FILE: {exc}") from None
+        expiry = token.get("expiry") or token.get("expires_at")
+        expired = True
+        if token.get("access_token") and expiry:
+            try:
+                exp = datetime.fromisoformat(str(expiry).replace("Z", "+00:00"))
+                expired = exp <= datetime.now(UTC) + timedelta(seconds=60)
+            except ValueError:
+                expired = True
+        elif token.get("access_token") and not expiry:
+            expired = False
+        if not expired:
+            return token["access_token"]
+        if not (token.get("refresh_token") and token.get("client_id")):
+            raise GoogleError(
+                "Google access token expired and token file lacks "
+                "refresh_token/client_id to refresh it"
+            )
+        status, body = self.transport(
+            "POST",
+            TOKEN_URL,
+            {},
+            {
+                "_form": {
+                    "grant_type": "refresh_token",
+                    "refresh_token": token["refresh_token"],
+                    "client_id": token["client_id"],
+                    "client_secret": token.get("client_secret", ""),
+                }
+            },
+        )
+        if status != 200 or not body.get("access_token"):
+            raise GoogleError(f"Google token refresh failed: HTTP {status}")
+        token["access_token"] = body["access_token"]
+        if body.get("expires_in"):
+            token["expiry"] = (
+                datetime.now(UTC) + timedelta(seconds=int(body["expires_in"]))
+            ).isoformat()
+        try:
+            path.write_text(json.dumps(token, indent=1))
+            path.chmod(0o600)
+        except OSError:
+            pass  # refreshed token still usable this run
+        return token["access_token"]
+
+    def _call(self, method: str, url: str, body: dict | None = None) -> dict:
+        status, parsed = self.transport(
+            method, url, {"Authorization": f"Bearer {self._access_token()}"}, body
+        )
+        if status >= 400:
+            msg = parsed.get("error", {})
+            detail = msg.get("message") if isinstance(msg, dict) else str(msg)
+            raise GoogleError(f"Google API {method} failed: HTTP {status} {detail or ''}".strip())
+        return parsed
+
+    # -- calendar -------------------------------------------------------
+    def calendar_id(self) -> str:
+        if self._calendar_id:
+            return self._calendar_id
+        data = self._call("GET", f"{CAL_BASE}/users/me/calendarList?maxResults=250")
+        for item in data.get("items", []):
+            if item.get("summary") == self.config.calendar_name:
+                self._calendar_id = item["id"]
+                return self._calendar_id
+        raise GoogleError(
+            f"calendar named {self.config.calendar_name!r} not found; "
+            "create it or set BPS_GOOGLE_CALENDAR_ID"
+        )
+
+    def upsert_event(self, ics_event: dict) -> str:
+        uid = ics_event["UID"]
+        summary = ics_event.get("SUMMARY", "Planner")
+        if PROJECT_TAG not in summary:
+            summary = f"{PROJECT_TAG} {summary}"
+        body: dict = {
+            "id": google_event_id(uid),
+            "summary": summary,
+            "description": ics_event.get("DESCRIPTION", ""),
+            "extendedProperties": {"private": {TAG_PROPERTY: "1", "plannerUid": uid}},
+        }
+        for key, field in (("DTSTART", "start"), ("DTEND", "end")):
+            raw = ics_event[key]
+            if ics_event.get(key + "_IS_DATE") or len(raw) == 8:
+                body[field] = {"date": f"{raw[:4]}-{raw[4:6]}-{raw[6:8]}"}
+            else:  # floating local YYYYMMDDTHHMMSS -> configured timezone
+                stamp = datetime.strptime(raw.rstrip("Z"), "%Y%m%dT%H%M%S")
+                body[field] = {
+                    "dateTime": stamp.isoformat(),
+                    "timeZone": "UTC" if raw.endswith("Z") else self.config.timezone,
+                }
+        cal = urllib.parse.quote(self.calendar_id(), safe="")
+        eid = body["id"]
+        try:
+            self._call("GET", f"{CAL_BASE}/calendars/{cal}/events/{eid}")
+        except GoogleError as exc:
+            if "404" not in str(exc) and "410" not in str(exc):
+                raise
+            self._call("POST", f"{CAL_BASE}/calendars/{cal}/events", body)
+            return eid
+        self._call("PUT", f"{CAL_BASE}/calendars/{cal}/events/{eid}", body)
+        return eid
+
+    def tagged_events(self) -> list[dict]:
+        cal = urllib.parse.quote(self.calendar_id(), safe="")
+        events, page_token = [], None
+        while True:
+            params = {
+                "privateExtendedProperty": f"{TAG_PROPERTY}=1",
+                "maxResults": "250",
+                "singleEvents": "false",
+            }
+            if page_token:
+                params["pageToken"] = page_token
+            url = f"{CAL_BASE}/calendars/{cal}/events?" + urllib.parse.urlencode(params)
+            data = self._call("GET", url)
+            for item in data.get("items", []):
+                props = item.get("extendedProperties", {}).get("private", {})
+                text = f"{item.get('summary', '')}\n{item.get('description', '')}"
+                if props.get(TAG_PROPERTY) == "1" or PROJECT_TAG in text:
+                    events.append(item)
+            page_token = data.get("nextPageToken")
+            if not page_token:
+                return events
+
+    def cleanup(self, dry_run: bool = True) -> list[str]:
+        """Delete ONLY tagged events on the target calendar."""
+        cal = urllib.parse.quote(self.calendar_id(), safe="")
+        removed = []
+        for item in self.tagged_events():
+            removed.append(item["id"])
+            if not dry_run:
+                self._call("DELETE", f"{CAL_BASE}/calendars/{cal}/events/{item['id']}")
+        return removed
+
+    # -- tasks ------------------------------------------------------------
+    def tasks_list_id(self) -> str:
+        if self._tasks_list_id:
+            return self._tasks_list_id
+        wanted = self.config.tasks_list
+        if not wanted:
+            self._tasks_list_id = "@default"
+            return self._tasks_list_id
+        data = self._call("GET", f"{TASKS_BASE}/users/@me/lists?maxResults=100")
+        for item in data.get("items", []):
+            if wanted in (item.get("id"), item.get("title")):
+                self._tasks_list_id = item["id"]
+                return self._tasks_list_id
+        raise GoogleError(f"task list {wanted!r} not found")
+
+    def upsert_task(self, day: date, task: dict) -> str:
+        item = task.get("item", "?")
+        marker = f"{PROJECT_TAG} UID: planner-{day.isoformat()}-task-{item}@boox-planner-sync"
+        title = task.get("text") or f"Planner task {day.isoformat()} item {item}"
+        if PROJECT_TAG not in title:
+            title = f"{PROJECT_TAG} {title}"
+        body = {
+            "title": title,
+            "notes": marker + f"\nProvenance: date={day.isoformat()} source=printed-date",
+            "due": f"{day.isoformat()}T00:00:00.000Z",
+            "status": "completed" if task.get("checked") else "needsAction",
+        }
+        lst = urllib.parse.quote(self.tasks_list_id(), safe="")
+        existing = self._call(
+            "GET", f"{TASKS_BASE}/lists/{lst}/tasks?showCompleted=true&showHidden=true"
+        )
+        for found in existing.get("items", []):
+            if marker in (found.get("notes") or ""):
+                self._call("PATCH", f"{TASKS_BASE}/lists/{lst}/tasks/{found['id']}", body)
+                return found["id"]
+        created = self._call("POST", f"{TASKS_BASE}/lists/{lst}/tasks", body)
+        return created.get("id", "")
+
+
+def _day_payloads(days, pages) -> list[dict]:
+    """Serializable sync payloads (ICS texts + tasks) for queueing."""
+    payloads = []
+    for day in days:
+        if getattr(day, "skipped_erasure", False):
+            continue
+        # Google is the personal route; work-only days never land there.
+        if "personal" not in (getattr(day, "routes", None) or ["personal"]):
+            continue
+        ics_texts = []
+        for path in [day.ics_path, *day.timed_ics_paths]:
+            if path is not None and Path(path).exists():
+                ics_texts.append(Path(path).read_text())
+        payloads.append({"date": day.date.isoformat(), "ics": ics_texts, "tasks": day.tasks})
+    for page in pages or []:
+        ics_texts = [Path(p).read_text() for p in page.range_ics_paths if Path(p).exists()]
+        if ics_texts:
+            payloads.append({"date": None, "ics": ics_texts, "tasks": []})
+    return payloads
+
+
+def sync_payloads(client: GoogleClient, payloads: list[dict]) -> int:
+    count = 0
+    for payload in payloads:
+        for text in payload.get("ics", []):
+            for event in parse_ics_events(text):
+                client.upsert_event(event)
+                count += 1
+        if payload.get("date"):
+            day = date.fromisoformat(payload["date"])
+            for task in payload.get("tasks", []):
+                client.upsert_task(day, task)
+                count += 1
+    return count
+
+
+def sync_google(config, days, pages=None, state=None, client=None) -> int:
+    """Best-effort sync; failures queue in state['pending_google']."""
+    if config is None or not config.enabled:
+        return 0
+    payloads = _day_payloads(days, pages)
+    return _sync_or_queue(config, payloads, state, client)
+
+
+def retry_pending_google(config, state, client=None) -> int:
+    if config is None or not config.enabled or state is None:
+        return 0
+    pending = state.data.get("pending_google") or []
+    if not pending:
+        return 0
+    state.data["pending_google"] = []
+    return _sync_or_queue(config, pending, state, client)
+
+
+def _sync_or_queue(config, payloads, state, client) -> int:
+    if not payloads:
+        return 0
+    try:
+        return sync_payloads(client or GoogleClient(config), payloads)
+    except Exception as exc:  # never fail the poll; retry next poll
+        print(f"google sync failed, queued for retry: {exc}", file=sys.stderr)
+        if state is not None:
+            queue = state.data.setdefault("pending_google", [])
+            for payload in payloads:
+                payload = {**payload, "attempts": payload.get("attempts", 0) + 1}
+                queue.append(payload)
+        return 0

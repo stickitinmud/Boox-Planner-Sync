@@ -13,6 +13,14 @@ is a signal, and telling glyphs apart is pure stroke geometry -- no OCR:
 - bracket  = tall vertical stroke spanning hours, optional caps:
   block that time as an appointment (start/end snapped to rows);
   several per day are fine, identical spans dedupe to one
+- box-around = big rectangle drawn around a whole row (label +
+  writing); action unassigned (record-only) until configured
+
+Smart Scribe "Shape Perfection" may replace a hand-drawn shape with
+one clean closed stroke (or a Stamp with only a rect). Detectors
+therefore accept single closed strokes: with vertices, corner/hull
+geometry decides square vs triangle vs box; rect-only, a perfected
+triangle is indistinguishable from a square and reads as square.
 
 Glyph-to-action mapping is configurable (``BPS_GLYPH_ACTIONS``, e.g.
 ``plus=ocr-create,minus=attach-existing,triangle=flag-followup``)
@@ -36,7 +44,7 @@ from dataclasses import dataclass, field
 
 import pymupdf
 
-GLYPH_KINDS = ("plus", "minus", "triangle", "square", "bracket", "envelope")
+GLYPH_KINDS = ("plus", "minus", "triangle", "square", "bracket", "envelope", "box-around")
 
 
 @dataclass(frozen=True)
@@ -68,6 +76,7 @@ def register_detector(detector: GlyphDetector) -> GlyphDetector:
 
 for _d in [
     GlyphDetector("bracket", "block-time", 10, "vertical spanning hours, optional caps"),
+    GlyphDetector("box-around", "none", 15, "rectangle around a whole row"),
     GlyphDetector("envelope", "email-draft", 20, "rectangle with descending flap"),
     GlyphDetector("triangle", "flag-followup", 30, "three-stroke triangle"),
     GlyphDetector("plus", "ocr-create", 40, "vertical crossing horizontal"),
@@ -361,7 +370,7 @@ def _triangle_bounds(union: pymupdf.Rect) -> bool:
 
 def _is_diagonal(rect: pymupdf.Rect) -> bool:
     w, h = rect.width, rect.height
-    return 4 <= w <= 18 and 7 <= h <= 22 and 0.3 <= w / h <= 2.2 and not _is_horizontal(rect)
+    return 4 <= w <= 18 and 7 <= h <= 26 and 0.3 <= w / h <= 2.2 and not _is_horizontal(rect)
 
 
 def _triangle_rect_score(rects: list[pymupdf.Rect]) -> float | None:
@@ -564,6 +573,7 @@ def _find_brackets(
     rects: list[pymupdf.Rect],
     rows: list[HourRow],
     spacing: float,
+    cap_pool: list[int] | None = None,
 ) -> tuple[list[Glyph], set[int]]:
     """Bracket glyphs from tall margin verticals, plus consumed strokes.
 
@@ -593,8 +603,13 @@ def _find_brackets(
     # size of a tall plus vertical, so it additionally requires
     # horizontal caps at BOTH ends touching the vertical -- that is
     # what the eye uses to tell a bracket from a stray mark.
+    if cap_pool is None:
+        cap_pool = margin
+
     def _has_cap(v: pymupdf.Rect, y: float) -> bool:
-        for j in margin:
+        # Caps often extend right over the time label, outside the
+        # margin strip, so search the wider pool, not just margin.
+        for j in cap_pool:
             cap = rects[j]
             if not _is_horizontal(cap):
                 continue
@@ -626,7 +641,7 @@ def _find_brackets(
     caps_by_keeper: dict[int, list[pymupdf.Rect]] = {c.index: [] for c in keepers}
     used = {c.index for c in candidates}
 
-    for j in margin:
+    for j in cap_pool:
         if j in used or not _is_horizontal(rects[j]):
             continue
         cap = rects[j]
@@ -662,6 +677,132 @@ def _find_brackets(
     return glyphs, used
 
 
+def _perimeter_points(points: list[Point], union: pymupdf.Rect) -> bool:
+    """Vertices trace a rectangle: ink near all four corners, hull fills box."""
+    if len(points) < 4:
+        return False
+    tol = max(6.0, 0.18 * min(union.width, union.height))
+    for corner in [
+        (union.x0, union.y0),
+        (union.x1, union.y0),
+        (union.x0, union.y1),
+        (union.x1, union.y1),
+    ]:
+        if min(math.dist(p, corner) for p in points) > tol:
+            return False
+    return _hull_area(points) / (union.width * union.height) >= 0.72
+
+
+def _find_boxes(rects, rows, strokes):
+    """Box-around glyphs: rectangle enclosing label + writing of a row.
+
+    Single closed stroke (hand-drawn or Shape-Perfected) or a frame
+    of top/bottom horizontals plus side verticals. Must start at or
+    left of the label column and extend well into the writing area,
+    so margin squares/envelopes and long underlines never qualify.
+    """
+    margin_x = min(r.label_rect.x0 for r in rows)
+    label_x1 = max(r.label_rect.x1 for r in rows)
+    spacing = statistics.median(r.spacing for r in rows)
+
+    def bounds_ok(u):
+        return (
+            u.width >= 70
+            and 0.55 * spacing <= u.height <= 1.8 * spacing
+            and u.x0 <= margin_x + 10
+            and u.x1 >= label_x1 + 40
+        )
+
+    def row_for(u):
+        cy = (u.y0 + u.y1) / 2
+        row = _nearest_row(rows, cy)
+        return row if row is not None and u.y0 - 4 <= row.center_y <= u.y1 + 4 else None
+
+    candidates = []  # (size, union area, combo)
+    for i, r in enumerate(rects):
+        if bounds_ok(r):
+            pts = strokes[i] if strokes else None
+            if pts and not _perimeter_points(pts, r):
+                continue
+            candidates.append((1, r.width * r.height, (i,)))
+    # Frame clusters: long top/bottom + at least left vertical.
+    parts = [
+        i
+        for i, r in enumerate(rects)
+        if (_is_horizontal(r) and r.width >= 60) or (_is_vertical(r) and r.height >= 0.5 * spacing)
+    ]
+    for size in (4, 3, 2):
+        for combo in itertools.combinations(parts, size):
+            cluster = [rects[i] for i in combo]
+            u = _union(cluster)
+            if not bounds_ok(u):
+                continue
+            tops = [r for r in cluster if _is_horizontal(r) and abs((r.y0 + r.y1) / 2 - u.y0) <= 8]
+            bots = [r for r in cluster if _is_horizontal(r) and abs((r.y0 + r.y1) / 2 - u.y1) <= 8]
+            lefts = [r for r in cluster if _is_vertical(r) and abs((r.x0 + r.x1) / 2 - u.x0) <= 8]
+            if tops and bots and lefts:
+                candidates.append((size, u.width * u.height, combo))
+    candidates.sort(key=lambda c: (c[0], c[1]), reverse=True)
+    glyphs, used = [], set()
+    for _size, _area, combo in candidates:
+        if not used.isdisjoint(combo):
+            continue
+        cluster = [rects[i] for i in combo]
+        row = row_for(_union(cluster))
+        if row is None:
+            continue
+        used.update(combo)
+        glyphs.append(Glyph(kind="box-around", row=row, rects=cluster))
+    return glyphs, used
+
+
+def _find_squares(margin, rects, strokes):
+    """Margin squares: single stroke, perfected closed stroke, or frame.
+
+    Multi-stroke frames (top/bottom/left/right) claim before their
+    parts can read as minus/plus. Vertex clusters must trace the
+    perimeter, so a triangle's vertices never become a square.
+    """
+    candidates = []
+    for size in (4, 3, 2, 1):
+        for combo in itertools.combinations(margin, size):
+            cluster = [rects[i] for i in combo]
+            u = _union(cluster)
+            if not _is_square(u):
+                continue
+            if size == 1:
+                pts = strokes[combo[0]] if strokes else None
+                if pts and not _perimeter_points(pts, u):
+                    continue
+            else:
+                pts = [p for i in combo for p in (strokes[i] or [])] if strokes else []
+                if pts and all(strokes[i] for i in combo):
+                    if not _perimeter_points(pts, u):
+                        continue
+                else:
+                    tops = [
+                        r
+                        for r in cluster
+                        if _is_horizontal(r) and abs((r.y0 + r.y1) / 2 - u.y0) <= 6
+                    ]
+                    bots = [
+                        r
+                        for r in cluster
+                        if _is_horizontal(r) and abs((r.y0 + r.y1) / 2 - u.y1) <= 6
+                    ]
+                    sides = [r for r in cluster if _is_vertical(r)]
+                    if not (tops and bots and sides):
+                        continue
+            candidates.append((size, combo))
+    candidates.sort(key=lambda c: c[0], reverse=True)
+    squares, used = [], set()
+    for _size, combo in candidates:
+        if used.isdisjoint(combo):
+            used.update(combo)
+            squares.append(combo)
+    return squares, used
+
+
 def detect_glyphs(
     rects: list[pymupdf.Rect],
     rows: list[HourRow],
@@ -684,9 +825,16 @@ def detect_glyphs(
     margin = [i for i, r in enumerate(rects) if r.x1 <= margin_x + 2]
 
     glyphs: list[Glyph] = []
-    used: set[int] = set()
+    box_glyphs, used = _find_boxes(rects, rows, strokes)
+    glyphs.extend(box_glyphs)
     spacing = statistics.median(r.spacing for r in rows)
-    bracket_glyphs, bracket_used = _find_brackets(margin, rects, rows, spacing)
+    bracket_glyphs, bracket_used = _find_brackets(
+        [i for i in margin if i not in used],
+        rects,
+        rows,
+        spacing,
+        cap_pool=[i for i in range(len(rects)) if i not in used],
+    )
     glyphs.extend(bracket_glyphs)
     used.update(bracket_used)
     for combo in _find_triangles([i for i in margin if i not in used], rects, strokes):
@@ -697,14 +845,16 @@ def detect_glyphs(
         if row is not None:
             glyphs.append(Glyph(kind="triangle", row=row, rects=cluster))
 
+    for combo in _find_squares([i for i in margin if i not in used], rects, strokes)[0]:
+        used.update(combo)
+        cluster = [rects[i] for i in combo]
+        u = _union(cluster)
+        row = _nearest_row(rows, (u.y0 + u.y1) / 2)
+        if row is not None:
+            glyphs.append(Glyph(kind="square", row=row, rects=cluster))
     free = [i for i in margin if i not in used]
     verticals = [rects[i] for i in free if _is_vertical(rects[i])]
     horizontals = [rects[i] for i in free if _is_horizontal(rects[i])]
-    squares = [
-        rects[i]
-        for i in free
-        if _is_square(rects[i]) and rects[i] not in verticals and rects[i] not in horizontals
-    ]
 
     used_h: set[int] = set()
     for v in verticals:
@@ -735,11 +885,6 @@ def detect_glyphs(
         row = _nearest_row(rows, (h.y0 + h.y1) / 2)
         if row is not None:
             glyphs.append(Glyph(kind="minus", row=row, rects=[h]))
-
-    for s in squares:
-        row = _nearest_row(rows, (s.y0 + s.y1) / 2)
-        if row is not None:
-            glyphs.append(Glyph(kind="square", row=row, rects=[s]))
 
     # End-row tiebreak: same-start nested brackets order shortest
     # first, deterministically, regardless of annotation order.

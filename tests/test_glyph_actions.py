@@ -130,6 +130,7 @@ def test_glyph_action_config_defaults_and_overrides(capsys):
         "square": "none",
         "bracket": "block-time",
         "envelope": "email-draft",
+        "box-around": "none",
     }
     env = {"BPS_GLYPH_ACTIONS": "triangle=ocr-create, plus=none"}
     actions = configured_glyph_actions(env)

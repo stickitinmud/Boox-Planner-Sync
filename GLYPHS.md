@@ -18,7 +18,8 @@ Logic keys off the **action** a glyph is mapped to, never its kind:
 
 Default mapping: plus=`ocr-create`, minus=`attach-existing`,
 triangle=`flag-followup`, square=`none`, bracket=`block-time`,
-envelope=`email-draft`. Remap any of them with
+envelope=`email-draft`, box-around=`none` (rectangle around a
+whole row; record-only until remapped). Remap any of them with
 `BPS_GLYPH_ACTIONS=kind=action,...` - e.g. `square=attach-existing`
 makes a square behave exactly like a minus.
 
@@ -50,3 +51,13 @@ span glyphs that can carry `block-time`.
 Session grouping is action-based too: any `block-time` glyph bounds
 a session, and notes/reflect pages touched in the same sync attach
 to its session extract, whatever shape the glyph was.
+
+## Shape Perfection tolerance
+
+BOOX Smart Scribe Shape Perfection may turn a hand-drawn square,
+triangle, or box into one clean closed stroke. Detectors accept
+that: with stroke vertices, corner/hull geometry distinguishes
+square vs triangle vs box-around; frame-drawn shapes (separate
+side strokes) also work. Rect-only perfected ink (Stamp, no
+vertices) cannot distinguish a triangle from a square, so it
+reads as square - a documented limit, not a guess.

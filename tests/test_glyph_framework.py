@@ -19,7 +19,15 @@ ROW = HourRow(
 
 
 def test_registry_defaults_match_actions():
-    assert set(DETECTORS) == {"plus", "minus", "triangle", "square", "bracket", "envelope"}
+    assert set(DETECTORS) == {
+        "plus",
+        "minus",
+        "triangle",
+        "square",
+        "bracket",
+        "envelope",
+        "box-around",
+    }
     assert DEFAULT_GLYPH_ACTIONS == {k: d.default_action for k, d in DETECTORS.items()}
     priorities = [d.priority for d in DETECTORS.values()]
     assert len(set(priorities)) == len(priorities)

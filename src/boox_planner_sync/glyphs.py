@@ -941,50 +941,108 @@ def _find_squares(margin, rects, strokes):
 
 
 def _is_circle_points(points, u) -> bool:
-    """Closed round stroke: reaches all four sides, no corner ink
-    (a square outline puts ink in the corners; a circle does not),
-    hull fills most of the box, center stays empty."""
-    if len(points) < 8 or not (10 <= u.width <= 36 and 10 <= u.height <= 36):
+    """Round loop stroke, tolerant of how it is actually drawn.
+
+    Real circled-X loops are slanted ellipses with a tail crossing
+    near the top, sometimes clipped by the left page edge, sometimes
+    taller than wide. So instead of demanding a neat closed circle
+    with no corner ink, test the radial profile: most vertices sit
+    on an ellipse band around the centre and cover all directions.
+    A square outline puts its corners well outside the band, a
+    triangle's edges cut inside it, a bracket covers only the left /
+    top / bottom directions, and handwriting rarely covers every
+    direction at a consistent radius. A tail or an attached X
+    diagonal is allowed: it is a minority of the vertices.
+    """
+    if len(points) < 8 or not (7 <= u.width <= 42 and 9 <= u.height <= 46):
         return False
-    if not 0.6 <= u.width / u.height <= 1.67:
-        return False
-    tol = 0.2 * min(u.width, u.height)
-    if not (
-        min(p[1] for p in points) <= u.y0 + tol
-        and max(p[1] for p in points) >= u.y1 - tol
-        and min(p[0] for p in points) <= u.x0 + tol
-        and max(p[0] for p in points) >= u.x1 - tol
-    ):
-        return False
-    for corner in [(u.x0, u.y0), (u.x1, u.y0), (u.x0, u.y1), (u.x1, u.y1)]:
-        if min(math.dist(p, corner) for p in points) <= 0.16 * min(u.width, u.height):
-            return False  # corner ink: square/box, not circle
-    if _hull_area(points) / (u.width * u.height) < 0.55:
+    if not 0.42 <= u.width / u.height <= 2.2:
         return False
     cx, cy = (u.x0 + u.x1) / 2, (u.y0 + u.y1) / 2
-    return not any(
-        abs(p[0] - cx) <= 0.18 * u.width and abs(p[1] - cy) <= 0.18 * u.height for p in points
-    )
-
-
-def _is_diagonal_stroke(rect, points) -> bool:
-    if rect.width < 8 or rect.height < 8:
+    rx, ry = max(u.width / 2, 1.0), max(u.height / 2, 1.0)
+    clipped = u.x0 <= 2.0  # loop running off the left page edge
+    in_band = 0
+    bins: set[int] = set()
+    for x, y in points:
+        r = math.hypot((x - cx) / rx, (y - cy) / ry)
+        if 0.62 <= r <= 1.14:
+            in_band += 1
+        if r >= 0.45:
+            bins.add(int((math.atan2(y - cy, x - cx) + math.pi) / (math.pi / 6)) % 12)
+    # Clipped loops lose their left arc (and the centre shifts right),
+    # so both the band share and the angular coverage drop.
+    if in_band / len(points) < (0.52 if clipped else 0.66):
         return False
-    if not 0.4 <= rect.width / rect.height <= 2.5:
+    if len(bins) < (8 if clipped else 10):
         return False
-    if points and len(points) >= 2:
-        dx = points[-1][0] - points[0][0]
-        dy = points[-1][1] - points[0][1]
-        return abs(dx) >= 6 and abs(dy) >= 6
-    return True
+    # Ink must reach near the top and bottom (a wide flat squiggle
+    # with good angular coverage is still not a loop).
+    tol = 0.28 * u.height
+    return min(p[1] for p in points) <= u.y0 + tol and max(p[1] for p in points) >= u.y1 - tol
 
 
-def _find_routing_glyphs(margin, rects, strokes):
-    """Circle / circle-x in the margin. Vertex shapes only: rect-only
-    ink cannot tell a circle from a square, so it never guesses.
-    The X is two diagonal strokes crossing near the circle center;
-    it may exceed the circle bounds, so X strokes are searched in a
-    widened pool around each circle, not just inside it."""
+def _diagonal_segments(points) -> list[tuple[Point, Point]]:
+    """Straight diagonal runs inside one stroke polyline.
+
+    Splits at sharp direction changes, so an X drawn in one stroke
+    (down, turn, up) or a diagonal attached to the circle loop
+    yields its diagonal runs; a plain diagonal yields itself.
+    """
+    if not points or len(points) < 2:
+        return []
+    # Resample-ish simplification: drop points closer than 2pt to the
+    # last kept point so vertex noise does not fake direction changes.
+    kept = [points[0]]
+    for pt in points[1:]:
+        if math.dist(pt, kept[-1]) >= 2.0:
+            kept.append(pt)
+    if kept[-1] != points[-1]:
+        kept.append(points[-1])
+    runs: list[tuple[Point, Point]] = []
+    start = 0
+    for i in range(1, len(kept) - 1):
+        ax, ay = kept[i][0] - kept[start][0], kept[i][1] - kept[start][1]
+        bx, by = kept[i + 1][0] - kept[i][0], kept[i + 1][1] - kept[i][1]
+        la, lb = math.hypot(ax, ay), math.hypot(bx, by)
+        if la < 4 or lb < 4:
+            continue
+        cosang = (ax * bx + ay * by) / (la * lb)
+        if cosang < 0.55:  # >~57 degrees: a real turn
+            runs.append((kept[start], kept[i]))
+            start = i
+    runs.append((kept[start], kept[-1]))
+    return [(a, b) for a, b in runs if abs(b[0] - a[0]) >= 7 and abs(b[1] - a[1]) >= 7]
+
+
+def _segment_crossing(a, b):
+    """Intersection point of segments a and b, or None."""
+    (x1, y1), (x2, y2) = a
+    (x3, y3), (x4, y4) = b
+    den = (x2 - x1) * (y4 - y3) - (y2 - y1) * (x4 - x3)
+    if abs(den) < 1e-9:
+        return None
+    t = ((x3 - x1) * (y4 - y3) - (y3 - y1) * (x4 - x3)) / den
+    s = ((x3 - x1) * (y2 - y1) - (y3 - y1) * (x2 - x1)) / den
+    if -0.15 <= t <= 1.15 and -0.15 <= s <= 1.15:
+        return (x1 + t * (x2 - x1), y1 + t * (y2 - y1))
+    return None
+
+
+def _find_routing_glyphs(margin, rects, strokes, margin_x=None):
+    """Circle / circle-x. Vertex shapes only: rect-only ink cannot
+    tell a circle from a square, so it never guesses.
+
+    The X is two diagonal runs crossing near the circle centre; it
+    may exceed the circle (overshoot, clipped by the page edge) and
+    may share a stroke with the loop or with the other diagonal.
+    Diagonal runs must be long, pass near the centre, and cross
+    each other there -- a plus (axis-aligned), a square/triangle
+    edge, a bracket cap, or a handwriting stroke does not.
+
+    *margin_x*: when given, a loop centred right of the margin strip
+    (overlapping the label/writing edge) only counts as circle-x --
+    an empty loop there is a handwritten letter, never routing.
+    """
     found, used = [], set()
     if not strokes:
         return found, used
@@ -993,34 +1051,50 @@ def _find_routing_glyphs(margin, rects, strokes):
             continue
         u = rects[i]
         cx, cy = (u.x0 + u.x1) / 2, (u.y0 + u.y1) / 2
-        diagonals = []
+        scale = min(u.width, u.height)
+        # Diagonal runs from every pool stroke near the loop,
+        # including the loop stroke itself (attached diagonal).
+        runs: list[tuple[int, Point, Point]] = []
         for j in margin:
-            if j == i or j in used:
+            if j in used:
                 continue
             r = rects[j]
-            rcx, rcy = (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2
-            if abs(rcx - cx) > 0.45 * u.width or abs(rcy - cy) > 0.45 * u.height:
+            if r.x1 < u.x0 - 14 or r.x0 > u.x1 + 14 or r.y1 < u.y0 - 14 or r.y0 > u.y1 + 14:
                 continue
-            if _is_diagonal_stroke(r, strokes[j]):
-                # Slope sign from endpoints (or rect alone: unknown).
-                pts = strokes[j] or []
-                slope = None
-                if len(pts) >= 2:
-                    slope = (pts[-1][0] - pts[0][0]) * (pts[-1][1] - pts[0][1])
-                diagonals.append((j, slope))
+            for a, b in _diagonal_segments(strokes[j] or []):
+                if math.dist(a, b) < 0.95 * scale:
+                    continue
+                # Run must pass near the centre with ends on
+                # opposite sides of it (an X arm, not a tangent).
+                if (a[0] - cx) * (b[0] - cx) > 0 or (a[1] - cy) * (b[1] - cy) > 0:
+                    continue
+                # Distance from centre to the run's line.
+                length = math.dist(a, b)
+                dist = abs((b[0] - a[0]) * (a[1] - cy) - (a[0] - cx) * (b[1] - a[1])) / length
+                if dist <= 0.38 * scale:
+                    runs.append((j, a, b))
         x_pair = None
-        for a in range(len(diagonals)):
-            for b in range(a + 1, len(diagonals)):
-                sa, sb = diagonals[a][1], diagonals[b][1]
-                if sa is None or sb is None or sa * sb < 0:
-                    x_pair = (diagonals[a][0], diagonals[b][0])
+        for x in range(len(runs)):
+            for y in range(x + 1, len(runs)):
+                ja, a1, a2 = runs[x]
+                jb, b1, b2 = runs[y]
+                slope_a = (a2[0] - a1[0]) * (a2[1] - a1[1])
+                slope_b = (b2[0] - b1[0]) * (b2[1] - b1[1])
+                if slope_a * slope_b >= 0:
+                    continue
+                cross = _segment_crossing((a1, a2), (b1, b2))
+                if cross is None:
+                    continue
+                if abs(cross[0] - cx) <= 0.6 * u.width and abs(cross[1] - cy) <= 0.6 * u.height:
+                    x_pair = (ja, jb)
                     break
             if x_pair:
                 break
         if x_pair:
-            found.append(("circle-x", (i, *x_pair)))
-            used.update((i, *x_pair))
-        else:
+            combo = tuple(dict.fromkeys((i, *x_pair)))
+            found.append(("circle-x", combo))
+            used.update(combo)
+        elif margin_x is None or cx <= margin_x + 2:
             found.append(("circle", (i,)))
             used.add(i)
     return found, used
@@ -1077,9 +1151,19 @@ def detect_glyphs(
     )
     glyphs.extend(bracket_glyphs)
     used.update(bracket_used)
-    routing, routing_used = _find_routing_glyphs(
-        [i for i in margin if i not in used], rects, strokes
-    )
+    # Routing glyphs are usually in the margin, but a circled-X drawn
+    # overlapping the label/writing edge still counts (circle-x only
+    # there -- see _find_routing_glyphs), so the pool reaches into
+    # the writing area's left edge.
+    routing_pool = [
+        i
+        for i, r in enumerate(rects)
+        if i not in used
+        and r.x0 <= label_x1 + 12
+        and r.x1 <= label_x1 + 48
+        and rows[0].center_y - spacing <= (r.y0 + r.y1) / 2 <= rows[-1].center_y + spacing
+    ]
+    routing, routing_used = _find_routing_glyphs(routing_pool, rects, strokes, margin_x=margin_x)
     used.update(routing_used)
     for kind, combo in routing:
         cluster = [rects[i] for i in combo]

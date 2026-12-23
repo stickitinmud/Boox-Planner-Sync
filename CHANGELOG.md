@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Circled-X detection tolerant of real drawing: slanted/tailed loop,
+  loop clipped by the page edge, X overshooting or in one stroke,
+  glyph overlapping the label/writing edge (empty loop there never
+  routes). Fixes work glyphs beside a bracket routing personal.
+
 - Separate work-route SMTP (`BPS_SMTP_WORK_HOST/PORT/USER/PASSWORD`,
   fallback personal SMTP): work mail can send Exchange->Exchange
   (`smtp.office365.com:587` STARTTLS) while personal stays Gmail.

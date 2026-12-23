@@ -92,7 +92,11 @@ glyph extent recorded. Covered lines never emit a second item.
 ## Routing glyphs
 
 Empty circle (personal only), circle+X (work only, X may exceed
-the circle), no circle (personal); see README routing. Per section:
+the circle), no circle (personal); see README routing. Detection is
+tolerant of real drawing: slanted loop with a tail, loop clipped by
+the page edge, X overshooting the loop or drawn in one stroke, and
+a circled-X overlapping the label/writing edge (circle-x only there;
+an empty loop in writing is a letter, never routing). Per section:
 schedule margin routes the event, Top Priorities beside a task
 routes that task, notes page routes the notes section, reflect page
 routes reflect. Reflect never routes to work from a day-level glyph;

@@ -427,11 +427,39 @@ poll to verify.
 **Poll Now** buttons, logs (journal, falling back to state history),
 pending queue, planner list, route info, and a WebDAV folder
 browser (planner folder + Extracts: names/sizes/mtimes) -- usable from a phone
-browser on the same LAN, no terminal needed. Set `BPS_GUI_TOKEN`
-in `.env` on a shared LAN; never port-forward it, since the buttons
-run pull/install/poll. Secrets are never shown. Check on it with:
+browser on the same LAN, no terminal needed. Secrets are never shown.
+
+Install/URL: `deploy/install.sh` (above) installs and enables the
+GUI service alongside the timer; no extra dependencies or build step
+(stdlib only). Find the host's LAN address with `hostname -I` on that
+box, then open `http://<that-address>:8766/` from a phone/computer on
+the same network (e.g. `http://192.168.1.50:8766/`). To try it
+without systemd, run `.venv/bin/boox-planner-sync gui` in the checkout
+(`--host`/`--port` override `BPS_GUI_HOST`/`BPS_GUI_PORT`).
+
+Token: set `BPS_GUI_TOKEN=<some long random string>` in `.env` and
+restart the GUI (`systemctl --user restart boox-planner-sync-gui`).
+The page then prompts for the token once and keeps it in that
+browser's localStorage; every API call sends it as `X-BPS-Token`.
+Without a token, anyone on the LAN can press Pull + Poll -- fine on a
+trusted home network, not on a shared one. Changing the token
+invalidates browsers holding the old one (they get prompted again).
+
+LAN only: the GUI is plain HTTP with no TLS and its buttons run
+`git pull` + install + poll, so **never port-forward it** and never
+expose it to the internet. It only works from the same LAN today.
+Future remote-access direction: reach it over a VPN instead --
+Tailscale/WireGuard (or similar) joining phone and host, then open
+the same URL at the host's VPN address, still with `BPS_GUI_TOKEN`
+set. That keeps the port off the public internet; a public,
+authenticated, TLS front end is deliberately not planned.
+
+If the page hangs on loading: confirm phone and host are on the same
+network, the service is up, and no host firewall blocks the port:
 
 ```bash
+systemctl --user status boox-planner-sync-gui.service
+journalctl --user -u boox-planner-sync-gui.service -n 50
 systemctl --user list-timers boox-planner-sync.timer
 journalctl --user -u boox-planner-sync.service -f
 ```

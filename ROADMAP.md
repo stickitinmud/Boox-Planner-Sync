@@ -56,6 +56,13 @@ mailbox.
   answer over a socket/stdin. Until then, `BPS_OCR=off` skips OCR
   entirely when titles are not needed.
 
+## Web GUI remote access (direction, not built)
+
+- GUI is LAN-only today (plain HTTP, `BPS_GUI_TOKEN` auth, never
+  port-forward). If it needs to work away from home, reach it over
+  a VPN -- Tailscale/WireGuard joining phone and host, same URL at
+  the host's VPN address. No public TLS front end planned.
+
 ## Next: make it automatic
 
 - Always-on service (systemd unit/timer) on a machine that stays

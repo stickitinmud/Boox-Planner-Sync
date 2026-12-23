@@ -15,8 +15,12 @@ Files in this directory:
   `Persistent=true` so a poll missed while the machine slept or was
   off runs once as soon as it is back.
 - `boox-planner-sync-gui.service` — long-running LAN web GUI
-  (`boox-planner-sync gui`, default port 8766; `BPS_GUI_TOKEN`
-  optional auth, never port-forward).
+  (`boox-planner-sync gui`, default `http://<host>:8766/`; find the
+  address with `hostname -I`). `BPS_GUI_TOKEN` in `.env` turns on
+  token auth (page prompts once, keeps it in browser localStorage);
+  restart the unit after changing it. LAN only, plain HTTP, never
+  port-forward — future remote access is via VPN (Tailscale/
+  WireGuard) to the host's VPN address, not a public port.
 - `install.sh` — installs all units, enables timer + GUI, runs one
   poll to verify.
 
@@ -57,16 +61,16 @@ deploy/install.sh
 
 That copies the units to `~/.config/systemd/user/` (with the
 placeholder path replaced by this checkout's path), runs
-`systemctl --user daemon-reload`, enables and starts the timer, and
+`systemctl --user daemon-reload`, enables and starts the timer and the GUI, and
 runs one poll immediately.
 
 Manual equivalent, if you prefer: replace every
 `/home/YOURUSER/boox-planner-sync` in `boox-planner-sync.service` with
-your checkout path, copy both units to `~/.config/systemd/user/`, then:
+your checkout path, copy all three units to `~/.config/systemd/user/`, then:
 
 ```bash
 systemctl --user daemon-reload
-systemctl --user enable --now boox-planner-sync.timer
+systemctl --user enable --now boox-planner-sync.timer boox-planner-sync-gui.service
 ```
 
 Re-running `install.sh` overwrites the installed units. To tweak the
@@ -91,7 +95,8 @@ boox-planner-sync.timer` removes the override.
 ## Status and logs
 
 ```bash
-systemctl --user status boox-planner-sync.timer boox-planner-sync.service
+systemctl --user status boox-planner-sync.timer boox-planner-sync.service boox-planner-sync-gui.service
+journalctl --user -u boox-planner-sync-gui.service -n 50  # GUI stuck loading?
 systemctl --user list-timers boox-planner-sync.timer   # next/last run
 systemctl --user start boox-planner-sync.service       # poll right now
 journalctl --user -u boox-planner-sync.service -f      # follow logs
@@ -201,8 +206,8 @@ it in a bag.
 ## Uninstall
 
 ```bash
-systemctl --user disable --now boox-planner-sync.timer
-rm ~/.config/systemd/user/boox-planner-sync.{service,timer}
+systemctl --user disable --now boox-planner-sync.timer boox-planner-sync-gui.service
+rm ~/.config/systemd/user/boox-planner-sync.{service,timer} ~/.config/systemd/user/boox-planner-sync-gui.service
 systemctl --user daemon-reload
 loginctl disable-linger "$USER"   # only if you enabled it for this
 ```

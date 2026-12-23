@@ -223,8 +223,16 @@ def extract_url_for(config: SmtpConfig, day: DayResult, base_url: str | None = N
 
 
 def _timed_paths_for_route(day: DayResult, route: str) -> list:
-    """Bracket/attach ICS for this route (schedule section routing)."""
+    """Bracket/attach ICS for this route (per-bracket routing).
+
+    A circled-X beside one bracket routes that bracket alone; an
+    unmarked bracket on a mixed day must not ride the work email.
+    Legacy days without per-bracket routes fall back to the
+    schedule section routes."""
     paths = list(getattr(day, "timed_ics_paths", None) or [])
+    per_bracket = getattr(day, "timed_ics_routes", None) or {}
+    if per_bracket:
+        return [t for t in paths if route in (per_bracket.get(Path(t).name) or [])]
     schedule_routes = (getattr(day, "section_routes", None) or {}).get("schedule")
     if schedule_routes and route not in schedule_routes:
         return []
@@ -537,6 +545,7 @@ def _pending_record(day: DayResult, extract_base_url=None, route="personal", con
         "removed_routes": list(getattr(day, "removed_routes", []) or []),
         "timed_ics_paths": [str(t) for t in getattr(day, "timed_ics_paths", []) or []],
         "section_routes": dict(getattr(day, "section_routes", {}) or {}),
+        "timed_ics_routes": dict(getattr(day, "timed_ics_routes", {}) or {}),
         # Per-planner work-recipient override must survive retries.
         "email_to_work": getattr(config, "email_to_work", None),
         "attempts": 0,
@@ -566,6 +575,7 @@ def _day_from_record(record: dict) -> DayResult:
         removed_routes=record.get("removed_routes") or [],
         timed_ics_paths=[Path(t) for t in record.get("timed_ics_paths") or []],
         section_routes=record.get("section_routes") or {},
+        timed_ics_routes=record.get("timed_ics_routes") or {},
     )
 
 

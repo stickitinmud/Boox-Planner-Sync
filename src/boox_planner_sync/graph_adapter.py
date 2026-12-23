@@ -722,7 +722,13 @@ def _day_payloads(days, pages) -> list[dict]:
         ]
         ics_texts = []
         if event_work:
-            for path in [day.ics_path, *day.timed_ics_paths]:
+            per_bracket = getattr(day, "timed_ics_routes", None) or {}
+            timed = [
+                t
+                for t in day.timed_ics_paths
+                if not per_bracket or "work" in (per_bracket.get(Path(t).name) or [])
+            ]
+            for path in [day.ics_path, *timed]:
                 if path is not None and Path(path).exists():
                     ics_texts.append(Path(path).read_text())
         if not ics_texts and not tasks and not cancellations:

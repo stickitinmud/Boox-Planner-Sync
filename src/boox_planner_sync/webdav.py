@@ -739,6 +739,7 @@ class Poller:
                 glyph_ocr=self.config.glyph_ocr,
                 force_work=bool(override and override[0] == "all"),
                 output_prefix=output_prefix,
+                planner_name=planner_path,
             )
         except (PageMapError, RuntimeError) as exc:
             if not ignore_nonplanner:

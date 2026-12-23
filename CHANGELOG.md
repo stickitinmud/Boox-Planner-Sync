@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Per-bracket routing: a circled-X beside one bracket routes that
+  bracket alone to work; an unmarked bracket on the same day stays
+  personal (email attachments, Google, Graph all filter per
+  bracket; work extract masks personal bracket rows). Small tight
+  one-stroke brackets (~0.6 row spacing) are now detected. Planner
+  filenames containing AMPM/ampm force 12-hour display in
+  summaries/titles/records, never 24-hour.
+
 - Fix: `poll` loads `./.env` (or `BPS_ENV_FILE`) as authoritative
   for `BPS_*`. Deleting a line from `.env` (e.g. `BPS_SMTP_WORK_*`
   to fall back to personal SMTP for work mail) now takes effect

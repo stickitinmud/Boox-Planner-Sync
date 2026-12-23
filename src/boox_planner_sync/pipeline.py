@@ -92,6 +92,14 @@ class DayResult:
     # [{"glyph": ..., "hour": "1:00 PM", "action": ...}] for the day page
     glyph_actions: list[dict] = field(default_factory=list)
     timed_ics_paths: list[Path] = field(default_factory=list)
+    # Per-bracket routing: timed ICS filename -> routes. A circled-X
+    # beside one bracket routes THAT bracket to work only; an
+    # unmarked bracket on the same day stays personal.
+    timed_ics_routes: dict = field(default_factory=dict)
+    # Planner filename carries AMPM: 12-hour display everywhere in
+    # summaries/titles/records, never 24-hour (filenames/UIDs keep
+    # HHMM identity). See process(planner_name=...).
+    ampm: bool = False
     # Per-bracket session extracts (see SessionResult); the flat path
     # list mirrors timed_ics_paths so uploaders can splat it directly.
     sessions: list[SessionResult] = field(default_factory=list)
@@ -206,35 +214,77 @@ def _parse_display_time(value: object) -> tuple[int, int] | None:
     return None
 
 
-def _event_record(uid, summary, dtstart, dtend, is_date=False) -> dict:
-    return {
+def _event_record(uid, summary, dtstart, dtend, is_date=False, routes=None) -> dict:
+    record = {
         "uid": uid,
         "summary": summary,
         "dtstart": dtstart,
         "dtend": dtend,
         "is_date": bool(is_date),
     }
+    if routes:
+        record["routes"] = list(routes)
+    return record
 
 
-def _all_day_event(d: date) -> dict:
+def _all_day_event(d: date, routes=None) -> dict:
     return _event_record(
         event_uid(d),
         event_summary(d),
         d.strftime("%Y%m%d"),
         (d + timedelta(days=1)).strftime("%Y%m%d"),
         True,
+        routes=routes,
     )
 
 
 def _timed_event(
-    d: date, start: tuple[int, int], end: tuple[int, int], uid: str, summary: str
+    d: date, start: tuple[int, int], end: tuple[int, int], uid: str, summary: str, routes=None
 ) -> dict:
     return _event_record(
         uid,
         summary,
         f"{d:%Y%m%d}T{start[0]:02d}{start[1]:02d}00",
         f"{d:%Y%m%d}T{end[0]:02d}{end[1]:02d}00",
+        routes=routes,
     )
+
+
+def _timed_glyph_routes(glyphs, timed_glyphs, force_work=False):
+    """Per-bracket routes: {id(glyph): routes} + schedule override.
+
+    A routing glyph (circled-X / empty circle) drawn beside a
+    bracket -- centre within the bracket's hour span -- routes that
+    bracket alone. When any bracket is explicitly routed, an
+    unmarked bracket defaults personal instead of inheriting a
+    sibling's circled-X (the 5 PM "Not Work" leak). With no
+    bracket-level glyph at all, returns (None, None): legacy
+    day-level schedule routing applies to every bracket.
+    """
+    if force_work:
+        return {id(g): ["work"] for g in timed_glyphs}, ["work"]
+    routing = [g for g in glyphs if g.zone != "top-priorities" and explicit_glyph_routes([g.kind])]
+    per_glyph: dict[int, list[str]] = {}
+    for g in timed_glyphs:
+        if g.row is None:
+            continue
+        end_y = g.end_row.center_y if g.end_row is not None else g.row.center_y + g.row.spacing
+        lo = g.row.center_y - 0.6 * g.row.spacing
+        hi = end_y - 0.4 * g.row.spacing
+        hits = []
+        for r in routing:
+            extent = r.extent
+            cy = (extent.y0 + extent.y1) / 2 if extent is not None else r.center_y
+            if lo <= cy <= hi:
+                hits.extend(explicit_glyph_routes([r.kind]) or [])
+        if hits:
+            per_glyph[id(g)] = [r for r in ("personal", "work") if r in set(hits)]
+    if not per_glyph:
+        return None, None
+    for g in timed_glyphs:
+        per_glyph.setdefault(id(g), ["personal"])
+    schedule = [r for r in ("personal", "work") if any(r in v for v in per_glyph.values())]
+    return per_glyph, schedule
 
 
 def _prior_events(day_state: dict, d: date) -> list[dict]:
@@ -312,11 +362,20 @@ def _cancellations(
     """
     removed = [r for r in previous_routes if r not in routes]
     added = [r for r in routes if r not in previous_routes] if previous_routes else []
-    current_uids = {e["uid"] for e in current_events}
+    current_by_uid = {e["uid"]: e for e in current_events}
     records: list[dict] = []
     seen: set[tuple] = set()
     for event in prior_events:
-        targets = previous_routes if event["uid"] not in current_uids else removed
+        # Per-event (per-bracket) routes: a bracket that moved route
+        # is cancelled only where it no longer belongs; legacy
+        # records without routes inherit the previous day routes.
+        prior_event_routes = list(event.get("routes") or previous_routes)
+        current = current_by_uid.get(event["uid"])
+        if current is None:
+            targets = prior_event_routes
+        else:
+            current_routes = list(current.get("routes") or routes)
+            targets = [r for r in prior_event_routes if r not in current_routes]
         for route in targets:
             key = (route, "event", event["uid"])
             if key in seen:
@@ -378,7 +437,9 @@ def _get_page_map(doc: pymupdf.Document, state: State) -> tuple[PageMap, dict]:
     return page_map, profile
 
 
-def _resolve_section_routes(schedule_kinds, notes_kinds, reflect_kinds, kinds, force_work=False):
+def _resolve_section_routes(
+    schedule_kinds, notes_kinds, reflect_kinds, kinds, force_work=False, schedule_override=None
+):
     """(routes, section_routes, work_kinds, reason) for one day.
 
     Schedule margin glyph routes the event; notes page glyph routes
@@ -389,8 +450,11 @@ def _resolve_section_routes(schedule_kinds, notes_kinds, reflect_kinds, kinds, f
     to a work day (it is simply excluded from the work extract).
     """
     schedule = resolve_routes(schedule_kinds, ["day"])
-    schedule_routes = schedule["routes"]
-    notes_routes = explicit_glyph_routes(notes_kinds) or list(schedule_routes)
+    schedule_routes = list(schedule_override) if schedule_override else schedule["routes"]
+    # Mixed per-bracket day: notes do not inherit work from one
+    # bracket; they stay personal unless their own glyph says so.
+    notes_default = list(schedule_routes) if len(schedule_routes) == 1 else ["personal"]
+    notes_routes = explicit_glyph_routes(notes_kinds) or notes_default
     if force_work:
         # Dedicated (e.g. customer) planner: schedule+notes are work
         # without needing a circled-X. Reflect keeps its guardrail:
@@ -411,6 +475,8 @@ def _resolve_section_routes(schedule_kinds, notes_kinds, reflect_kinds, kinds, f
         elif kind in ("reflect", "journal") and "work" in reflect_routes:
             work_kinds.append(kind)
     reason = "planner route override: all -> work" if force_work else schedule["reason"]
+    if schedule_override and not force_work:
+        reason += "; per-bracket routing: " + "+".join(schedule_routes)
     if explicit_glyph_routes(notes_kinds):
         reason += f"; notes glyph -> {'+'.join(notes_routes)}"
     if "work" in reflect_routes:
@@ -430,7 +496,8 @@ def _apply_task_routes(tasks: list[dict], schedule_routes: list[str]) -> list[di
     otherwise it inherits the schedule route."""
     for task in tasks:
         explicit = explicit_glyph_routes(task.get("glyphs") or [])
-        task["routes"] = explicit or list(schedule_routes)
+        inherit = list(schedule_routes) if len(schedule_routes) == 1 else ["personal"]
+        task["routes"] = explicit or inherit
     return tasks
 
 
@@ -467,15 +534,26 @@ def _baseline_day_info(base_doc, page_map, baseline_sigs, actions_map, force_wor
             rows = parse_time_labels(page)
             glyphs = page_glyphs(page, rows)
             tasks = task_records(stroke_rects(page), glyphs, derive_zones(page, "day"), actions_map)
+        timed_glyphs = [
+            g
+            for g in glyphs
+            if g.row is not None
+            and (
+                (g.end_row is not None and actions_map.get(g.kind) == "block-time")
+                or actions_map.get(g.kind) == "attach-existing"
+            )
+        ]
+        per_glyph, schedule_override = _timed_glyph_routes(glyphs, timed_glyphs, force_work)
         routes, section_routes, _work_kinds, _reason = _resolve_section_routes(
             [g.kind for g in glyphs if g.zone != "top-priorities"],
             _page_routing_kinds(base_doc, day_pages, "notes"),
             _page_routing_kinds(base_doc, day_pages, "reflect"),
             kinds,
             force_work=force_work,
+            schedule_override=schedule_override,
         )
         _apply_task_routes(tasks, section_routes["schedule"])
-        events = [_all_day_event(d)]
+        events = [_all_day_event(d, routes=routes)]
         for g in glyphs:
             if g.row is None:
                 continue
@@ -487,6 +565,7 @@ def _baseline_day_info(base_doc, page_map, baseline_sigs, actions_map, force_wor
                         (g.end_row.hour, g.end_row.minute),
                         block_event_uid(d, g.row.hour, g.row.minute),
                         f"Planner block - {d.isoformat()}",
+                        routes=(per_glyph or {}).get(id(g), section_routes["schedule"]),
                     )
                 )
             elif actions_map.get(g.kind) == "attach-existing":
@@ -497,6 +576,7 @@ def _baseline_day_info(base_doc, page_map, baseline_sigs, actions_map, force_wor
                         (g.row.hour + 1, g.row.minute),
                         attach_event_uid(d, g.row.hour, g.row.minute),
                         f"Planner attach-existing - {d.isoformat()}",
+                        routes=(per_glyph or {}).get(id(g), section_routes["schedule"]),
                     )
                 )
         info[d.isoformat()] = {
@@ -526,6 +606,7 @@ def process(
     today: date | None = None,
     force_work: bool = False,
     output_prefix: str | None = None,
+    planner_name: str | None = None,
 ) -> RunResult:
     """Process *new_pdf* against the stored baseline (or *baseline_pdf*).
 
@@ -595,6 +676,11 @@ def process(
     if prefix and ("/" in prefix or prefix in (".", "..")):
         raise ValueError("output_prefix must be a single folder name")
     root = Path(prefix) if prefix else Path(".")
+    # Hard rule: a planner filename containing AMPM/ampm is a
+    # 12-hour planner -- summaries/titles/records use 12-hour
+    # display, never 24-hour. (ICS SUMMARYs already do; session
+    # records switch below. Filenames/UIDs keep HHMM identity.)
+    ampm = "ampm" in f"{planner_name or Path(new_pdf).name} {prefix}".lower()
     doc = pymupdf.open(new_pdf)
     try:
         # Capture the previous profile before _get_page_map adopts
@@ -818,13 +904,20 @@ def process(
             for rec in glyph_records + tasks:
                 rec.setdefault("date", d.isoformat())
                 rec.setdefault("provenance", day_prov.record())
+            timed_glyphs = [g for g, _lines in blocks] + list(attach_glyphs)
+            per_glyph, schedule_override = _timed_glyph_routes(glyphs, timed_glyphs, force_work)
             _routes, section_routes, _work_kinds, _reason = _resolve_section_routes(
                 [g.kind for g in glyphs if g.zone != "top-priorities"] if day_page else [],
                 _page_routing_kinds(doc, day_pages, "notes"),
                 _page_routing_kinds(doc, day_pages, "reflect"),
                 kinds,
                 force_work=force_work,
+                schedule_override=schedule_override,
             )
+
+            def _glyph_routes(g, _per=per_glyph, _sched=section_routes["schedule"]):
+                return (_per or {}).get(id(g), _sched)
+
             _apply_task_routes(tasks, section_routes["schedule"])
             section_routes["tasks"] = sorted(
                 {r for t in tasks for r in t.get("routes", [])},
@@ -846,7 +939,7 @@ def process(
             previous_routes = list(prior.get("routes") or [])
             prior_events = _prior_events(prior, d) if prior else []
             prior_tasks = list(prior.get("tasks") or [])
-            current_events = [_all_day_event(d)]
+            current_events = [_all_day_event(d, routes=_routes)]
             for g, bracket_lines in blocks:
                 current_events.append(
                     _timed_event(
@@ -855,6 +948,7 @@ def process(
                         (g.end_row.hour, g.end_row.minute),
                         block_event_uid(d, g.row.hour, g.row.minute),
                         bracket_lines[0] if bracket_lines else f"Planner block - {d.isoformat()}",
+                        routes=_glyph_routes(g),
                     )
                 )
             for g in attach_glyphs:
@@ -865,6 +959,7 @@ def process(
                         (g.row.hour + 1, g.row.minute),
                         attach_event_uid(d, g.row.hour, g.row.minute),
                         f"Planner attach-existing - {d.isoformat()}",
+                        routes=_glyph_routes(g),
                     )
                 )
             removed_routes, added_routes, cancellations = _cancellations(
@@ -883,11 +978,36 @@ def process(
             work_extract_path = None
             if "work" in routing["routes"] and routing["work_safe_kinds"]:
                 safe_pages = [p.page for p in include if p.kind in routing["work_safe_kinds"]]
-                if safe_pages == page_numbers:
+                # Mixed day: mask personal-routed bracket rows out of
+                # the work extract -- the whole day page would leak
+                # the unmarked bracket's writing to work.
+                masks: dict[int, list] = {}
+                if day_page is not None and per_glyph:
+                    zones = derive_zones(doc[day_page.page], "day")
+                    priorities = next((z for z in zones.zones if z.name == "top-priorities"), None)
+                    col_x1 = priorities.rect.x0 if priorities is not None else 170.0
+                    for g in timed_glyphs:
+                        if "work" not in _glyph_routes(g):
+                            end_y = (
+                                g.end_row.center_y
+                                if g.end_row is not None
+                                else g.row.center_y + g.row.spacing
+                            )
+                            masks.setdefault(day_page.page, []).append(
+                                pymupdf.Rect(
+                                    0,
+                                    g.row.center_y - 0.6 * g.row.spacing,
+                                    col_x1,
+                                    end_y - 0.4 * g.row.spacing,
+                                )
+                            )
+                if safe_pages == page_numbers and not masks:
                     work_extract_path = extract_path
                 elif safe_pages:
                     work_rel = root / "extracts" / f"{d:%Y}" / f"{d:%m}" / f"{d}-work.pdf"
-                    work_extract_path = build_extract(doc, safe_pages, out_dir / work_rel)
+                    work_extract_path = build_extract(
+                        doc, safe_pages, out_dir / work_rel, redactions=masks or None
+                    )
             day_state["routes"] = routing["routes"]
             day_state["route_reason"] = routing["reason"]
             day_state["sequence"] += 1
@@ -926,6 +1046,7 @@ def process(
             ics_path.parent.mkdir(parents=True, exist_ok=True)
             ics_path.write_text(ics_text)
             timed_ics_paths = []
+            timed_ics_routes: dict[str, list[str]] = {}
             for g, bracket_lines in blocks:
                 tp = out_dir / root / "ics" / f"{d}-{g.row.hour:02d}{g.row.minute:02d}.ics"
                 tp.write_text(
@@ -951,6 +1072,7 @@ def process(
                     )
                 )
                 timed_ics_paths.append(tp)
+                timed_ics_routes[tp.name] = list(_glyph_routes(g))
             for g in attach_glyphs:
                 tp = out_dir / root / "ics" / f"{d}-{g.row.hour:02d}{g.row.minute:02d}-attach.ics"
                 tp.write_text(
@@ -964,6 +1086,7 @@ def process(
                     )
                 )
                 timed_ics_paths.append(tp)
+                timed_ics_routes[tp.name] = list(_glyph_routes(g))
             cancellation_ics_paths = []
             for route in sorted({c["route"] for c in cancellations}):
                 route_events = [
@@ -1016,7 +1139,7 @@ def process(
             if blocks and touched_aux and day_page is not None:
                 session_pages = [day_page.page, *touched_aux]
                 for g, _bracket_lines in blocks:
-                    start = f"{g.row.hour:02d}:{g.row.minute:02d}"
+                    start = g.row.display if ampm else f"{g.row.hour:02d}:{g.row.minute:02d}"
                     session_rel = (
                         root
                         / "extracts"
@@ -1028,7 +1151,11 @@ def process(
                         SessionResult(
                             date=d,
                             start=start,
-                            end=f"{g.end_row.hour:02d}:{g.end_row.minute:02d}",
+                            end=(
+                                g.end_row.display
+                                if ampm
+                                else f"{g.end_row.hour:02d}:{g.end_row.minute:02d}"
+                            ),
                             extract_path=build_extract(doc, session_pages, out_dir / session_rel),
                             pages=list(session_pages),
                             provenance=day_prov.record(),
@@ -1053,6 +1180,8 @@ def process(
                     ocr_lines=ocr_lines,
                     glyph_actions=glyph_records,
                     timed_ics_paths=timed_ics_paths,
+                    timed_ics_routes=timed_ics_routes,
+                    ampm=ampm,
                     sessions=sessions,
                     session_extract_paths=[s.extract_path for s in sessions],
                     email_drafts_appended=email_drafts_appended,
@@ -1231,6 +1360,8 @@ def _write_manifest(out_dir: Path, result: RunResult) -> None:
                 "tasks": d.tasks,
                 "reflect_sections": d.reflect_sections,
                 "timed_ics": [p.name for p in d.timed_ics_paths],
+                "timed_ics_routes": d.timed_ics_routes,
+                "ampm": d.ampm,
                 "sessions": [_session_record(s, out_dir) for s in d.sessions],
                 "email_drafts_appended": d.email_drafts_appended,
                 "routes": d.routes,

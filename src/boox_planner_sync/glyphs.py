@@ -693,33 +693,55 @@ def _find_brackets(
     if cap_pool is None:
         cap_pool = margin
 
-    def _has_cap(v: pymupdf.Rect, y: float) -> bool:
+    def _cap_indices(v: pymupdf.Rect, y: float) -> set[int]:
         # Caps often extend right over the time label, outside the
         # margin strip, so search the wider pool, not just margin.
+        found = set()
         for j in cap_pool:
             cap = rects[j]
             if not _is_horizontal(cap):
                 continue
             gap = max(v.x0 - cap.x1, cap.x0 - v.x1, 0.0)
             if gap <= 8 and abs((cap.y0 + cap.y1) / 2 - y) <= 8:
-                return True
-        return False
+                found.add(j)
+        return found
+
+    def _has_both_caps(v: pymupdf.Rect) -> bool:
+        # Distinct strokes: a plus's single horizontal bar sits near
+        # both ends of its short vertical and must not count as two
+        # bracket caps.
+        top = _cap_indices(v, v.y0)
+        bottom = _cap_indices(v, v.y1)
+        return any(t != b for t in top for b in bottom)
 
     candidates: list[_BracketCandidate] = []
 
     def _add(indices: tuple[int, ...], r: pymupdf.Rect, caps_built_in: bool = False) -> None:
-        if r.height < 0.8 * spacing:
+        # Small single-hour bracket drawn tight (real device: ~0.6
+        # spacing tall, caps close together) still counts when the
+        # caps are proven -- built into the one-stroke "[" shape, or
+        # separate cap strokes at BOTH ends. Without caps proof the
+        # old 0.8-spacing floor stands (stray verticals / plus arms).
+        has_caps = caps_built_in or _has_both_caps(r)
+        # Sub-0.8 only for the shape-proven one-stroke "[": a square
+        # frame's left vertical + top/bottom bars would otherwise
+        # read as a small bracket.
+        if r.height < (0.45 if caps_built_in else 0.8) * spacing:
             return
-        if (
-            r.height < 1.5 * spacing
-            and not caps_built_in
-            and not (_has_cap(r, r.y0) and _has_cap(r, r.y1))
-        ):
+        if r.height < 1.5 * spacing and not has_caps:
             return
         start = _nearest_row(rows, r.y0)
         end = _nearest_row(rows, r.y1)
-        if start is None or end is None or end.center_y <= start.center_y:
+        if start is None or end is None:
             return
+        if end.center_y <= start.center_y:
+            # Tight bracket: bottom cap still above the next row's
+            # centre, so nearest-row snapping collapses the span.
+            # A proven bracket spans at least to the next hour row.
+            following = [row for row in rows if row.center_y > start.center_y]
+            if not following:
+                return
+            end = following[0]
         candidates.append(
             _BracketCandidate(index=indices[0], rect=r, start=start, end=end, indices=indices)
         )
@@ -728,7 +750,7 @@ def _find_brackets(
         r = rects[i]
         if _is_vertical(r):
             _add((i,), r)
-        elif 8 <= r.width <= 48 and r.height >= 0.8 * spacing:
+        elif 8 <= r.width <= 48 and r.height >= 0.45 * spacing:
             # One-stroke ``[``: wide rect, caps are part of the stroke.
             # With vertices the shape test decides; rect-only it must
             # start in the margin and reach over the label (a margin

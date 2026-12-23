@@ -3,15 +3,20 @@
 Date comes from the page itself -- printed date/breadcrumb, hyperlink
 target, or date cells enclosed on an overview -- never from sync date.
 Only when a page cannot be tied to any date (cover, notes index,
-numbered note, unrecognised page) does the fallback apply: today's
-date, explicitly flagged ``undated`` in manifest, ICS description and
-extract filename, so a fallback object can never masquerade as dated.
+numbered note, unrecognised page) does the fallback apply, explicitly
+flagged ``undated`` in manifest, ICS description and extract filename,
+so a fallback object can never masquerade as dated. For indexed notes
+the ink's own annotation timestamp beats the sync date: it is when
+the note was written (or last saved), labelled ``stroke-timestamp``,
+still ``undated`` because it is not a page date. Only with no stroke
+timestamp at all does today apply, labelled ``fallback-today``.
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 
 
 @dataclass(frozen=True)
@@ -81,3 +86,61 @@ def as_provenance(value, fallback_date: date) -> Provenance:
             period=value.get("period"),
         )
     return dated(fallback_date, "printed-date")
+
+
+_STAMP_DATE = re.compile(r"D:(\d{4})(\d{2})(\d{2})(\d{2})?(\d{2})?(\d{2})?")
+
+
+def stroke_timestamp(page, rect=None) -> datetime | None:
+    """Latest ink annotation timestamp on *page* (optionally in *rect*).
+
+    BOOX stamps carry ``modDate`` (``D:YYYYMMDDHHMMSS``, local, no
+    timezone); other ink may carry ``creationDate``. Honest limit:
+    a device may rewrite every stamp on save, so this can be the
+    file's last-save time rather than each stroke's creation time --
+    still closer to when the note was written than the sync date,
+    and always labelled ``stroke-timestamp``, never a page date.
+    """
+    best: datetime | None = None
+    try:
+        annots = list(page.annots() or [])
+    except Exception:
+        return None
+    for annot in annots:
+        if rect is not None:
+            try:
+                r = annot.rect
+            except Exception:
+                continue
+            cx, cy = (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2
+            if not (rect.x0 <= cx <= rect.x1 and rect.y0 <= cy <= rect.y1):
+                continue
+        info = annot.info or {}
+        for key in ("modDate", "creationDate"):
+            m = _STAMP_DATE.search(str(info.get(key) or ""))
+            if not m:
+                continue
+            try:
+                stamp = datetime(
+                    int(m[1]), int(m[2]), int(m[3]),
+                    int(m[4] or 0), int(m[5] or 0), int(m[6] or 0),
+                )
+            except ValueError:
+                continue
+            if best is None or stamp > best:
+                best = stamp
+            break
+    return best
+
+
+def undated_stroke_or_fallback(
+    page, today: date, page_index: int | None = None, kind: str | None = None, rect=None
+) -> Provenance:
+    """Undated provenance preferring the stroke timestamp over sync date."""
+    stamp = stroke_timestamp(page, rect=rect) if page is not None else None
+    if stamp is not None:
+        return Provenance(
+            date=stamp.date(), source="stroke-timestamp",
+            page=page_index, kind=kind, undated=True,
+        )
+    return undated_fallback(today, page=page_index, kind=kind)

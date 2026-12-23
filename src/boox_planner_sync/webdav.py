@@ -1104,10 +1104,22 @@ class Poller:
                 )
                 self._status(f"registered planner (baseline): {planner_path}{extra}")
             elif result.days or result.pages:
+                # Touched pages only: never list the whole planner.
+                touched = [str(p + 1) for p in result.changed]
+                shown = ",".join(touched[:50])
+                if len(touched) > 50:
+                    shown += f",+{len(touched) - 50} more"
                 self._status(
                     f"processed planner: {planner_path} "
-                    f"({len(result.days)} day(s), {len(result.pages)} page(s))"
+                    f"(touched page(s) {shown or '-'}; "
+                    f"{len(result.days)} day(s), {len(result.pages)} page(s))"
                 )
+            for day in result.days:
+                if getattr(day, "conflict", None):
+                    self._status(
+                        f"conflict {day.date.isoformat()}: {day.conflict} ({planner_path})",
+                        level="warning",
+                    )
         # Advance the trigger only after everything above succeeded.
         pstate.data["webdav_etag"] = etag
         self.state.save()

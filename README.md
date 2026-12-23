@@ -438,6 +438,34 @@ One-time setup:
    instead of `BPS_SMTP_WORK_*`; calendar/To Do/OneNote sync uses the
    same token. Personal mail stays SMTP.
 
+### Exchange ActiveSync (EAS): assessed, not implemented
+
+EAS is not a way around a locked-down tenant, and this project
+does not implement it. Honest assessment:
+
+- **Auth wall is the same.** Basic authentication for EAS in
+  Exchange Online is disabled (Microsoft removed it tenant-wide);
+  modern auth means OAuth tokens, which need an app registration
+  and consent -- the same wall that blocks Graph. A tenant that
+  refuses app registration will not be bypassed by speaking EAS.
+- **It is a device protocol, not an API.** EAS clients create a
+  device partnership, negotiate provisioning policies (PIN,
+  encryption, remote wipe) and speak WBXML sync commands. A
+  home-grown client is a large protocol implementation, and
+  presenting as an approved phone model to satisfy conditional
+  access / approved-app policies would be impersonation, not
+  integration.
+- **Policy risk.** Enrolling a personal device identity invites
+  quarantine, device quotas and remote-wipe policy onto hardware
+  that is not the employer's.
+- On-premises/hybrid Exchange with legacy auth still enabled
+  would differ, but that is a tenant-specific fact to confirm
+  with IT, not an assumption to build on.
+
+Verdict: emailed ICS invites plus CalDAV tasks remain the work
+route when Graph consent is blocked. EAS only becomes sane if IT
+explicitly sanctions enrolling a device/client for it.
+
 ### CalDAV tasks (optional, work checklist)
 
 When the work tenant blocks Graph app registration / SMTP AUTH,
@@ -604,9 +632,13 @@ never today), a written date beside a notes-index entry (that
 entry, and its note page, are dated by it and the entry gets an
 all-day appointment; reading a handwritten date needs OCR enabled,
 which is off by default), or enclosed date cells (overview
-ranges). Pages that cannot be tied to a date (cover, undated notes
-index entries, undated numbered notes, unrecognised) fall back to
-today's date with `undated: true`,
+ranges). Undated indexed notes prefer the ink annotation timestamp
+over the sync date, labelled `source=stroke-timestamp`, still
+`undated: true` (the stamp can be the file's last-save time if the
+device rewrites stamps on save; it is never claimed as a page
+date). Pages that cannot be tied to a date and carry no stroke
+timestamp (cover, unrecognised) fall back to today's date with
+`undated: true`,
 `source: fallback-today`, and extract name
 `extracts/undated/YYYY-MM-DD-<kind>-<page>-undated.pdf` -- never
 silently dated by sync date.

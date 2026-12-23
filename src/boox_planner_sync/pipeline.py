@@ -67,7 +67,13 @@ from .ics import (
 )
 from .ocr import OcrFn, default_ocr, ocr_bracket_rows, ocr_disabled, ocr_page, ocr_rect, ocr_row
 from .pagemap import PageMap, derive_page_map, derive_planner_profile, planner_fingerprint
-from .provenance import dated, page_provenance, undated_fallback
+from .provenance import (
+    Provenance,
+    dated,
+    page_provenance,
+    undated_fallback,
+    undated_stroke_or_fallback,
+)
 from .routing import explicit_glyph_routes, resolve_routes
 from .sections import (
     CALENDAR_KINDS,
@@ -159,6 +165,10 @@ class DayResult:
     # extract order (notes-only extract -> notes page, not day page).
     page_provenance: list[dict] = field(default_factory=list)
     erasure_revision: bool = False
+    # Flagged conflict needing a human eye, e.g. all ink erased but
+    # the entry kept (full-ink rule: erasing ink never deletes, so
+    # an intended deletion and an accidental erase look identical).
+    conflict: str | None = None
     # Per-section routes: schedule / notes / reflect / tasks (union).
     section_routes: dict = field(default_factory=dict)
     # Per-planner output subfolder (planner stem) in multi/folder
@@ -989,10 +999,21 @@ def process(
                         previous_routes=list(day_state.get("routes") or []),
                         event_uids=[e["uid"] for e in _prior_events(day_state, d)],
                         erasure_revision=True,
+                        conflict=(
+                            "all-ink-erased-entry-kept: full-ink rule keeps the "
+                            "existing entry; delete it manually if intended"
+                        ),
                         output_prefix=prefix,
                     )
                 )
-                state.record({"event": "skipped_erasure", "date": d.isoformat(), "at": _now()})
+                state.record(
+                    {
+                        "event": "skipped_erasure",
+                        "date": d.isoformat(),
+                        "conflict": "all-ink-erased-entry-kept",
+                        "at": _now(),
+                    }
+                )
                 continue
 
             if swapped:
@@ -1552,9 +1573,17 @@ def process(
                     root / "extracts" / "pages" / f"{info.date}-{kind}-{idx + 1:04d}.pdf"
                 )
             else:
-                prov = undated_fallback(today, page=idx, kind=kind)
+                # Indexed notes: stroke timestamp beats sync date,
+                # labelled; still undated, never a page date.
+                if kind in ("note", "notes-index"):
+                    prov = undated_stroke_or_fallback(doc[idx], today, page_index=idx, kind=kind)
+                else:
+                    prov = undated_fallback(today, page=idx, kind=kind)
                 extract_rel = claim(
-                    root / "extracts" / "undated" / f"{today}-{kind}-{idx + 1:04d}-undated.pdf"
+                    root
+                    / "extracts"
+                    / "undated"
+                    / f"{prov.date}-{kind}-{idx + 1:04d}-undated.pdf"
                 )
             extract_path = build_extract(doc, [idx], out_dir / extract_rel)
             ranges: list[dict] = []
@@ -1623,10 +1652,22 @@ def process(
                         }
                     )
                 else:
-                    # Undated: today is flagged fallback provenance
-                    # only; the entry itself has no date.
+                    # Undated: the entry itself has no date. Its
+                    # provenance prefers the stroke timestamp over
+                    # the sync date, labelled either way.
                     rec["date"] = None
-                    rec["provenance"] = undated_fallback(today, page=idx, kind=kind).record()
+                    if rec.get("stroke_date"):
+                        rec["provenance"] = Provenance(
+                            date=date.fromisoformat(rec["stroke_date"]),
+                            source="stroke-timestamp",
+                            page=idx,
+                            kind=kind,
+                            undated=True,
+                        ).record()
+                    else:
+                        rec["provenance"] = undated_fallback(
+                            today, page=idx, kind=kind
+                        ).record()
             if idx_records:
                 state.data.setdefault("notes_index", {})[str(idx + 1)] = idx_records
             page_routing = resolve_routes(
@@ -1697,6 +1738,7 @@ def _write_manifest(out_dir: Path, result: RunResult) -> None:
                 "kinds": d.kinds,
                 "sequence": d.sequence,
                 "skipped_erasure": d.skipped_erasure,
+                "conflict": d.conflict,
                 "ocr_lines": d.ocr_lines,
                 "glyph_actions": d.glyph_actions,
                 "tasks": d.tasks,

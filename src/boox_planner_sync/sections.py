@@ -330,5 +330,10 @@ def index_records(page: pymupdf.Page, page_index: int, ocr_fn=None) -> list[dict
                 from .ocr import ocr_rect
 
                 title = ocr_rect(page, entry.title_rect, ocr_fn=ocr_fn)
-            out.append(entry.record(True, title=title, entry_date=parse_written_date(title)))
+            record = entry.record(True, title=title, entry_date=parse_written_date(title))
+            from .provenance import stroke_timestamp
+
+            stamp = stroke_timestamp(page, rect=entry.title_rect)
+            record["stroke_date"] = stamp.date().isoformat() if stamp else None
+            out.append(record)
     return out

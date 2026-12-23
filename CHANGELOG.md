@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **Stroke-timestamp provenance, erasure conflict, touched-pages
+  log.** Undated indexed notes (index entries and note pages) now
+  prefer the ink annotation timestamp (`modDate`) over the sync
+  date, labelled `source=stroke-timestamp` and still `undated`
+  (a device may rewrite stamps on save, so it can be last-save
+  time; today remains only as labelled `fallback-today` when no
+  stamp exists). Erasing a circled-X is a revision: same UID,
+  SEQUENCE+1, route moves; erasing ALL ink keeps the entry
+  (full-ink rule) and now flags `conflict:
+  all-ink-erased-entry-kept` in result/manifest/state/log instead
+  of skipping silently. Poller log lists touched pages only.
+  The months-on-side/dailycal PDF has no breadcrumb headers and
+  maps without them (regression-tested against the example
+  planner). Exchange ActiveSync assessed in README: not
+  implemented, not a consent workaround.
+
 - **Reflect/index dates, circled-X tolerance, calendar dedupe.**
   Reflect/notes sections without hyperlinks are date-bound by
   section position (the 437+i shape: contiguous section of exactly

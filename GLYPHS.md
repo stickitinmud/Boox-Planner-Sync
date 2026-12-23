@@ -106,7 +106,14 @@ the circle), no circle (personal); see README routing. Detection is
 tolerant of real drawing: slanted loop with a tail, loop clipped by
 the page edge, X overshooting the loop or drawn in one stroke, and
 a circled-X overlapping the label/writing edge (circle-x only there;
-an empty loop in writing is a letter, never routing). Per section:
+an empty loop in writing is a letter, never routing), open loops
+(pen lifted before closing), two-stroke loops, and small or
+segmented X arms. Measured on a synthetic audit grid (sizes,
+rotations, open-loop gaps, arm lengths/offsets, curved/segmented
+arms): 31/31 detected, 0/7 false positives on plus/square-slash/
+triangle/empty-loop/one-diagonal/writing/bracket negatives. That
+is a synthetic rate, not a real-ink accuracy claim; real-device
+verification is still the honest test. Per section:
 schedule margin routes the event, Top Priorities beside a task
 routes that task, notes page routes the notes section, reflect page
 routes reflect. Reflect never routes to work from a day-level glyph;

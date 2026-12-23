@@ -90,6 +90,60 @@ def classify_page(text: str) -> tuple[str, dict] | None:
     return None
 
 
+_WRITTEN_ISO = re.compile(r"\b(20\d{2})-(\d{1,2})-(\d{1,2})\b")
+_WRITTEN_SLASH = re.compile(r"\b(\d{1,2})/(\d{1,2})/(\d{2,4})\b")
+_WRITTEN_DOT = re.compile(r"\b(\d{1,2})\.(\d{1,2})\.(\d{2,4})\b")
+_WRITTEN_MONTH = re.compile(
+    r"\b(" + "|".join(sorted(MONTHS, key=len, reverse=True)) + r")\s+(\d{1,2})"
+    r"(?:st|nd|rd|th)?,?\s+(20\d{2})\b",
+    re.IGNORECASE,
+)
+_WRITTEN_DMONTH = re.compile(
+    r"\b(\d{1,2})(?:st|nd|rd|th)?\.?\s+("
+    + "|".join(sorted(MONTHS, key=len, reverse=True))
+    + r")\s+(20\d{2})\b",
+    re.IGNORECASE,
+)
+
+
+def _written_year(value: str) -> int:
+    year = int(value)
+    return 2000 + year if year < 100 else year
+
+
+def parse_written_date(text: str | None) -> date | None:
+    """Date written beside an index entry / on a note page, or None.
+
+    Slash dates are month/day/year (``12/22/27``); dot dates are
+    day.month.year (``22.12.27``). Invalid calendar dates are
+    rejected, never guessed into a neighbouring day.
+    """
+    if not text:
+        return None
+    candidates: list[tuple[int, int, int]] = []
+    m = _WRITTEN_ISO.search(text)
+    if m:
+        candidates.append((int(m[1]), int(m[2]), int(m[3])))
+    m = _WRITTEN_SLASH.search(text)
+    if m:
+        candidates.append((_written_year(m[3]), int(m[1]), int(m[2])))
+    m = _WRITTEN_DOT.search(text)
+    if m:
+        candidates.append((_written_year(m[3]), int(m[2]), int(m[1])))
+    m = _WRITTEN_MONTH.search(text)
+    if m:
+        candidates.append((int(m[3]), MONTHS[m[1].lower()], int(m[2])))
+    m = _WRITTEN_DMONTH.search(text)
+    if m:
+        candidates.append((int(m[3]), MONTHS[m[2].lower()], int(m[1])))
+    for year, month, day in candidates:
+        try:
+            return date(year, month, day)
+        except ValueError:
+            continue
+    return None
+
+
 @dataclass
 class DateCell:
     day: date
@@ -215,14 +269,16 @@ class IndexEntry:
     note_page: int | None  # 0-based target of the number's link
     title_rect: pymupdf.Rect  # writing line beside the number
 
-    def record(self, has_title_ink: bool) -> dict:
-        # Title text needs OCR (later); presence + linkage recorded now.
+    def record(
+        self, has_title_ink: bool, title: str | None = None, entry_date: date | None = None
+    ) -> dict:
         return {
             "note_number": self.number,
             "index_page": self.index_page + 1,
             "note_page": self.note_page + 1 if self.note_page is not None else None,
             "has_title_ink": has_title_ink,
-            "title": None,
+            "title": title,
+            "date": entry_date.isoformat() if entry_date else None,
         }
 
 
@@ -252,8 +308,14 @@ def index_entries(page: pymupdf.Page, page_index: int) -> list[IndexEntry]:
     return sorted(entries, key=lambda e: e.number)
 
 
-def index_records(page: pymupdf.Page, page_index: int) -> list[dict]:
-    """Index entries that carry title ink, linked to their note page."""
+def index_records(page: pymupdf.Page, page_index: int, ocr_fn=None) -> list[dict]:
+    """Index entries that carry title ink, linked to their note page.
+
+    With *ocr_fn* the title line is read and a written date beside
+    the entry (``6  ... 12/22/27``) dates that entry; without OCR
+    (or no date in the title) the entry stays undated -- it is
+    never attributed to the sync date as if that were its date.
+    """
     rects = stroke_rects(page)
     out = []
     for entry in index_entries(page, page_index):
@@ -263,5 +325,10 @@ def index_records(page: pymupdf.Page, page_index: int) -> list[dict]:
             for r in rects
         )
         if has_ink:
-            out.append(entry.record(True))
+            title = None
+            if ocr_fn is not None:
+                from .ocr import ocr_rect
+
+                title = ocr_rect(page, entry.title_rect, ocr_fn=ocr_fn)
+            out.append(entry.record(True, title=title, entry_date=parse_written_date(title)))
     return out

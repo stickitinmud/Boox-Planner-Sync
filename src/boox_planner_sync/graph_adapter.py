@@ -750,7 +750,15 @@ def _day_payloads(days, pages) -> list[dict]:
             continue
         if "work" not in _routes_of(page):
             continue
-        payloads.append(_note_payload(page))
+        payload = _note_payload(page)
+        entry_ics = [
+            Path(p).read_text()
+            for p in getattr(page, "entry_ics_paths", []) or []
+            if Path(p).exists()
+        ]
+        if entry_ics:
+            payload["ics"] = entry_ics
+        payloads.append(payload)
     return payloads
 
 

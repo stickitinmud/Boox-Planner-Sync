@@ -58,17 +58,24 @@ from .ics import (
     build_block_ics,
     build_cancel_ics,
     build_ics,
+    build_note_ics,
     build_range_ics,
     event_summary,
     event_uid,
     route_event_uid,
     work_variant_uid,
 )
-from .ocr import OcrFn, default_ocr, ocr_bracket_rows, ocr_disabled, ocr_page, ocr_row
+from .ocr import OcrFn, default_ocr, ocr_bracket_rows, ocr_disabled, ocr_page, ocr_rect, ocr_row
 from .pagemap import PageMap, derive_page_map, derive_planner_profile, planner_fingerprint
 from .provenance import dated, page_provenance, undated_fallback
 from .routing import explicit_glyph_routes, resolve_routes
-from .sections import CALENDAR_KINDS, detect_date_ranges, index_records, reflect_records
+from .sections import (
+    CALENDAR_KINDS,
+    detect_date_ranges,
+    index_records,
+    parse_written_date,
+    reflect_records,
+)
 from .state import State
 from .zones import derive_zones
 
@@ -169,6 +176,8 @@ class PageResult:
     extract_path: Path | None = None
     range_ics_paths: list[Path] = field(default_factory=list)
     ranges: list[dict] = field(default_factory=list)
+    entry_ics_paths: list[Path] = field(default_factory=list)
+    entry_events: list[dict] = field(default_factory=list)
     index_records: list[dict] = field(default_factory=list)
     provenance: dict = field(default_factory=dict)
     routes: list[str] = field(default_factory=lambda: ["personal"])
@@ -1493,17 +1502,57 @@ def process(
             if not stroke_rects(doc[idx]):
                 continue  # all ink erased: keep prior outputs (never delete)
             detected = detect_date_ranges(doc[idx], page_map) if kind in CALENDAR_KINDS else []
+            # Indexed notes: a written date beside an index entry
+            # (read via OCR when enabled) dates that entry; undated
+            # entries stay undated with today only as flagged
+            # fallback provenance, never as their date.
+            idx_records: list[dict] = []
+            if kind == "notes-index":
+                entry_ocr = None
+                if not ocr_off:
+                    entry_ocr = ocr_fn or (lambda png: default_ocr(png, cmd=ocr_cmd))
+                idx_records = index_records(doc[idx], idx, ocr_fn=entry_ocr)
+            note_date = None
+            note_date_source = "written-date"
+            if kind == "note":
+                note_date = parse_written_date("\n".join(doc[idx].get_text().splitlines()[:5]))
+                if note_date is None:
+                    for records in (state.data.get("notes_index") or {}).values():
+                        for rec in records or []:
+                            if rec.get("note_page") == idx + 1 and rec.get("date"):
+                                note_date = date.fromisoformat(rec["date"])
+                                note_date_source = "index-entry-date"
+                if note_date is None and not ocr_off:
+                    heading = ocr_rect(
+                        doc[idx],
+                        pymupdf.Rect(0, 0, doc[idx].rect.width, 140),
+                        ocr_fn=ocr_fn,
+                    )
+                    note_date = parse_written_date(heading)
+            dated_entries = [r for r in idx_records if r.get("date")]
             if detected:
                 prov = dated(detected[0].start, "date-range-cells", page=idx, kind=kind)
                 extract_rel = claim(
                     root / "extracts" / "pages" / f"{detected[0].start}-{kind}-{idx + 1:04d}.pdf"
                 )
-            else:
-                prov = (
-                    page_provenance(info, today)
-                    if info
-                    else undated_fallback(today, page=idx, kind=kind)
+            elif dated_entries and len(dated_entries) == len(idx_records):
+                entry_date = date.fromisoformat(dated_entries[0]["date"])
+                prov = dated(entry_date, "index-entry-date", page=idx, kind=kind)
+                extract_rel = claim(
+                    root / "extracts" / "pages" / f"{entry_date}-{kind}-{idx + 1:04d}.pdf"
                 )
+            elif note_date is not None:
+                prov = dated(note_date, note_date_source, page=idx, kind=kind)
+                extract_rel = claim(
+                    root / "extracts" / "pages" / f"{note_date}-{kind}-{idx + 1:04d}.pdf"
+                )
+            elif info is not None and info.date is not None:
+                prov = page_provenance(info, today)
+                extract_rel = claim(
+                    root / "extracts" / "pages" / f"{info.date}-{kind}-{idx + 1:04d}.pdf"
+                )
+            else:
+                prov = undated_fallback(today, page=idx, kind=kind)
                 extract_rel = claim(
                     root / "extracts" / "undated" / f"{today}-{kind}-{idx + 1:04d}-undated.pdf"
                 )
@@ -1539,10 +1588,45 @@ def process(
                             "provenance": rng_prov.record(),
                         }
                     )
-            idx_records = index_records(doc[idx], idx) if kind == "notes-index" else []
+            entry_paths: list[Path] = []
+            entry_events: list[dict] = []
             for rec in idx_records:
-                rec.setdefault("date", prov.date.isoformat())
-                rec.setdefault("provenance", prov.record())
+                if rec.get("date"):
+                    entry_date = date.fromisoformat(rec["date"])
+                    entry_prov = dated(entry_date, "index-entry-date", page=idx, kind=kind)
+                    rec["provenance"] = entry_prov.record()
+                    # Dated entry -> all-day appointment on that date.
+                    entry_state = state.data.setdefault("note_entries", {})
+                    key = f"{rec['note_number']}:{rec['date']}"
+                    seq = entry_state.get(key, {}).get("sequence", -1) + 1
+                    entry_state[key] = {"sequence": seq, "page": idx + 1}
+                    ics_rel = claim(root / "ics" / f"note-{rec['note_number']}-{rec['date']}.ics")
+                    entry_path = out_dir / ics_rel
+                    entry_path.parent.mkdir(parents=True, exist_ok=True)
+                    entry_path.write_text(
+                        build_note_ics(
+                            entry_date,
+                            rec["note_number"],
+                            seq,
+                            extract_rel.name,
+                            title=rec.get("title"),
+                            provenance=entry_prov,
+                        )
+                    )
+                    entry_paths.append(entry_path)
+                    entry_events.append(
+                        {
+                            "note_number": rec["note_number"],
+                            "date": rec["date"],
+                            "sequence": seq,
+                            "provenance": entry_prov.record(),
+                        }
+                    )
+                else:
+                    # Undated: today is flagged fallback provenance
+                    # only; the entry itself has no date.
+                    rec["date"] = None
+                    rec["provenance"] = undated_fallback(today, page=idx, kind=kind).record()
             if idx_records:
                 state.data.setdefault("notes_index", {})[str(idx + 1)] = idx_records
             page_routing = resolve_routes(
@@ -1557,6 +1641,8 @@ def process(
                     extract_path=extract_path,
                     range_ics_paths=range_paths,
                     ranges=ranges,
+                    entry_ics_paths=entry_paths,
+                    entry_events=entry_events,
                     index_records=idx_records,
                     provenance=prov.record(),
                     routes=page_routing["routes"],
@@ -1574,6 +1660,7 @@ def process(
                     "provenance": prov.record(),
                     "extract": extract_rel.as_posix(),
                     "ranges": ranges,
+                    "entry_events": entry_events,
                     "index_records": idx_records,
                     "at": _now(),
                 }
@@ -1646,6 +1733,8 @@ def _write_manifest(out_dir: Path, result: RunResult) -> None:
                 "meta": p.meta,
                 "ranges": p.ranges,
                 "range_ics": [x.name for x in p.range_ics_paths],
+                "entry_events": p.entry_events,
+                "entry_ics": [x.name for x in p.entry_ics_paths],
                 "index_records": p.index_records,
                 "provenance": p.provenance,
                 "extract": p.extract_path.name if p.extract_path else None,

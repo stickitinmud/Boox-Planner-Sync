@@ -1130,9 +1130,11 @@ def _is_circle_points(points, u) -> bool:
             bins.add(int((math.atan2(y - cy, x - cx) + math.pi) / (math.pi / 6)) % 12)
     # Clipped loops lose their left arc (and the centre shifts right),
     # so both the band share and the angular coverage drop.
-    if in_band / len(points) < (0.52 if clipped else 0.66):
+    if in_band / len(points) < (0.52 if clipped else 0.60):
         return False
-    if len(bins) < (8 if clipped else 10):
+    # An open loop (pen lifted before closing, ~60 degree gap)
+    # still covers 8 of 12 direction bins; a bracket covers fewer.
+    if len(bins) < 8:
         return False
     # Ink must reach near the top and bottom (a wide flat squiggle
     # with good angular coverage is still not a loop).
@@ -1205,15 +1207,36 @@ def _find_routing_glyphs(margin, rects, strokes, margin_x=None):
     found, used = [], set()
     if not strokes:
         return found, used
+    # Loop candidates: single strokes, plus two-stroke loops (pen
+    # lifted mid-loop: two arcs whose union is the circle).
+    candidates: list[tuple[tuple[int, ...], object]] = []
     for i in margin:
-        if i in used or not strokes[i] or not _is_circle_points(strokes[i], rects[i]):
+        if strokes[i] and _is_circle_points(strokes[i], rects[i]):
+            candidates.append(((i,), rects[i]))
+    for x, i in enumerate(margin):
+        for j in margin[x + 1 :]:
+            if not strokes[i] or not strokes[j]:
+                continue
+            if len(strokes[i]) < 4 or len(strokes[j]) < 4:
+                continue
+            if _is_circle_points(strokes[i], rects[i]) or _is_circle_points(strokes[j], rects[j]):
+                continue
+            union = _union([rects[i], rects[j]])
+            if union.width > 42 or union.height > 46:
+                continue
+            if not rects[i].intersects(rects[j]):
+                continue
+            if _is_circle_points(list(strokes[i]) + list(strokes[j]), union):
+                candidates.append(((i, j), union))
+    for loop_combo, u in candidates:
+        i = loop_combo[0]
+        if any(k in used for k in loop_combo):
             continue
-        u = rects[i]
         cx, cy = (u.x0 + u.x1) / 2, (u.y0 + u.y1) / 2
         scale = min(u.width, u.height)
         # Diagonal runs from every pool stroke near the loop,
         # including the loop stroke itself (attached diagonal).
-        runs: list[tuple[int, Point, Point]] = []
+        runs: list[tuple[tuple[int, ...], Point, Point]] = []
         for j in margin:
             if j in used:
                 continue
@@ -1221,17 +1244,46 @@ def _find_routing_glyphs(margin, rects, strokes, margin_x=None):
             if r.x1 < u.x0 - 14 or r.x0 > u.x1 + 14 or r.y1 < u.y0 - 14 or r.y0 > u.y1 + 14:
                 continue
             for a, b in _diagonal_segments(strokes[j] or []):
-                if math.dist(a, b) < 0.95 * scale:
+                if math.dist(a, b) < 0.55 * scale:
                     continue
-                # Run must pass near the centre with ends on
-                # opposite sides of it (an X arm, not a tangent).
-                if (a[0] - cx) * (b[0] - cx) > 0 or (a[1] - cy) * (b[1] - cy) > 0:
-                    continue
-                # Distance from centre to the run's line.
+                # Run's line must pass near the centre, with the
+                # centre projecting onto the run or its near
+                # extension (a segmented X arm stops short of the
+                # centre; a tangent does not pass near it at all).
                 length = math.dist(a, b)
                 dist = abs((b[0] - a[0]) * (a[1] - cy) - (a[0] - cx) * (b[1] - a[1])) / length
-                if dist <= 0.38 * scale:
-                    runs.append((j, a, b))
+                proj = ((cx - a[0]) * (b[0] - a[0]) + (cy - a[1]) * (b[1] - a[1])) / (
+                    length * length
+                )
+                if dist <= 0.38 * scale and -0.7 <= proj <= 1.7:
+                    runs.append(((j,), a, b))
+        # Merge collinear segmented arms into one run.
+        merged = True
+        while merged:
+            merged = False
+            for x in range(len(runs)):
+                for y in range(x + 1, len(runs)):
+                    ja, a1, a2 = runs[x]
+                    jb, b1, b2 = runs[y]
+                    da = (a2[0] - a1[0], a2[1] - a1[1])
+                    db = (b2[0] - b1[0], b2[1] - b1[1])
+                    la, lb = math.hypot(*da), math.hypot(*db)
+                    if la == 0 or lb == 0:
+                        continue
+                    cosang = abs((da[0] * db[0] + da[1] * db[1]) / (la * lb))
+                    line_dist = abs(da[0] * (a1[1] - b1[1]) - (a1[0] - b1[0]) * da[1]) / la
+                    if cosang > 0.92 and line_dist <= 3.0:
+                        points = [a1, a2, b1, b2]
+                        extremes = max(
+                            ((p, q) for p in points for q in points),
+                            key=lambda pq: math.dist(pq[0], pq[1]),
+                        )
+                        runs[x] = (tuple(dict.fromkeys(ja + jb)), extremes[0], extremes[1])
+                        del runs[y]
+                        merged = True
+                        break
+                if merged:
+                    break
         x_pair = None
         for x in range(len(runs)):
             for y in range(x + 1, len(runs)):
@@ -1250,12 +1302,12 @@ def _find_routing_glyphs(margin, rects, strokes, margin_x=None):
             if x_pair:
                 break
         if x_pair:
-            combo = tuple(dict.fromkeys((i, *x_pair)))
+            combo = tuple(dict.fromkeys((*loop_combo, *x_pair[0], *x_pair[1])))
             found.append(("circle-x", combo))
             used.update(combo)
         elif margin_x is None or cx <= margin_x + 2:
-            found.append(("circle", (i,)))
-            used.add(i)
+            found.append(("circle", loop_combo))
+            used.update(loop_combo)
     return found, used
 
 
@@ -1294,22 +1346,8 @@ def detect_glyphs(
     # so their pool is wider than the margin strip: anything starting
     # left of the labels and ending before the writing area.
     label_x1 = max(r.label_rect.x1 for r in rows)
-    bracket_pool = [
-        i
-        for i, r in enumerate(rects)
-        if i not in used and r.x0 <= margin_x + 2 and r.x1 <= label_x1 + 14
-    ]
-    bracket_glyphs, bracket_used = _find_brackets(
-        bracket_pool,
-        rects,
-        rows,
-        spacing,
-        cap_pool=[i for i in range(len(rects)) if i not in used],
-        strokes=strokes,
-        margin_x=margin_x,
-    )
-    glyphs.extend(bracket_glyphs)
-    used.update(bracket_used)
+    # Routing glyphs before brackets: an open circled-X loop's arc
+    # otherwise reads as a bracket spine/caps and is claimed first.
     # Routing glyphs are usually in the margin, but a circled-X drawn
     # overlapping the label/writing edge still counts (circle-x only
     # there -- see _find_routing_glyphs), so the pool reaches into
@@ -1330,6 +1368,22 @@ def detect_glyphs(
         row = _nearest_row(rows, (u.y0 + u.y1) / 2)
         if row is not None:
             glyphs.append(Glyph(kind=kind, row=row, rects=cluster))
+    bracket_pool = [
+        i
+        for i, r in enumerate(rects)
+        if i not in used and r.x0 <= margin_x + 2 and r.x1 <= label_x1 + 14
+    ]
+    bracket_glyphs, bracket_used = _find_brackets(
+        bracket_pool,
+        rects,
+        rows,
+        spacing,
+        cap_pool=[i for i in range(len(rects)) if i not in used],
+        strokes=strokes,
+        margin_x=margin_x,
+    )
+    glyphs.extend(bracket_glyphs)
+    used.update(bracket_used)
     for combo in _find_triangles([i for i in margin if i not in used], rects, strokes):
         used.update(combo)
         cluster = [rects[i] for i in combo]

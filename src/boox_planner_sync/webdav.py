@@ -966,7 +966,11 @@ class Poller:
                 required=required_adapters(all_routes, day_configured),
             )
         for page in result.pages:
-            locals_ = [page.extract_path, *page.range_ics_paths]
+            locals_ = [
+                page.extract_path,
+                *page.range_ics_paths,
+                *getattr(page, "entry_ics_paths", []),
+            ]
             rels = [r for r in (upload(local) for local in locals_) if r]
             add_entry(
                 self.state,

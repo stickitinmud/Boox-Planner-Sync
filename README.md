@@ -406,9 +406,12 @@ Failures queue and retry next poll. Reset after testing with
 `boox-planner-sync google-cleanup --dry-run`, then `--yes`: it deletes
 only tagged events on that calendar. `google-status` shows the target.
 
-### Microsoft Graph / Exchange (optional, work route; **untested against a real tenant** - code and unit tests exist, but tenant consent may block it entirely)
+### Microsoft Graph / Exchange (optional, work route; **not configured by default, untested against a real tenant** - code and unit tests exist, but tenant consent may block it entirely)
 
-No SMTP AUTH needed in principle: work mail can send via Graph `sendMail` as you.
+Without `BPS_GRAPH_TOKEN_FILE` Graph does nothing at all: no Graph
+calendar, To Do, OneNote or sendMail sync, and work copies go by
+email/CalDAV only. The GUI Routes card and `graph-status` say so
+plainly. No SMTP AUTH needed in principle: work mail can send via Graph `sendMail` as you.
 One-time setup:
 
 1. Azure portal > **App registrations > New registration** (any name,
@@ -595,9 +598,15 @@ provenanced to its notes page, never claimed as the schedule page --
 plus `page_provenance` listing every page in the extract, per route
 where a day is route-split.
 Date comes from the page: printed date (day), hyperlink target
-(notes/reflect), or enclosed date cells (overview ranges). Pages that
-cannot be tied to a date (cover, notes index, numbered note,
-unrecognised) fall back to today's date with `undated: true`,
+(notes/reflect), section position for an unlinked reflect/notes
+section (one page per day, in day order -- reflect is date-bound,
+never today), a written date beside a notes-index entry (that
+entry, and its note page, are dated by it and the entry gets an
+all-day appointment; reading a handwritten date needs OCR enabled,
+which is off by default), or enclosed date cells (overview
+ranges). Pages that cannot be tied to a date (cover, undated notes
+index entries, undated numbered notes, unrecognised) fall back to
+today's date with `undated: true`,
 `source: fallback-today`, and extract name
 `extracts/undated/YYYY-MM-DD-<kind>-<page>-undated.pdf` -- never
 silently dated by sync date.

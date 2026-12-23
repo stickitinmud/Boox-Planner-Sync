@@ -178,6 +178,32 @@ def ocr_row(page: pymupdf.Page, row: HourRow, ocr_fn: OcrFn | None = None) -> st
     return " ".join(str(text).split()) or None
 
 
+def ocr_rect(page: pymupdf.Page, rect: pymupdf.Rect, ocr_fn: OcrFn | None = None) -> str | None:
+    """OCR one arbitrary crop (index title line, note heading).
+
+    Same contract as ocr_row: None when OCR is off/unavailable,
+    never raises for an injected engine failure.
+    """
+    if ocr_fn is None and ocr_disabled():
+        return None
+    clip = rect & page.rect
+    if clip.is_empty:
+        return None
+    pix = page.get_pixmap(dpi=OCR_DPI, clip=clip, colorspace=pymupdf.csGRAY)
+    png = pix.tobytes("png")
+    if ocr_fn is not None:
+        try:
+            text = ocr_fn(png)
+        except Exception as exc:
+            print(f"boox-planner-sync: OCR function failed: {exc}", file=sys.stderr)
+            return None
+    else:
+        text = default_ocr(png)
+    if text is None:
+        return None
+    return " ".join(str(text).split()) or None
+
+
 def ocr_page(
     page: pymupdf.Page,
     glyph_kind: str | None = None,

@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- **Reflect/index dates, circled-X tolerance, calendar dedupe.**
+  Reflect/notes sections without hyperlinks are date-bound by
+  section position (the 437+i shape: contiguous section of exactly
+  one page per day, assigned in day order) -- reflect ink is never
+  dated today. Indexed notes: an entry with a written date beside
+  it (read by OCR when OCR is enabled; OCR is off by default, so a
+  handwritten date is not read until then) gets an all-day
+  appointment on that date (`planner-note-<n>-<date>@...`) and its
+  note page inherits that date; undated entries stay undated, with
+  today only as flagged `fallback-today` provenance. Circled-X
+  tolerance widened (open loops, two-stroke loops, small/segmented
+  X arms, routing claimed before brackets): synthetic audit grid
+  31/31 positives, 0/7 false positives -- a synthetic rate, not a
+  real-ink accuracy claim. Google calendar upsert now looks up the
+  bracket window on the target calendar before creating, adopting
+  an existing copy (accepted email invite / manual copy) instead
+  of duplicating the block. Graph is stated plainly as not
+  configured (GUI routes + `graph-status`) when no token file is
+  set; work copies then go by email/CalDAV only.
+
 - **Route-split identity.** A day split across routes (personal
   schedule + work notes) no longer shares one UID+SEQUENCE across
   both copies: the work copy gets `planner-<date>-work@...` and

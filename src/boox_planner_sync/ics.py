@@ -416,6 +416,50 @@ def build_attach_ics(
     return "\r\n".join(_fold(line) for line in lines) + "\r\n"
 
 
+def note_event_uid(number: int, d: date) -> str:
+    """UID of a dated indexed-note appointment."""
+    return f"planner-note-{number}-{d.isoformat()}@{UID_DOMAIN}"
+
+
+def build_note_ics(
+    d: date,
+    number: int,
+    sequence: int,
+    extract_name: str,
+    title: str | None = None,
+    now: datetime | None = None,
+    provenance: Provenance | dict | None = None,
+) -> str:
+    """All-day appointment for a dated notes-index entry.
+
+    Only an entry with a written date gets one; undated entries
+    never acquire an appointment on the sync date.
+    """
+    now = now or datetime.now(UTC)
+    uid = note_event_uid(number, d)
+    summary = title.strip() if title and title.strip() else f"Planner note {number}"
+    description = f"Indexed note {number} dated {d.isoformat()}. Extract: {extract_name}"
+    description += "\n" + as_provenance(provenance, d).line()
+    description += "\n" + tag_line(uid)
+    lines = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//boox-planner-sync//EN",
+        "METHOD:PUBLISH",
+        "BEGIN:VEVENT",
+        f"UID:{uid}",
+        f"SEQUENCE:{sequence}",
+        f"DTSTAMP:{now.strftime('%Y%m%dT%H%M%SZ')}",
+        f"DTSTART;VALUE=DATE:{d.strftime('%Y%m%d')}",
+        f"DTEND;VALUE=DATE:{(d + timedelta(days=1)).strftime('%Y%m%d')}",
+        f"SUMMARY:{_escape(summary)}",
+        f"DESCRIPTION:{_escape(description)}",
+        "END:VEVENT",
+        "END:VCALENDAR",
+    ]
+    return "\r\n".join(_fold(line) for line in lines) + "\r\n"
+
+
 def range_event_uid(start: date, end: date) -> str:
     return f"planner-range-{start.isoformat()}-{end.isoformat()}@{UID_DOMAIN}"
 

@@ -34,7 +34,7 @@ PROFILE_VERSION = 2
 # versions the folder-mode ignored-nonplanner marker: a file
 # ignored by an older classifier is retried once after an upgrade
 # instead of staying ignored until its etag changes.
-PAGEMAP_VERSION = "pagemap-v6-linkgraph"
+PAGEMAP_VERSION = "pagemap-v7-reflect-positional"
 
 MONTHS = {
     "january": 1,
@@ -756,6 +756,49 @@ def derive_page_map(doc: pymupdf.Document) -> PageMap:
         if found is not None:
             kind, meta = found
             pages[i] = PageInfo(page=i, date=None, kind=kind, meta=meta)
+
+    # 5b. Positional section inference. Reflect (and notes) pages
+    #     are date-bound by section position -- in the dailycal
+    #     layout reflect is 437+i for day i -- never by sync date.
+    #     When the link graph / headings left a contiguous run of
+    #     reflect-like (or notes-like) pages undated and the run
+    #     length matches the dated day count, assign day dates in
+    #     order. A reflect page must never fall back to "today".
+    day_dates = sorted(day_pages)
+    if len(day_dates) >= 2:
+        for kind, markers in (
+            ("reflect", ("reflect", "reflection", "journal", "grateful", "daily log")),
+            ("notes", ("notes", "meeting notes")),
+        ):
+            dated = {info.date for info in pages.values() if info.kind == kind and info.date}
+            if len(dated) >= len(day_dates):
+                continue
+            candidates = []
+            for i, text in enumerate(texts):
+                info = pages[i]
+                if info.date is not None or info.kind in ("notes-index", "note", "day"):
+                    continue
+                head = "\n".join(text.splitlines()[:4]).lower()
+                if info.kind == kind or any(marker in head for marker in markers):
+                    candidates.append(i)
+            # Longest contiguous run of candidates.
+            runs: list[list[int]] = []
+            for i in candidates:
+                if runs and i == runs[-1][-1] + 1:
+                    runs[-1].append(i)
+                else:
+                    runs.append([i])
+            for run_pages in runs:
+                if len(run_pages) != len(day_dates):
+                    continue
+                for offset, page_no in enumerate(run_pages):
+                    pages[page_no] = PageInfo(
+                        page=page_no,
+                        date=day_dates[offset],
+                        kind=kind,
+                        meta={"source": "section-position", "offset": offset},
+                    )
+                break
 
     # 6. End-of-planner guard: index/indexed/general notes are
     #    undated, and nothing at/after the notes index inherits

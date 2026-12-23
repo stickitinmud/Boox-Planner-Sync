@@ -218,6 +218,13 @@ class GuiApp:
             "work_email": cfg.get("BPS_EMAIL_TO_WORK") or None,
             "email_folder": cfg.get("BPS_EMAIL_FOLDER") or None,
             "planner_routes": cfg.get("BPS_PLANNER_ROUTES") or None,
+            "graph_status": (
+                "configured"
+                if cfg.get("BPS_GRAPH_TOKEN_FILE")
+                else "not configured - no Graph calendar/tasks/OneNote sync "
+                "(set BPS_GRAPH_TOKEN_FILE via graph-auth); work copies "
+                "go by email/CalDAV only"
+            ),
             "adapters": {
                 "email": bool(cfg.get("BPS_SMTP_HOST") and cfg.get("BPS_EMAIL_TO")),
                 "work_smtp": bool(cfg.get("BPS_SMTP_WORK_HOST")),

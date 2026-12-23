@@ -209,6 +209,71 @@ class GoogleClient:
             "create it or set BPS_GOOGLE_CALENDAR_ID"
         )
 
+    def find_existing_event(self, uid: str, body: dict) -> dict | None:
+        """Existing ONYX-calendar copy of this event, if any.
+
+        The deterministic-id upsert dedupes our own copies, but an
+        emailed invite accepted into the same calendar (or a manual
+        copy) carries a different Google id -- creating ours beside
+        it duplicates the bracket block. Look up the event window
+        and match by planner UID (extended property / iCalUID /
+        description tag) or by exact bracket time + tagged summary.
+        """
+        start = body.get("start") or {}
+        end = body.get("end") or {}
+        if "date" in start:
+            day = date.fromisoformat(start["date"])
+            time_min = f"{day - timedelta(days=1)}T00:00:00Z"
+            time_max = f"{day + timedelta(days=2)}T00:00:00Z"
+        else:
+            start_dt = datetime.fromisoformat(start["dateTime"])
+            end_dt = datetime.fromisoformat(end["dateTime"])
+            time_min = (start_dt - timedelta(hours=14)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            time_max = (end_dt + timedelta(hours=14)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        cal = urllib.parse.quote(self.calendar_id(), safe="")
+        params = {
+            "timeMin": time_min,
+            "timeMax": time_max,
+            "singleEvents": "true",
+            "maxResults": "250",
+        }
+        data = self._call(
+            "GET", f"{CAL_BASE}/calendars/{cal}/events?" + urllib.parse.urlencode(params)
+        )
+        for item in data.get("items", []):
+            if item.get("status") == "cancelled":
+                continue
+            props = (item.get("extendedProperties") or {}).get("private") or {}
+            text = f"{item.get('summary', '')}\n{item.get('description', '')}"
+            if (
+                props.get("plannerUid") == uid
+                or item.get("iCalUID") == uid
+                or f"UID: {uid}" in text
+            ):
+                return item
+            # Exact bracket time + same tagged summary: same block,
+            # however it got into the calendar.
+            if (
+                item.get("summary") == body.get("summary")
+                and self._same_moment(item.get("start") or {}, start)
+                and self._same_moment(item.get("end") or {}, end)
+            ):
+                return item
+        return None
+
+    @staticmethod
+    def _same_moment(a: dict, b: dict) -> bool:
+        if "date" in a or "date" in b:
+            return a.get("date") == b.get("date")
+        try:
+            da = datetime.fromisoformat(str(a.get("dateTime", "")).replace("Z", "+00:00"))
+            db = datetime.fromisoformat(str(b.get("dateTime", "")).replace("Z", "+00:00"))
+        except ValueError:
+            return False
+        # Compare wall-clock components: planner times are floating
+        # local, Google returns them with an offset.
+        return da.replace(tzinfo=None) == db.replace(tzinfo=None)
+
     def upsert_event(self, ics_event: dict) -> str:
         uid = ics_event["UID"]
         summary = ics_event.get("SUMMARY", "Planner")
@@ -237,6 +302,14 @@ class GoogleClient:
         except GoogleError as exc:
             if "404" not in str(exc) and "410" not in str(exc):
                 raise
+            existing = self.find_existing_event(uid, body)
+            if existing is not None and existing.get("id"):
+                # Adopt the copy already in the calendar (accepted
+                # email invite / manual copy) instead of duplicating
+                # the bracket block beside it.
+                adopted = {**body, "id": existing["id"]}
+                self._call("PUT", f"{CAL_BASE}/calendars/{cal}/events/{existing['id']}", adopted)
+                return existing["id"]
             self._call("POST", f"{CAL_BASE}/calendars/{cal}/events", body)
             return eid
         self._call("PUT", f"{CAL_BASE}/calendars/{cal}/events/{eid}", body)
@@ -249,9 +322,17 @@ class GoogleClient:
         try:
             self._call("DELETE", f"{CAL_BASE}/calendars/{cal}/events/{eid}")
         except GoogleError as exc:
-            if "404" in str(exc) or "410" in str(exc):
-                return False
-            raise
+            if "404" not in str(exc) and "410" not in str(exc):
+                raise
+            # An adopted copy (accepted invite) has another id;
+            # delete it by its planner UID tag.
+            for item in self.tagged_events():
+                props = (item.get("extendedProperties") or {}).get("private") or {}
+                text = f"{item.get('summary', '')}\n{item.get('description', '')}"
+                if props.get("plannerUid") == uid or f"UID: {uid}" in text:
+                    self._call("DELETE", f"{CAL_BASE}/calendars/{cal}/events/{item['id']}")
+                    return True
+            return False
         return True
 
     def tagged_events(self) -> list[dict]:
@@ -379,7 +460,8 @@ def _day_payloads(days, pages) -> list[dict]:
             }
         )
     for page in pages or []:
-        ics_texts = [Path(p).read_text() for p in page.range_ics_paths if Path(p).exists()]
+        page_ics = list(page.range_ics_paths) + list(getattr(page, "entry_ics_paths", []) or [])
+        ics_texts = [Path(p).read_text() for p in page_ics if Path(p).exists()]
         if ics_texts:
             payloads.append(
                 {"date": None, "ics": ics_texts, "tasks": [], "key": f"page-{page.page + 1}"}

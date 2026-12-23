@@ -13,6 +13,14 @@
   day (`pages_per_day` > 1) are tolerated. Classifier version
   bumped so previously ignored files retry on the next poll.
 
+- Duplicates are allowed and a date alone is not a unique
+  identifier: distinct outputs in one run wanting the same
+  extract/ICS filename (duplicate pages, duplicate brackets at
+  the same start time, repeated ranges) get Windows-style
+  ` (1)`, ` (2)` suffixes instead of overwriting each other, as
+  do colliding attachment filenames within one email. A later
+  revision of the same output keeps its original name.
+
 - GUI Logs card gains a **Copy Last Error** button: copies the log
   lines from the last error/failure line (including the
   non-planner rejection) through the end to the clipboard, with a

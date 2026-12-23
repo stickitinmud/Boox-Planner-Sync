@@ -63,6 +63,7 @@ from email.utils import parseaddr
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from .extract import windows_unique_name
 from .ics import PROJECT_TAG, build_cancel_ics, build_ics, event_summary, event_uid, tag_line
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, avoids a cycle
@@ -299,8 +300,15 @@ def build_message(
     if url:
         body_lines += [f"Extract: {url}", ""]
     timed_paths = _timed_paths_for_route(day, route)
-    attached = [f"{d.isoformat()}.ics (calendar invite)"]
-    attached += [f"{Path(t).name} (timed block invite)" for t in timed_paths]
+    # Duplicates allowed; a date alone is not a unique identifier.
+    # Attachment filename collisions in one message get
+    # Windows-style " (1)", " (2)" suffixes.
+    taken_names: set[str] = set()
+    ics_name = windows_unique_name(f"{d.isoformat()}.ics", taken_names)
+    timed_names = [windows_unique_name(Path(t).name, taken_names) for t in timed_paths]
+    extract_name = windows_unique_name(extract_name, taken_names)
+    attached = [f"{ics_name} (calendar invite)"]
+    attached += [f"{name} (timed block invite)" for name in timed_names]
     attached.append(extract_name)
     body_lines.append("Attached: " + ", ".join(attached) + ".")
     from .provenance import as_provenance
@@ -333,10 +341,10 @@ def build_message(
         ics_text.encode(),
         maintype="text",
         subtype="calendar",
-        filename=f"{d.isoformat()}.ics",
+        filename=ics_name,
         params={"method": "REQUEST"},
     )
-    for timed in timed_paths:
+    for timed, timed_name in zip(timed_paths, timed_names, strict=True):
         payload = _timed_ics_for_email(
             Path(timed),
             _bare_address(config.sender_for(route)),
@@ -347,7 +355,7 @@ def build_message(
                 payload,
                 maintype="text",
                 subtype="calendar",
-                filename=Path(timed).name,
+                filename=timed_name,
                 params={"method": "REQUEST"},
             )
 

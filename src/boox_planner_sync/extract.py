@@ -14,6 +14,42 @@ import pymupdf
 EXTRACT_DPI = 150
 
 
+def windows_unique_name(name: str, taken: set[str]) -> str:
+    """Claim *name* in *taken*, Windows-style on collision.
+
+    Duplicates are allowed; a date alone is not a unique
+    identifier. The first output keeps ``2027-12-31.pdf``, the
+    next distinct output wanting that name gets
+    ``2027-12-31 (1).pdf``, then `` (2)``, and so on. The claimed
+    name is added to *taken*."""
+    if name not in taken:
+        taken.add(name)
+        return name
+    stem, dot, suffix = name.rpartition(".")
+    if not dot or not stem:
+        stem, suffix = name, ""
+    n = 1
+    while True:
+        candidate = f"{stem} ({n}).{suffix}" if suffix else f"{stem} ({n})"
+        if candidate not in taken:
+            taken.add(candidate)
+            return candidate
+        n += 1
+
+
+def unique_output_path(path: Path, taken: set[Path]) -> Path:
+    """Claim *path* among this run's outputs, Windows-style.
+
+    Collision scope is one run's distinct outputs: a later poll
+    revising the same day overwrites its own previous extract/ICS
+    (same identity, SEQUENCE bump), it does not mint `` (1)``,
+    `` (2)`` forever."""
+    names = {p.name for p in taken if p.parent == path.parent}
+    claimed = path.with_name(windows_unique_name(path.name, names))
+    taken.add(claimed)
+    return claimed
+
+
 def build_extract(
     doc: pymupdf.Document,
     page_numbers: list[int],

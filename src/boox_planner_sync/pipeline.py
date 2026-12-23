@@ -29,7 +29,7 @@ import pymupdf
 
 from .diff import changed_pages, document_signatures
 from .envelope import ImapConfig, append_envelope_draft, page_envelopes
-from .extract import build_extract
+from .extract import build_extract, unique_output_path
 from .glyphs import (
     configured_glyph_actions,
     glyph_action_records,
@@ -679,6 +679,15 @@ def process(
     if prefix and ("/" in prefix or prefix in (".", "..")):
         raise ValueError("output_prefix must be a single folder name")
     root = Path(prefix) if prefix else Path(".")
+    # Duplicates are allowed and a date alone is not a unique
+    # identifier: distinct outputs in this run wanting the same
+    # extract/ICS filename get Windows-style " (1)", " (2)"
+    # suffixes instead of overwriting each other. Revisions in a
+    # later run overwrite their own previous output as before.
+    taken_outputs: set[Path] = set()
+
+    def claim(rel: Path) -> Path:
+        return unique_output_path(rel, taken_outputs)
     # Hard rule: a planner filename containing AMPM/ampm is a
     # 12-hour planner -- summaries/titles/records use 12-hour
     # display, never 24-hour. (ICS SUMMARYs already do; session
@@ -840,7 +849,7 @@ def process(
             kinds = [p.kind for p in include]
             page_numbers = [p.page for p in include]
 
-            extract_rel = root / "extracts" / f"{d:%Y}" / f"{d:%m}" / f"{d}.pdf"
+            extract_rel = claim(root / "extracts" / f"{d:%Y}" / f"{d:%m}" / f"{d}.pdf")
             extract_path = build_extract(doc, page_numbers, out_dir / extract_rel)
 
             # Margin glyphs on the schedule day page: record every
@@ -902,7 +911,7 @@ def process(
                     )
                     ocr_lines = [e.line for e in entries if e.line]
             if ocr_lines:
-                ocr_path = out_dir / root / "ocr" / f"{d:%Y}" / f"{d:%m}" / f"{d}.txt"
+                ocr_path = out_dir / claim(root / "ocr" / f"{d:%Y}" / f"{d:%m}" / f"{d}.txt")
                 ocr_path.parent.mkdir(parents=True, exist_ok=True)
                 ocr_path.write_text("\n".join(ocr_lines) + "\n")
 
@@ -1013,7 +1022,7 @@ def process(
                 if safe_pages == page_numbers and not masks:
                     work_extract_path = extract_path
                 elif safe_pages:
-                    work_rel = root / "extracts" / f"{d:%Y}" / f"{d:%m}" / f"{d}-work.pdf"
+                    work_rel = claim(root / "extracts" / f"{d:%Y}" / f"{d:%m}" / f"{d}-work.pdf")
                     work_extract_path = build_extract(
                         doc, safe_pages, out_dir / work_rel, redactions=masks or None
                     )
@@ -1051,13 +1060,26 @@ def process(
                 ocr_lines=ocr_lines,
                 provenance=day_prov,
             )
-            ics_path = out_dir / root / "ics" / f"{d}.ics"
+            ics_path = out_dir / claim(root / "ics" / f"{d}.ics")
             ics_path.parent.mkdir(parents=True, exist_ok=True)
             ics_path.write_text(ics_text)
             timed_ics_paths = []
             timed_ics_routes: dict[str, list[str]] = {}
-            for g, bracket_lines in blocks:
-                tp = out_dir / root / "ics" / f"{d}-{g.row.hour:02d}{g.row.minute:02d}.ics"
+            # Session extract names are claimed up front (duplicate
+            # brackets at the same start time get " (1)" etc.) so the
+            # timed ICS below references the actual session filename.
+            session_rels = [
+                claim(
+                    root
+                    / "extracts"
+                    / f"{d:%Y}"
+                    / f"{d:%m}"
+                    / f"{d}-{g.row.hour:02d}{g.row.minute:02d}.pdf"
+                )
+                for g, _lines in blocks
+            ]
+            for (g, bracket_lines), session_rel in zip(blocks, session_rels, strict=True):
+                tp = out_dir / claim(root / "ics" / f"{d}-{g.row.hour:02d}{g.row.minute:02d}.ics")
                 tp.write_text(
                     build_block_ics(
                         d,
@@ -1069,21 +1091,16 @@ def process(
                         title=bracket_lines[0] if bracket_lines else None,
                         description_lines=bracket_lines[1:],
                         provenance=day_prov,
-                        extract_name=f"{d}-{g.row.hour:02d}{g.row.minute:02d}.pdf",
-                        extract_url=extract_url(
-                            extract_base_url,
-                            root
-                            / "extracts"
-                            / f"{d:%Y}"
-                            / f"{d:%m}"
-                            / f"{d}-{g.row.hour:02d}{g.row.minute:02d}.pdf",
-                        ),
+                        extract_name=session_rel.name,
+                        extract_url=extract_url(extract_base_url, session_rel),
                     )
                 )
                 timed_ics_paths.append(tp)
                 timed_ics_routes[tp.name] = list(_glyph_routes(g))
             for g in attach_glyphs:
-                tp = out_dir / root / "ics" / f"{d}-{g.row.hour:02d}{g.row.minute:02d}-attach.ics"
+                tp = out_dir / claim(
+                        root / "ics" / f"{d}-{g.row.hour:02d}{g.row.minute:02d}-attach.ics"
+                    )
                 tp.write_text(
                     build_attach_ics(
                         d,
@@ -1103,7 +1120,7 @@ def process(
                 ]
                 if not route_events:
                     continue
-                cp = out_dir / root / "ics" / f"{d}-cancel-{route}.ics"
+                cp = out_dir / claim(root / "ics" / f"{d}-cancel-{route}.ics")
                 cp.write_text(build_cancel_ics(route_events, day_state["sequence"]))
                 cancellation_ics_paths.append(cp)
             # Envelope glyph: OCR that hour's block into an email DRAFT
@@ -1147,15 +1164,10 @@ def process(
             ]
             if blocks and touched_aux and day_page is not None:
                 session_pages = [day_page.page, *touched_aux]
-                for g, _bracket_lines in blocks:
+                for (g, _bracket_lines), session_rel in zip(
+                    blocks, session_rels, strict=True
+                ):
                     start = g.row.display if ampm else f"{g.row.hour:02d}:{g.row.minute:02d}"
-                    session_rel = (
-                        root
-                        / "extracts"
-                        / f"{d:%Y}"
-                        / f"{d:%m}"
-                        / f"{d}-{g.row.hour:02d}{g.row.minute:02d}.pdf"
-                    )
                     sessions.append(
                         SessionResult(
                             date=d,
@@ -1252,7 +1264,7 @@ def process(
             detected = detect_date_ranges(doc[idx], page_map) if kind in CALENDAR_KINDS else []
             if detected:
                 prov = dated(detected[0].start, "date-range-cells", page=idx, kind=kind)
-                extract_rel = (
+                extract_rel = claim(
                     root / "extracts" / "pages" / f"{detected[0].start}-{kind}-{idx + 1:04d}.pdf"
                 )
             else:
@@ -1261,7 +1273,7 @@ def process(
                     if info
                     else undated_fallback(today, page=idx, kind=kind)
                 )
-                extract_rel = (
+                extract_rel = claim(
                     root / "extracts" / "undated" / f"{today}-{kind}-{idx + 1:04d}-undated.pdf"
                 )
             extract_path = build_extract(doc, [idx], out_dir / extract_rel)
@@ -1279,7 +1291,7 @@ def process(
                         "page_kind": kind,
                         "provenance": rng_prov.record(),
                     }
-                    ics_rel = root / "ics" / f"range-{key}.ics"
+                    ics_rel = claim(root / "ics" / f"range-{key}.ics")
                     ics_path = out_dir / ics_rel
                     ics_path.parent.mkdir(parents=True, exist_ok=True)
                     ics_path.write_text(

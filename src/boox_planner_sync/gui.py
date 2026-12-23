@@ -301,7 +301,7 @@ class GuiApp:
                             else modified,
                         }
                     )
-        except Exception as exc:  # scrub any config value from message
+        except (Exception, SystemExit) as exc:  # scrub config values
             message = str(exc)
             for value in cfg.values():
                 if value and len(value) > 3:
@@ -456,7 +456,7 @@ async function loadFiles(path){
     const when=e.modified?new Date(e.modified).toLocaleString():'-';
     const label=(e.is_dir?'[dir] ':'')+e.path;
     const link=e.is_dir?`<a href="#" data-dir="${esc(e.path)}">${esc(label)}</a>`:esc(label);
-    return `${link}  ${fmtSize(e.size)}  ${esc(when)}`}).join('\n')||'(empty)';
+    return `${link}  ${fmtSize(e.size)}  ${esc(when)}`}).join('\\n')||'(empty)';
   document.querySelectorAll('[data-dir]').forEach(a=>a.onclick=ev=>{
     ev.preventDefault();loadFiles(a.dataset.dir)});
 }
@@ -495,7 +495,8 @@ $('pullpoll').onclick=()=>act('pull-poll');
 $('poll').onclick=()=>act('poll');
 $('refresh').onclick=refresh;
 $('files-root').onclick=()=>loadFiles();
-refresh();loadFiles();
+refresh().catch(e=>{$('status').textContent='error: '+e});
+loadFiles().catch(e=>{$('files').textContent='error: '+e});
 </script></body></html>
 """
 
@@ -529,6 +530,12 @@ def make_handler(app: GuiApp) -> type[BaseHTTPRequestHandler]:
             if not self._authorized():
                 self._json(401, {"error": "token required"})
                 return
+            try:
+                self._api_get(parsed)
+            except Exception as exc:  # never drop the connection
+                self._json(500, {"error": f"{type(exc).__name__}: {exc}"})
+
+        def _api_get(self, parsed) -> None:
             if parsed.path == "/api/status":
                 self._json(200, app.status())
             elif parsed.path == "/api/files":

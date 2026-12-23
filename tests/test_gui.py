@@ -186,3 +186,17 @@ def test_files_rejects_paths_outside_roots(tmp_path):
     assert "outside" in app.files("../etc")["error"]
     assert "outside" in app.files("OtherFolder")["error"]
     assert app.files("BooxCalendar/Extracts")["entries"]
+
+
+def test_page_script_has_no_literal_newline_in_js_strings():
+    # PAGE is a plain Python string: a single-backslash n in the JS
+    # becomes a real newline inside a JS string literal, which is a
+    # SyntaxError that kills the whole script (all sections stuck on
+    # "loading..."). JS escapes in PAGE must be double-escaped.
+    import re
+
+    from boox_planner_sync.gui import PAGE
+
+    script = re.search(r"<script>(.*)</script>", PAGE, re.S).group(1)
+    assert ".join('\n')" not in script
+    assert ".join('\\n')" in script

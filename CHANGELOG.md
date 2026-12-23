@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Hardened hourly coordinates: exact hour-row map derived by
+  sampling ALL day pages (median label geometry per printed time),
+  cached in the planner profile (`hour_rows`) and used as fallback
+  when a page's own labels are missing/obscured -- ink over the
+  printed number still belongs to that row. Long brackets
+  (>=1.2 row spacings) snap endpoints to the nearest quarter hour
+  (cap-offset corrected, hour deadband); tight single-hour
+  brackets keep row snapping.
+
 - CalDAV tasks adapter (`BPS_CALDAV_URL/USER/PASSWORD/
   LIST`, `caldav-status`): work-route Top Priorities tasks as VTODO
   in one collection (MKCALENDAR-created if missing), same

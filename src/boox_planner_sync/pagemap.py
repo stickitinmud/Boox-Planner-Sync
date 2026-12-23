@@ -423,7 +423,7 @@ def derive_planner_profile(doc: pymupdf.Document, page_map: PageMap | None = Non
     """
     if page_map is None:
         page_map = derive_page_map(doc)
-    from .glyphs import parse_time_labels
+    from .glyphs import derive_hour_row_map, hour_rows_from_map, parse_time_labels
     from .zones import ZONE_NAMES, derive_zones
 
     sizes = Counter((round(page.rect.width, 1), round(page.rect.height, 1)) for page in doc)
@@ -434,10 +434,13 @@ def derive_planner_profile(doc: pymupdf.Document, page_map: PageMap | None = Non
     day_pages = sorted(
         (p for p in page_map.pages.values() if p.kind == "day"), key=lambda p: p.page
     )
-    sample, rows = None, []
+    # Exact row map from every day page (median geometry), cached
+    # in the profile and used as fallback when a page's own labels
+    # are missing/obscured.
+    hour_rows = derive_hour_row_map(doc, [info.page for info in day_pages])
+    sample, rows = None, hour_rows_from_map(hour_rows)
     for info in day_pages:
-        rows = parse_time_labels(doc[info.page])
-        if rows:
+        if parse_time_labels(doc[info.page]):
             sample = info
             break
     if sample is None and day_pages:
@@ -479,6 +482,7 @@ def derive_planner_profile(doc: pymupdf.Document, page_map: PageMap | None = Non
         "sample_day_page": sample.page + 1 if sample is not None else None,
         "sample_date": sample.date.isoformat() if sample is not None and sample.date else None,
         "hour_range": hour_range,
+        "hour_rows": hour_rows,
         "week_start": _infer_week_start(doc, page_map),
         "zones": [z for z in ZONE_NAMES if z in zones] + sorted(zones - set(ZONE_NAMES)),
         "page_kinds": dict(sorted(Counter(p.kind for p in page_map.pages.values()).items())),

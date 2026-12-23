@@ -33,6 +33,7 @@ from .extract import build_extract
 from .glyphs import (
     configured_glyph_actions,
     glyph_action_records,
+    hour_rows_from_map,
     page_glyphs,
     parse_glyph_actions,
     parse_time_labels,
@@ -510,7 +511,9 @@ def _page_routing_kinds(doc, day_pages, kind: str) -> list[str]:
     return []
 
 
-def _baseline_day_info(base_doc, page_map, baseline_sigs, actions_map, force_work=False) -> dict:
+def _baseline_day_info(
+    base_doc, page_map, baseline_sigs, actions_map, force_work=False, fallback_rows=None
+) -> dict:
     """Previous route/events/tasks per date from an explicit baseline PDF.
 
     Only used when state has no record for a day (e.g. process called
@@ -531,7 +534,7 @@ def _baseline_day_info(base_doc, page_map, baseline_sigs, actions_map, force_wor
         day_page = next((p for p in day_pages if p.kind == "day"), None)
         if day_page is not None:
             page = base_doc[day_page.page]
-            rows = parse_time_labels(page)
+            rows = parse_time_labels(page, fallback=fallback_rows)
             glyphs = page_glyphs(page, rows)
             tasks = task_records(stroke_rects(page), glyphs, derive_zones(page, "day"), actions_map)
         timed_glyphs = [
@@ -687,6 +690,7 @@ def process(
         # the new template into state (for the swap history record).
         previous_profile = state.profile
         page_map, profile = _get_page_map(doc, state)
+        fallback_rows = hour_rows_from_map(profile.get("hour_rows"))
         new_sigs = document_signatures(doc)
 
         baseline_sigs = state.baseline_signatures()
@@ -701,7 +705,12 @@ def process(
                 baseline_fingerprint = planner_fingerprint(base_doc)
                 if baseline_fingerprint == page_map.fingerprint:
                     baseline_day_info = _baseline_day_info(
-                        base_doc, page_map, baseline_sigs, actions_map, force_work=force_work
+                        base_doc,
+                        page_map,
+                        baseline_sigs,
+                        actions_map,
+                        force_work=force_work,
+                        fallback_rows=fallback_rows,
                     )
         if baseline_sigs is None:
             # First run: adopt current file as baseline, emit nothing.
@@ -849,7 +858,7 @@ def process(
             day_page = next((p for p in day_pages if p.kind == "day"), None)
             if day_page is not None:
                 page = doc[day_page.page]
-                rows = parse_time_labels(page)
+                rows = parse_time_labels(page, fallback=fallback_rows)
                 glyphs = page_glyphs(page, rows)
                 # Envelopes claim their strokes first: their outline/flap
                 # strokes would otherwise read as minus/square/triangle.

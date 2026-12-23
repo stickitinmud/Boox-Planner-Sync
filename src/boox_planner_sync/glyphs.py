@@ -43,7 +43,7 @@ import os
 import re
 import statistics
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import pymupdf
 
@@ -294,12 +294,20 @@ def glyph_action_records(glyphs: list[Glyph], actions: dict[str, str]) -> list[d
     return records
 
 
-def parse_time_labels(page: pymupdf.Page) -> list[HourRow]:
+def parse_time_labels(page: pymupdf.Page, fallback: list[HourRow] | None = None) -> list[HourRow]:
     """Hour rows derived from the printed time labels on *page*.
 
     Handles AM/PM labels whose number and suffix are separate text spans
     and 24h ``HH:MM`` labels. Returns [] when the page has no schedule
     labels (notes/reflect pages), which simply disables glyph handling.
+
+    *fallback* is the planner-wide median row map (see
+    :func:`derive_hour_row_map`): rows missing on this page -- a label
+    obscured, a variant page without printed numbers -- are filled in
+    from it, so ink over the "4" in 4 PM still belongs to the 4 PM
+    row. Page rows always win; fallback only fills gaps, and only
+    when the page itself carries at least one label or the caller
+    explicitly passes a map for a known day page.
     """
     candidates: list[tuple[int, int, pymupdf.Rect]] = []
     for block in page.get_text("dict")["blocks"]:
@@ -332,7 +340,7 @@ def parse_time_labels(page: pymupdf.Page) -> list[HourRow]:
             candidates.append((hour, minute, rect))
 
     if not candidates:
-        return []
+        return list(fallback) if fallback else []
 
     # Labels form one column: keep the cluster sharing a similar x0 so a
     # stray time-like string elsewhere on the page cannot become a row.
@@ -353,6 +361,10 @@ def parse_time_labels(page: pymupdf.Page) -> list[HourRow]:
         for (hour, minute), rect in by_time.items()
     ]
     rows.sort(key=lambda r: r.center_y)
+    if fallback:
+        have = {(r.hour, r.minute) for r in rows}
+        rows += [r for r in fallback if (r.hour, r.minute) not in have]
+        rows.sort(key=lambda r: r.center_y)
     if len(rows) >= 2:
         spacing = statistics.median(
             b.center_y - a.center_y for a, b in zip(rows, rows[1:], strict=False)
@@ -361,6 +373,116 @@ def parse_time_labels(page: pymupdf.Page) -> list[HourRow]:
             for row in rows:
                 row.spacing = spacing
     return rows
+
+
+def derive_hour_row_map(doc: pymupdf.Document, day_pages: list[int]) -> list[dict]:
+    """Exact hour-row geometry sampled over ALL day pages.
+
+    Per printed time, the median label rect / centre across every day
+    page carrying it (365 samples in a year planner), so one page's
+    ink, a misprint, or a missing label cannot shift the map. The
+    result is JSON-ready and cached in the planner profile; feed it
+    back through :func:`hour_rows_from_map` as the parse fallback.
+    """
+    samples: dict[tuple[int, int], list[HourRow]] = {}
+    for page_no in day_pages:
+        if 0 <= page_no < doc.page_count:
+            for row in parse_time_labels(doc[page_no]):
+                samples.setdefault((row.hour, row.minute), []).append(row)
+    out = []
+    for (hour, minute), rows in sorted(samples.items()):
+        out.append(
+            {
+                "hour": hour,
+                "minute": minute,
+                "center_y": round(statistics.median(r.center_y for r in rows), 2),
+                "label_rect": [
+                    round(statistics.median(getattr(r.label_rect, a) for r in rows), 2)
+                    for a in ("x0", "y0", "x1", "y1")
+                ],
+                "samples": len(rows),
+            }
+        )
+    out.sort(key=lambda r: r["center_y"])
+    if len(out) >= 2:
+        spacing = round(
+            statistics.median(
+                b["center_y"] - a["center_y"] for a, b in zip(out, out[1:], strict=False)
+            ),
+            2,
+        )
+        for row in out:
+            row["spacing"] = spacing
+    return out
+
+
+def hour_rows_from_map(row_map: list[dict] | None) -> list[HourRow]:
+    """Rebuild HourRows from a cached :func:`derive_hour_row_map`."""
+    rows = []
+    for entry in row_map or []:
+        try:
+            rect = pymupdf.Rect(*entry["label_rect"])
+            rows.append(
+                HourRow(
+                    hour=int(entry["hour"]),
+                    minute=int(entry["minute"]),
+                    label_rect=rect,
+                    center_y=float(entry["center_y"]),
+                    spacing=float(entry.get("spacing") or 28.0),
+                )
+            )
+        except (KeyError, TypeError, ValueError):
+            continue
+    return sorted(rows, key=lambda r: r.center_y)
+
+
+def snap_to_quarter_hour(total_minutes: float) -> int:
+    """Nearest quarter hour, with a deadband around the hour.
+
+    Bracket caps enclose a row rather than marking an exact minute,
+    so an endpoint landing within 14 minutes of an hour means that
+    hour; further out it means the nearest :15/:30/:45.
+    """
+    hour = round(total_minutes / 60) * 60
+    if abs(total_minutes - hour) <= 14:
+        return int(hour)
+    return int(round(total_minutes / 15) * 15)
+
+
+def _snap_bracket_endpoint(y: float, rows: list[HourRow]) -> HourRow | None:
+    """Quarter-hour row for a long bracket's endpoint at height *y*.
+
+    Time is interpolated linearly between row centres (extrapolated
+    past the ends at the row spacing), then quarter-snapped. The
+    returned row's centre is the snapped time's height, so masking
+    and OCR row selection stay consistent with the event times.
+    """
+    if not rows:
+        return None
+    spacing = statistics.median(r.spacing for r in rows)
+    minutes_per_pt = 60.0 / spacing if spacing else 0.0
+    anchor = min(rows, key=lambda r: abs(r.center_y - y))
+    # Caps sit above the row centre they enclose (~0.35 spacing on
+    # the real device), so correct for that before reading a minute.
+    raw = anchor.hour * 60 + anchor.minute + (y + 0.35 * spacing - anchor.center_y) * minutes_per_pt
+    snapped = snap_to_quarter_hour(raw)
+    if abs(raw - snapped) > 5:
+        return None  # endpoint carries no clear quarter signal
+    if not 0 <= snapped < 24 * 60:
+        return None
+    center_y = anchor.center_y + (snapped - (anchor.hour * 60 + anchor.minute)) / minutes_per_pt
+    return replace(
+        anchor,
+        hour=snapped // 60,
+        minute=snapped % 60,
+        center_y=center_y,
+        label_rect=pymupdf.Rect(
+            anchor.label_rect.x0,
+            center_y - anchor.label_rect.height / 2,
+            anchor.label_rect.x1,
+            center_y + anchor.label_rect.height / 2,
+        ),
+    )
 
 
 def _is_vertical(rect: pymupdf.Rect) -> bool:
@@ -742,6 +864,19 @@ def _find_brackets(
             if not following:
                 return
             end = following[0]
+        if r.height >= 1.2 * spacing:
+            # Long bracket: endpoints are deliberate, snap them to
+            # the nearest quarter hour (4:30-5:45 works). Tight
+            # single-hour brackets keep row snapping -- their caps
+            # enclose the row and carry no minute information.
+            q_start = _snap_bracket_endpoint(r.y0, rows)
+            q_end = _snap_bracket_endpoint(r.y1, rows)
+            if (
+                q_start is not None
+                and q_end is not None
+                and (q_end.hour, q_end.minute) > (q_start.hour, q_start.minute)
+            ):
+                start, end = q_start, q_end
         candidates.append(
             _BracketCandidate(index=indices[0], rect=r, start=start, end=end, indices=indices)
         )

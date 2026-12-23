@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Separate work-route SMTP (`BPS_SMTP_WORK_HOST/PORT/USER/PASSWORD`,
+  fallback personal SMTP): work mail can send Exchange->Exchange
+  (`smtp.office365.com:587` STARTTLS) while personal stays Gmail.
+  Email now attaches timed bracket/attach ICS files alongside the
+  all-day ICS (as METHOD:REQUEST invites, route-filtered).
+
 - Negative/retroactive routing: partial erasure reprocesses the day;
   adding/erasing the circled-X moves event+task copies between
   personal (Google) and work (Graph/email) with same UIDs, SEQUENCE

@@ -222,8 +222,13 @@ is also emailed after its upload succeeds: subject is
 the project tag with the event UID, and the extract link (when
 `BPS_EXTRACT_BASE_URL` is set), and the ICS is attached as a
 `text/calendar; method=REQUEST` invitation -- same UID/SEQUENCE as the
-uploaded file, so revisions update the same event -- with the extract
-PDF attached. Delivery is best-effort: an SMTP failure is logged to
+uploaded file, so revisions update the same event -- timed bracket /
+attach ICS files attached alongside it as REQUEST invites too -- with
+the extract PDF attached. The work route (circled-X) can send through
+its own SMTP server (`BPS_SMTP_WORK_HOST/PORT/USER/PASSWORD`, e.g.
+Exchange `smtp.office365.com:587` STARTTLS, recipient
+`BPS_EMAIL_TO_WORK`) so work mail goes work->work while personal stays
+on `BPS_SMTP_*`; unset work values fall back to the personal server. Delivery is best-effort: an SMTP failure is logged to
 stderr and never fails the poll or blocks the baseline advancing; a
 failed email queues in state and retries next poll (even a no-change poll). Port 465 uses implicit SSL, other ports STARTTLS (`BPS_SMTP_SSL=auto|true|false`); Gmail needs an app password. Note a PDF attached to an email does not
 become an in-event attachment in Outlook/Google -- the event carries

@@ -25,6 +25,12 @@ says work AND BPS_EMAIL_TO_WORK is set) goes there with the
 work-section extract only (reflect included only when circled-X is
 on the reflect page itself) -- no work extract, no work mail.
 
+Work route may use its own SMTP server (BPS_SMTP_WORK_HOST/PORT/
+USER/PASSWORD, e.g. Exchange smtp.office365.com:587 STARTTLS) so work
+mail sends work->work while personal stays on BPS_SMTP_* (e.g. Gmail);
+unset work values fall back to the personal server. Timed bracket /
+attach ICS files are attached alongside the all-day ICS.
+
 Route moves email a METHOD:CANCEL for the all-day UID to the old
 route's recipient (same UID/SEQUENCE, no extract attached -- the new
 route's extract must not leak back to the old mailbox) and the normal
@@ -98,14 +104,40 @@ class SmtpConfig:
     email_to_work: str | None = None  # work route recipient(s), BPS_EMAIL_TO_WORK
     extract_base_url: str | None = None
     email_folder: str | None = None  # test-folder routing, see module doc
+    # Work-route SMTP override (Exchange); None = fall back to personal.
+    work_host: str | None = None
+    work_port: int | None = None
+    work_username: str | None = None
+    work_password: str | None = None
 
     @property
     def implicit_ssl(self) -> bool:
         return self.port == 465 if self.use_ssl is None else self.use_ssl
 
+    def server_for(self, route: str) -> tuple[str | None, int, str | None, str | None, bool]:
+        """(host, port, username, password, implicit_ssl) for a route."""
+        if route == "work" and (self.work_host or self.work_username):
+            port = self.work_port or 587
+            implicit = port == 465 if self.use_ssl is None else self.use_ssl
+            return (
+                self.work_host or self.host,
+                port,
+                self.work_username or self.username,
+                self.work_password if self.work_password is not None else self.password,
+                implicit,
+            )
+        return self.host, self.port, self.username, self.password, self.implicit_ssl
+
+    def sender_for(self, route: str) -> str:
+        if route == "work" and self.work_username:
+            return self.work_username
+        return self.sender
+
     @property
     def enabled(self) -> bool:
-        return bool(self.host and (self.email_to or self.email_to_work))
+        personal = bool(self.host and self.email_to)
+        work = bool((self.work_host or self.host) and self.email_to_work)
+        return personal or work
 
     def recipients_for(self, route: str) -> list[str]:
         raw_value = self.email_to_work if route == "work" else self.email_to
@@ -141,6 +173,10 @@ class SmtpConfig:
             port = int(env.get("BPS_SMTP_PORT") or 587)
         except ValueError:
             raise ValueError("BPS_SMTP_PORT must be an integer") from None
+        try:
+            work_port = int(env["BPS_SMTP_WORK_PORT"]) if env.get("BPS_SMTP_WORK_PORT") else None
+        except ValueError:
+            raise ValueError("BPS_SMTP_WORK_PORT must be an integer") from None
         return cls(
             host=get("BPS_SMTP_HOST"),
             port=port,
@@ -153,6 +189,10 @@ class SmtpConfig:
             email_to_work=get("BPS_EMAIL_TO_WORK"),
             extract_base_url=get("BPS_EXTRACT_BASE_URL"),
             email_folder=get("BPS_EMAIL_FOLDER"),
+            work_host=get("BPS_SMTP_WORK_HOST"),
+            work_port=work_port,
+            work_username=get("BPS_SMTP_WORK_USER"),
+            work_password=get("BPS_SMTP_WORK_PASSWORD"),
         )
 
 
@@ -164,6 +204,33 @@ def extract_url_for(config: SmtpConfig, day: DayResult, base_url: str | None = N
         return None
     d = day.date
     return f"{base.rstrip('/')}/extracts/{d:%Y}/{d:%m}/{d.isoformat()}.pdf"
+
+
+def _timed_paths_for_route(day: DayResult, route: str) -> list:
+    """Bracket/attach ICS for this route (schedule section routing)."""
+    paths = list(getattr(day, "timed_ics_paths", None) or [])
+    schedule_routes = (getattr(day, "section_routes", None) or {}).get("schedule")
+    if schedule_routes and route not in schedule_routes:
+        return []
+    return paths
+
+
+def _timed_ics_for_email(path: Path, organizer: str, attendees: list[str]) -> bytes | None:
+    """Uploaded timed ICS (METHOD:PUBLISH) as an emailed REQUEST invite."""
+    try:
+        text = path.read_text()
+    except OSError:
+        return None
+    if "BEGIN:VEVENT" not in text:
+        return None
+    text = text.replace("METHOD:PUBLISH", "METHOD:REQUEST", 1)
+    if "METHOD:REQUEST" not in text:
+        text = text.replace("BEGIN:VEVENT", "METHOD:REQUEST\r\nBEGIN:VEVENT", 1)
+    lines = [f"ORGANIZER:mailto:{organizer}"] if organizer else []
+    lines += [f"ATTENDEE;ROLE=REQ-PARTICIPANT;RSVP=FALSE:mailto:{a}" for a in attendees]
+    if lines and "ORGANIZER:" not in text:
+        text = text.replace("END:VEVENT", "\r\n".join(lines) + "\r\nEND:VEVENT", 1)
+    return text.encode()
 
 
 def build_message(
@@ -207,13 +274,17 @@ def build_message(
         body_lines += ["OCR:", *day.ocr_lines, ""]
     if url:
         body_lines += [f"Extract: {url}", ""]
-    body_lines.append(f"Attached: {d.isoformat()}.ics (calendar invite) and {extract_name}.")
+    timed_paths = _timed_paths_for_route(day, route)
+    attached = [f"{d.isoformat()}.ics (calendar invite)"]
+    attached += [f"{Path(t).name} (timed block invite)" for t in timed_paths]
+    attached.append(extract_name)
+    body_lines.append("Attached: " + ", ".join(attached) + ".")
     from .provenance import as_provenance
 
     body_lines += ["", as_provenance(day.provenance or None, d).line(), tag_line(event_uid(d))]
 
     msg = EmailMessage()
-    msg["From"] = config.sender
+    msg["From"] = config.sender_for(route)
     msg["To"] = ", ".join(recipients)
     msg["Subject"] = f"{PROJECT_TAG} {event_summary(d)}"
     msg["X-Boox-Planner-Sync"] = "1"
@@ -231,7 +302,7 @@ def build_message(
         extract_url=url,
         ocr_lines=day.ocr_lines if route == "personal" else [],
         method="REQUEST",
-        organizer=_bare_address(config.sender),
+        organizer=_bare_address(config.sender_for(route)),
         attendees=[_bare_address(a) for a in recipients],
     )
     msg.add_attachment(
@@ -241,6 +312,20 @@ def build_message(
         filename=f"{d.isoformat()}.ics",
         params={"method": "REQUEST"},
     )
+    for timed in timed_paths:
+        payload = _timed_ics_for_email(
+            Path(timed),
+            _bare_address(config.sender_for(route)),
+            [_bare_address(a) for a in recipients],
+        )
+        if payload is not None:
+            msg.add_attachment(
+                payload,
+                maintype="text",
+                subtype="calendar",
+                filename=Path(timed).name,
+                params={"method": "REQUEST"},
+            )
 
     if extract_pdf is None and extract_path is not None:
         path = Path(extract_path)
@@ -279,7 +364,7 @@ def build_cancellation_message(config: SmtpConfig, day: DayResult, route: str) -
             "is_date": True,
         }
     msg = EmailMessage()
-    msg["From"] = config.sender
+    msg["From"] = config.sender_for(route)
     msg["To"] = ", ".join(recipients)
     msg["Subject"] = f"{PROJECT_TAG} Cancelled: {event_summary(d)}"
     msg["X-Boox-Planner-Sync"] = "1"
@@ -295,7 +380,7 @@ def build_cancellation_message(config: SmtpConfig, day: DayResult, route: str) -
     ics_text = build_cancel_ics(
         [event],
         day.sequence,
-        organizer=_bare_address(config.sender),
+        organizer=_bare_address(config.sender_for(route)),
         attendees=[_bare_address(a) for a in recipients],
     )
     msg.add_attachment(
@@ -322,34 +407,37 @@ def send_message(
     config: SmtpConfig,
     msg: EmailMessage,
     smtp_factory: SmtpFactory | None = None,
+    route: str = "personal",
 ) -> None:
+    host, port, username, password, implicit_ssl = config.server_for(route)
     try:
         if smtp_factory is not None:
-            smtp_cm = smtp_factory(config.host, config.port)
+            smtp_cm = smtp_factory(host, port)
         else:
-            smtp_cm = _default_smtp_factory(config.host, config.port, config.implicit_ssl)
+            smtp_cm = _default_smtp_factory(host, port, implicit_ssl)
         with smtp_cm as smtp:
             if hasattr(smtp, "ehlo"):
                 smtp.ehlo()
-            if config.starttls and not config.implicit_ssl:
+            if config.starttls and not implicit_ssl:
                 try:
                     smtp.starttls(context=ssl.create_default_context())
                 except TypeError:  # injected fakes without context kwarg
                     smtp.starttls()
                 if hasattr(smtp, "ehlo"):
                     smtp.ehlo()
-            if config.username:
-                smtp.login(config.username, config.password or "")
+            if username:
+                smtp.login(username, password or "")
             smtp.send_message(msg)
     except smtplib.SMTPAuthenticationError:
         raise SmtpDeliveryError(
-            "SMTP authentication failed (Gmail needs an app password, not the account password)"
+            f"SMTP authentication failed for {route} route "
+            "(Gmail needs an app password; Exchange may need SMTP AUTH enabled)"
         ) from None
     except (smtplib.SMTPException, OSError) as exc:
-        mode = "implicit SSL" if config.implicit_ssl else "STARTTLS" if config.starttls else "plain"
+        mode = "implicit SSL" if implicit_ssl else "STARTTLS" if config.starttls else "plain"
         raise SmtpDeliveryError(
-            f"SMTP {mode} to {config.host}:{config.port} failed: {exc} "
-            "(Gmail: port 587 + STARTTLS, or 465 + implicit SSL; "
+            f"SMTP {mode} to {host}:{port} failed: {exc} "
+            "(Gmail/Exchange: port 587 + STARTTLS, Gmail also 465 + implicit SSL; "
             "queued for retry next poll)"
         ) from None
 
@@ -397,7 +485,7 @@ def deliver_day(
         if cancellation
         else build_message(config, day, extract_base_url=extract_base_url, route=route)
     )
-    send_message(config, msg, smtp_factory=smtp_factory)
+    send_message(config, msg, smtp_factory=smtp_factory, route=route)
     if route == "personal":
         _append_folder_copy(config, msg, imap_factory)
     return True
@@ -420,6 +508,8 @@ def _pending_record(day: DayResult, extract_base_url=None, route="personal") -> 
         "work_kinds": list(getattr(day, "work_kinds", [])),
         "cancellations": list(getattr(day, "cancellations", []) or []),
         "removed_routes": list(getattr(day, "removed_routes", []) or []),
+        "timed_ics_paths": [str(t) for t in getattr(day, "timed_ics_paths", []) or []],
+        "section_routes": dict(getattr(day, "section_routes", {}) or {}),
         "attempts": 0,
     }
 
@@ -445,6 +535,8 @@ def _day_from_record(record: dict) -> DayResult:
         work_kinds=record.get("work_kinds") or [],
         cancellations=record.get("cancellations") or [],
         removed_routes=record.get("removed_routes") or [],
+        timed_ics_paths=[Path(t) for t in record.get("timed_ics_paths") or []],
+        section_routes=record.get("section_routes") or {},
     )
 
 

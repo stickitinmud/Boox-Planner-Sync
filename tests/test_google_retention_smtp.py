@@ -311,7 +311,7 @@ def test_parse_ics_events():
 def test_routing_defaults_safety_and_config():
     from boox_planner_sync.routing import parse_glyph_routes, resolve_routes
 
-    # Sean final: no circle = personal, empty circle = personal, circle-x = work.
+    # Final routing: no circle = personal, empty circle = personal, circle-x = work.
     assert resolve_routes([], ["day"])["routes"] == ["personal"]
     assert resolve_routes(["circle-x"], ["day", "notes"])["routes"] == ["work"]
     assert resolve_routes(["circle"], ["day"])["routes"] == ["personal"]

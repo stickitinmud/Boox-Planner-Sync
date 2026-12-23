@@ -249,7 +249,34 @@ drawn; a reflect-only day sends work nothing.
 
 ### Google Calendar / Tasks (optional)
 
-Set `BPS_GOOGLE_TOKEN_FILE` (OAuth token JSON, see `.env.example`) and
+One-time setup:
+
+1. [Google Cloud Console](https://console.cloud.google.com/) -> create
+   a project (any name).
+2. **APIs & Services > Library**: enable **Google Calendar API** and
+   **Google Tasks API**.
+3. **APIs & Services > OAuth consent screen**: External, app name
+   anything, your email as support/developer contact; add yourself as
+   a **test user**. (Unverified-app warning at consent is expected for
+   a personal test app -- Advanced > proceed.)
+4. **APIs & Services > Credentials > Create credentials > OAuth client
+   ID**: application type **Desktop app**. Download the JSON.
+5. Copy that JSON to the poller box, then run:
+
+   ```
+   boox-planner-sync google-auth ~/google-client.json
+   ```
+
+   It prints a consent URL -- open it in a browser on that box and
+   approve Calendar + Tasks. No browser there? Add `--manual`, open
+   the URL on your phone, and paste back the `http://127.0.0.1:...`
+   redirect URL from the address bar after approving (the page itself
+   will fail to load on the phone; that is expected).
+6. It writes the token file (chmod 600) and prints the
+   `BPS_GOOGLE_TOKEN_FILE=...` line for `.env`. Verify with
+   `boox-planner-sync google-status`.
+
+Then set `BPS_GOOGLE_TOKEN_FILE` (OAuth token JSON, see `.env.example`) and
 events upsert into one separate calendar -- `BPS_GOOGLE_CALENDAR_NAME`
 (default `ONYX Calendar`) or `BPS_GOOGLE_CALENDAR_ID`, never silently
 primary -- tagged `[boox-planner-sync]` with deterministic ids, so

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `google-auth` CLI: installed-app OAuth flow (PKCE, loopback or
+  --manual phone paste) from Desktop client JSON, writes adapter
+  token file; Calendar+Tasks scopes. README Cloud Console walkthrough.
+
 - Outbox: WebDAV output folder clears delivered objects after
   successful email/calendar/tasks delivery; failures stay queued.
   Untied-note extracts stay on server.

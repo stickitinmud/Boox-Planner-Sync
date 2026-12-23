@@ -1,6 +1,6 @@
 """Work vs personal routing, controlled by margin glyphs.
 
-Top-level deciding glyph (Sean): empty circle = personal only,
+Top-level deciding glyph: empty circle = personal only,
 circle with an X through it (X may exceed the circle) = work only,
 no circle = personal (no both-default). BPS_GLYPH_ROUTES overrides the mapping
 (e.g. ``circle=personal,circle-x=work``; values work|personal|both|

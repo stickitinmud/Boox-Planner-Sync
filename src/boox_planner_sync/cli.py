@@ -56,6 +56,20 @@ def main(argv: list[str] | None = None) -> int:
     p_poll.add_argument("--state", default="state/state.json")
     p_poll.add_argument("--work-dir", default="state/work")
 
+    p_gauth = sub.add_parser(
+        "google-auth", help="OAuth installed-app flow -> token file for Google adapter"
+    )
+    p_gauth.add_argument("client_json", help="Desktop-app OAuth client JSON from Google Cloud")
+    p_gauth.add_argument(
+        "--token-file",
+        default=None,
+        help="default: BPS_GOOGLE_TOKEN_FILE or ~/.config/boox-planner-sync/google-token.json",
+    )
+    p_gauth.add_argument("--port", type=int, default=8765, help="loopback redirect port")
+    p_gauth.add_argument(
+        "--manual", action="store_true", help="open URL on phone, paste redirect URL back"
+    )
+
     sub.add_parser("google-status", help="resolve Google calendar/tasks target (env config)")
     p_cleanup = sub.add_parser(
         "google-cleanup",
@@ -168,6 +182,22 @@ def main(argv: list[str] | None = None) -> int:
             print(status_line(message, config.log_format))
         else:
             poller.run_forever()
+        return 0
+
+    if args.command == "google-auth":
+        import os
+
+        from .google_adapter import GoogleError
+        from .google_auth import DEFAULT_TOKEN_FILE, run_google_auth
+
+        token_file = (
+            args.token_file or os.environ.get("BPS_GOOGLE_TOKEN_FILE") or DEFAULT_TOKEN_FILE
+        )
+        try:
+            run_google_auth(args.client_json, token_file, port=args.port, manual=args.manual)
+        except GoogleError as exc:
+            print(f"google-auth failed: {exc}")
+            return 2
         return 0
 
     if args.command in ("google-status", "google-cleanup"):

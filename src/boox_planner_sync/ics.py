@@ -164,11 +164,16 @@ def build_block_ics(
     end_minute: int,
     sequence: int = 0,
     now: datetime | None = None,
+    title: str | None = None,
+    description_lines: list[str] | None = None,
 ) -> str:
     """Timed VEVENT blocking bracketed hours as an appointment.
 
     Floating local times matching the planner's printed wall clock.
     End at or before start rolls to the next hour (minimum block).
+    *title* (OCR of the first bracketed line) becomes SUMMARY when
+    given; remaining OCR lines go in DESCRIPTION. Without a title
+    the generic planner-block summary is used.
     """
     now = now or datetime.now(UTC)
     start = datetime.combine(d, time(start_hour, start_minute))
@@ -180,6 +185,12 @@ def build_block_ics(
         return f"{h % 12 or 12}:{m:02d} {'AM' if h < 12 else 'PM'}"
 
     label = f"{disp(start_hour, start_minute)}-{disp(end.hour, end.minute)}"
+    generic = f"Planner block - {d.isoformat()} {label}"
+    summary = title.strip() if title and title.strip() else generic
+    description = f"Bracketed time block {label} from planner margin."
+    extra = [line.strip() for line in description_lines or [] if line and line.strip()]
+    if extra:
+        description += "\n" + "\n".join(extra)
     lines = [
         "BEGIN:VCALENDAR",
         "VERSION:2.0",
@@ -191,8 +202,8 @@ def build_block_ics(
         f"DTSTAMP:{now.strftime('%Y%m%dT%H%M%SZ')}",
         f"DTSTART:{start.strftime('%Y%m%dT%H%M%S')}",
         f"DTEND:{end.strftime('%Y%m%dT%H%M%S')}",
-        f"SUMMARY:{_escape(f'Planner block - {d.isoformat()} {label}')}",
-        f"DESCRIPTION:{_escape(f'Bracketed time block {label} from planner margin.')}",
+        f"SUMMARY:{_escape(summary)}",
+        f"DESCRIPTION:{_escape(description)}",
         "END:VEVENT",
         "END:VCALENDAR",
     ]

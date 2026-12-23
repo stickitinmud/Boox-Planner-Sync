@@ -2,6 +2,10 @@
 
 ## Unreleased (0.2.0 sprint)
 
+- Bracket title: writing inside a corner bracket is OCR'd
+  best-effort; first line titles the timed block event, remaining
+  lines go in the description, OCR failure keeps generic summary.
+
 - Quality gates: GitHub Actions CI (Python 3.11/3.12), ruff lint and
   format, coverage gate, pre-commit hooks, CONTRIBUTING.md.
 - Optional SMTP email delivery: ICS as a calendar request

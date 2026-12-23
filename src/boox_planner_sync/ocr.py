@@ -171,3 +171,39 @@ def ocr_page(
         entries.append(OcrEntry(row=glyph.row, glyph=glyph, text=ocr_row(page, glyph.row, ocr_fn)))
     entries.sort(key=lambda e: e.row.center_y)
     return entries
+
+
+def ocr_bracket_rows(
+    page: pymupdf.Page,
+    rows: list[HourRow],
+    start: HourRow,
+    end: HourRow,
+    ocr_fn: OcrFn | None = None,
+) -> list[str]:
+    """OCR writing in bracketed rows (start inclusive, end exclusive).
+
+    Reuses the tight per-row crop. Rows with no ink in the writing
+    block are skipped without calling the engine. Best-effort: any
+    OCR failure yields fewer/no lines, never an exception, so the
+    caller falls back to a generic event summary.
+    """
+    lines: list[str] = []
+    ink_rects = stroke_rects(page)
+    for row in rows:
+        if not (start.center_y - 1 <= row.center_y < end.center_y - 1):
+            continue
+        block = block_rect(row, page.rect)
+        has_ink = any(
+            block.x0 <= (r.x0 + r.x1) / 2 <= block.x1 and block.y0 <= (r.y0 + r.y1) / 2 <= block.y1
+            for r in ink_rects
+        )
+        if not has_ink:
+            continue
+        try:
+            text = ocr_row(page, row, ocr_fn)
+        except Exception as exc:  # belt and braces: never crash pipeline
+            print(f"boox-planner-sync: bracket OCR failed: {exc}", file=sys.stderr)
+            continue
+        if text:
+            lines.append(text)
+    return lines

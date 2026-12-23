@@ -47,3 +47,82 @@ def test_block_ics_times_and_uid():
     assert "DTSTART:20270102T160000" in text
     assert "DTEND:20270102T180000" in text
     assert "4:00 PM-6:00 PM" in text
+
+
+def test_block_ics_title_and_description_lines():
+    text = build_block_ics(
+        date(2027, 1, 2),
+        16,
+        0,
+        18,
+        0,
+        title="Dentist, checkup",
+        description_lines=["Bring card", "Ask about crown"],
+    )
+    unfolded = text.replace("\r\n ", "")
+    assert "SUMMARY:Dentist\\, checkup" in unfolded
+    assert "Bring card\\nAsk about crown" in unfolded
+    assert "Planner block" not in unfolded
+
+
+def _add_bracket_and_writing(src, dst, page_number):
+    """Variant A: bracket spanning 10:00-11:00 rows, writing at 10:00."""
+    doc = pymupdf.open(src)
+    page = doc[page_number]
+    page.add_ink_annot([[(14, 70), (14, 110)]])  # bracket vertical
+    page.add_ink_annot([[(14, 70), (30, 70)]])  # top cap
+    page.add_ink_annot([[(14, 110), (30, 110)]])  # bottom cap
+    page.add_ink_annot([[(85, 79), (150, 82)]])  # 10:00 writing
+    doc.save(dst)
+    doc.close()
+
+
+def test_pipeline_bracket_title_from_fake_ocr(variant_a, tmp_path):
+    from boox_planner_sync.pipeline import process
+    from boox_planner_sync.state import State
+
+    base, idx = variant_a
+    new = tmp_path / "new.pdf"
+    _add_bracket_and_writing(base, new, idx["day"][date(2027, 1, 2)])
+    calls = []
+
+    def fake_ocr(png):
+        calls.append(png)
+        return "Team sync"
+
+    result = process(
+        new,
+        tmp_path / "out",
+        State(tmp_path / "state" / "state.json"),
+        baseline_pdf=base,
+        ocr_fn=fake_ocr,
+    )
+    day = result.days[0]
+    assert len(day.timed_ics_paths) == 1
+    text = day.timed_ics_paths[0].read_text().replace("\r\n ", "")
+    assert "SUMMARY:Team sync" in text
+    assert "DTSTART:20270102T100000" in text
+    assert "DTEND:20270102T110000" in text
+    assert calls  # bracket row was OCR'd
+
+
+def test_pipeline_bracket_ocr_failure_generic_summary(variant_a, tmp_path):
+    from boox_planner_sync.pipeline import process
+    from boox_planner_sync.state import State
+
+    base, idx = variant_a
+    new = tmp_path / "new.pdf"
+    _add_bracket_and_writing(base, new, idx["day"][date(2027, 1, 2)])
+
+    def broken_ocr(png):
+        raise RuntimeError("engine exploded")
+
+    result = process(
+        new,
+        tmp_path / "out",
+        State(tmp_path / "state" / "state.json"),
+        baseline_pdf=base,
+        ocr_fn=broken_ocr,
+    )
+    text = result.days[0].timed_ics_paths[0].read_text().replace("\r\n ", "")
+    assert "SUMMARY:Planner block - 2027-01-02 10:00 AM-11:00 AM" in text

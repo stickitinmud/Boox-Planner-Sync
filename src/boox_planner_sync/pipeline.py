@@ -26,7 +26,7 @@ from .glyphs import (
     resolve_glyph_actions,
 )
 from .ics import build_block_ics, build_ics, event_uid
-from .ocr import OcrFn, default_ocr, ocr_page
+from .ocr import OcrFn, default_ocr, ocr_bracket_rows, ocr_page
 from .pagemap import PageMap, derive_page_map, planner_fingerprint
 from .state import State
 
@@ -107,7 +107,9 @@ def process(
     DayResult) with its mapped action (``BPS_GLYPH_ACTIONS`` /
     *glyph_actions*; defaults plus=ocr-create, minus=attach-existing,
     triangle=flag-followup). Only ocr-create acts today; the other
-    actions are records only. An explicit *glyph_ocr* /
+    actions are records only. Bracketed rows are OCR'd best-effort:
+    first line titles the timed block event, rest go in its
+    description, failure keeps the generic summary. An explicit *glyph_ocr* /
     ``BPS_GLYPH_OCR`` overrides which glyph gates OCR, as before.
     Advances state only on success.
     """
@@ -192,7 +194,7 @@ def process(
             ocr_lines: list[str] = []
             ocr_path: Path | None = None
             glyph_records: list[dict] = []
-            brackets = []
+            brackets = []  # (glyph, ocr_lines) per bracket
             day_page = next((p for p in day_pages if p.kind == "day"), None)
             if day_page is not None:
                 page = doc[day_page.page]
@@ -200,7 +202,10 @@ def process(
                 glyphs = page_glyphs(page, rows)
                 glyph_records = glyph_action_records(glyphs, actions_map)
                 brackets = [
-                    g
+                    (
+                        g,
+                        ocr_bracket_rows(page, rows, g.row, g.end_row, ocr_fn=ocr_fn),
+                    )
                     for g in glyphs
                     if g.kind == "bracket"
                     and g.end_row is not None
@@ -233,7 +238,7 @@ def process(
             ics_path.parent.mkdir(parents=True, exist_ok=True)
             ics_path.write_text(ics_text)
             timed_ics_paths = []
-            for g in brackets:
+            for g, bracket_lines in brackets:
                 tp = out_dir / "ics" / f"{d}-{g.row.hour:02d}{g.row.minute:02d}.ics"
                 tp.write_text(
                     build_block_ics(
@@ -243,6 +248,8 @@ def process(
                         g.end_row.hour,
                         g.end_row.minute,
                         sequence=day_state["sequence"],
+                        title=bracket_lines[0] if bracket_lines else None,
+                        description_lines=bracket_lines[1:],
                     )
                 )
                 timed_ics_paths.append(tp)

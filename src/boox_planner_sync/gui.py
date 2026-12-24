@@ -550,6 +550,20 @@ class GuiApp:
             },
         }
 
+    def outbox_items(self, state: dict, cfg: dict) -> list[dict]:
+        """Outbox ledger entries with plain reason + age.
+
+        The bare count never moved (keep-server notes entries
+        accumulate by design), which read as stuck. Each entry
+        now says why it is still there and how old it is.
+        """
+        from .outbox import OutboxConfig, describe_entries
+        try:
+            clear = OutboxConfig.from_env(cfg).clear
+        except Exception:
+            clear = True
+        return describe_entries(state, clear_enabled=clear)
+
     def status(self) -> dict:
         cfg = self.config()
         state = self.load_state()
@@ -572,6 +586,7 @@ class GuiApp:
             "output_path": cfg.get("BPS_OUTPUT_PATH") or None,
             "days_tracked": len(state.get("days") or {}),
             "outbox_objects": len(state.get("outbox") or {}),
+            "outbox_items": self.outbox_items(state, cfg),
             "pending": self.pending(state),
             "routes": self.route_info(cfg),
             "config": {k: cfg[k] for k in SAFE_CONFIG_KEYS if cfg.get(k)},
@@ -876,6 +891,7 @@ pre{white-space:pre-wrap;word-break:break-word;font-size:.8rem;max-height:22rem;
 <h2>Status</h2><div class="card kv" id="status">loading...</div>
 <h2>Stats for nerds (last poll)</h2><div class="card kv" id="stats">loading...</div>
 <h2>Pending queue</h2><div class="card" id="pending">loading...</div>
+<h2>Outbox (Extracts ledger)</h2><div class="card" id="outbox">loading...</div>
 <h2>Planners</h2><div class="card" id="planners">loading...</div>
 <h2>Routes</h2><div class="card">
 <label style="display:flex;gap:.6rem;align-items:center;font-size:1rem;padding:.4rem 0">
@@ -976,7 +992,7 @@ async function refresh(){
   $('version').textContent='v'+(s.version||'');
   const rows=[['Git',(s.git_branch||'?')+' '+(s.git_head||'')+(s.git_dirty?' (dirty)':'')],
     ['Timer',s.timer_active],['Next',s.timer_next||'-'],
-    ['Days tracked',s.days_tracked],['Outbox objects',s.outbox_objects],
+    ['Days tracked',s.days_tracked],['Outbox entries',s.outbox_objects],
     ['Output',s.output_path||'-']];
   $('status').innerHTML=rows.map(r=>`<b>${esc(r[0])}</b><span>${esc(r[1])}</span>`).join('');
   renderStats(s.last_run_stats);
@@ -985,6 +1001,11 @@ async function refresh(){
     Object.entries(p.queues).filter(([,q])=>q.count)
       .map(([n,q])=>`<div class="bad">${esc(n)}: ${q.count}</div>`+
         `<pre>${esc(JSON.stringify(q.items,null,1))}</pre>`).join('');
+  const ob=s.outbox_items||[];
+  $('outbox').innerHTML=ob.length===0?'<span class="good">empty - everything delivered and cleared</span>':
+    ob.map(e=>`<div><b>${esc(e.key)}</b> - ${esc(e.reason)}`+
+      (e.age_seconds!=null?' <span class="muted">('+(e.age_seconds<3600?Math.round(e.age_seconds/60)+' min':(e.age_seconds/3600).toFixed(1)+' h')+' old)</span>':' <span class="muted">(age unknown, pre-timestamp entry)</span>')+
+      `<div class="muted">${esc((e.files||[]).join(', ')||'no files')}</div></div>`).join('');
   $('planners').innerHTML=((s.planner_details&&s.planner_details.length)
     ?s.planner_details.map(d=>`<div>${esc(d.path)} - `+
       (d.ignored_reason?`<span class="bad">ignored: ${esc(d.ignored_reason)}</span>`

@@ -302,6 +302,26 @@ def cluster_lines(rects: list[pymupdf.Rect]) -> list[_Line]:
         else:
             best.rects.append(r)
     lines.sort(key=lambda line: line.core_center_y)
+    # Merge fragments of one text line split by ascender/x-height
+    # centre jitter (Jan 18: 4 written lines became 10 OCR
+    # fragments, out of order). Two clusters whose core centres
+    # sit much closer than a line height are one line; genuinely
+    # distinct tall lines sit ~24-28 pt apart at 36-44 pt stroke
+    # height (ratio >= ~0.6), fragments sit at ratio < ~0.45.
+    merged: list[_Line] = []
+    for line in lines:
+        if merged:
+            prev = merged[-1]
+            gap = line.core_center_y - prev.core_center_y
+            scale = max(prev.typical_height, line.typical_height)
+            x_overlap = min(prev.rect.x1, line.rect.x1) \
+                - max(prev.rect.x0, line.rect.x0)
+            if gap < 0.45 * scale and x_overlap > -20:
+                prev.rects.extend(line.rects)
+                prev.underline = prev.underline or line.underline
+                continue
+        merged.append(line)
+    lines = merged
     for u in underlines:
         # Heading underline sits just below its text line, spanning
         # it. Descenders may cross it, so a small negative gap
@@ -314,6 +334,115 @@ def cluster_lines(rects: list[pymupdf.Rect]) -> list[_Line]:
         if above:
             max(above, key=lambda line: line.core_band[1]).underline = True
     return lines
+
+
+# Long-line chunking: TrOCR resizes every crop to 384x384, so a
+# full-width notes line (~265 pt wide, ~30 pt tall, aspect ~9:1)
+# is squashed ~9x horizontally -- Jan 18 notes came back as dash
+# garbage and fragments. Split such lines at word gaps into
+# sub-crops of aspect <= ~5:1 and stitch the readings in order.
+# Breaks land in whitespace between word clusters, never through
+# a word, so no overlap/dedupe stitching is needed.
+LONG_LINE_MIN_WIDTH = 190.0   # pt; shorter lines OCR whole
+LONG_LINE_MAX_ASPECT = 6.0    # width/height above this chunks
+CHUNK_MAX_ASPECT = 5.0        # target aspect per sub-crop
+
+
+def _word_clusters(rects: list[pymupdf.Rect]) -> list[list[pymupdf.Rect]]:
+    """Group stroke rects into words by horizontal gaps.
+
+    Letters inside a word touch/overlap in x (cursive) or sit a
+    few pt apart (print); word gaps are wider. Threshold scales
+    a little with stroke height but stays well under a word gap.
+    """
+    ordered = sorted(rects, key=lambda r: (r.x0, r.y0))
+    clusters: list[list[pymupdf.Rect]] = []
+    max_x1 = None
+    for r in ordered:
+        gap = r.x0 - max_x1 if max_x1 is not None else 0.0
+        if clusters and gap > max(5.0, 0.22 * r.height):
+            clusters.append([r])
+            max_x1 = r.x1
+        elif clusters:
+            clusters[-1].append(r)
+            max_x1 = max(max_x1, r.x1)
+        else:
+            clusters.append([r])
+            max_x1 = r.x1
+    return clusters
+
+
+def chunk_long_line(
+    rects: list[pymupdf.Rect], crop: pymupdf.Rect,
+) -> list[tuple[pymupdf.Rect, list[pymupdf.Rect]]]:
+    """(crop, rects) chunks for one line; [(crop, rects)] if short.
+
+    Words are packed left to right into chunks no wider than
+    CHUNK_MAX_ASPECT * line height (and at least ~90 pt, so a
+    single long word is never split). Chunk crop y-bounds are
+    the whole line's, so ascenders/descenders stay intact.
+    """
+    if crop.width <= LONG_LINE_MIN_WIDTH \
+            or crop.width <= LONG_LINE_MAX_ASPECT * crop.height:
+        return [(crop, rects)]
+    target = max(90.0, CHUNK_MAX_ASPECT * crop.height)
+    chunks: list[list[pymupdf.Rect]] = []
+    current: list[pymupdf.Rect] = []
+    current_x0 = None
+    for word in _word_clusters(rects):
+        wx0 = min(r.x0 for r in word)
+        wx1 = max(r.x1 for r in word)
+        if current and wx1 - current_x0 > target:
+            chunks.append(current)
+            current, current_x0 = [], None
+        if not current:
+            current_x0 = wx0
+        current.extend(word)
+    if current:
+        chunks.append(current)
+    if len(chunks) <= 1:
+        return [(crop, rects)]
+    out = []
+    for chunk in chunks:
+        x0 = min(r.x0 for r in chunk) - 3
+        x1 = max(r.x1 for r in chunk) + 3
+        out.append((pymupdf.Rect(x0, crop.y0, x1, crop.y1), chunk))
+    return out
+
+
+def _ocr_line(page, crop, text_rects, ocr_fn):
+    """OCR one line, chunking long lines; stitched OcrResult-like.
+
+    Returns (text, confidence, alternatives, tokens, weakest).
+    Confidence is the minimum chunk confidence (the line is only
+    as trustworthy as its worst chunk); alternatives/tokens come
+    from the weakest chunk, labelled by that chunk's reading.
+    """
+    chunks = chunk_long_line(text_rects, crop)
+    if len(chunks) == 1:
+        res = ocr_rect_result(page, crop, ocr_fn=ocr_fn, only=text_rects)
+        if res is None:
+            return None, None, [], [], None
+        return res.text, res.confidence, res.alternatives, \
+            res.tokens, res.weakest_token
+    texts, confs, weakest_res = [], [], None
+    for chunk_crop, chunk_rects in chunks:
+        res = ocr_rect_result(page, chunk_crop, ocr_fn=ocr_fn,
+                              only=chunk_rects)
+        if res is None or not res.text:
+            continue
+        texts.append(res.text.strip())
+        if res.confidence is not None:
+            confs.append(res.confidence)
+            if weakest_res is None \
+                    or res.confidence < weakest_res.confidence:
+                weakest_res = res
+    if not texts:
+        return None, None, [], [], None
+    return (" ".join(texts), min(confs) if confs else None,
+            weakest_res.alternatives if weakest_res else [],
+            weakest_res.tokens if weakest_res else [],
+            weakest_res.weakest_token if weakest_res else None)
 
 
 _NUMBERED = re.compile(r"^(\d{1,3})[.)]\s+(.*)$")
@@ -367,14 +496,12 @@ def structure_lines(
         # only=this line's strokes: tall lines overlap vertically,
         # intersecting-stroke rendering would include fragments of
         # neighbouring lines (and the bullet/underline) in the crop.
-        res = ocr_rect_result(page, crop, ocr_fn=ocr_fn, only=text_rects)
-        text = res.text if res else None
+        # Long lines chunk at word gaps (384x384 squash, see
+        # chunk_long_line) and stitch back in reading order.
+        text, conf, alts, toks, weak = _ocr_line(
+            page, crop, text_rects, ocr_fn)
         if not text:
             continue
-        conf = res.confidence if res else None
-        alts = res.alternatives if res else []
-        toks = res.tokens if res else []
-        weak = res.weakest_token if res else None
         level = min(MAX_LEVEL, sum(1 for c in columns if start - c > 10))
         if use_markers:
             while True:
@@ -472,6 +599,48 @@ def notes_markdown(
             if line.confidence is not None or line.weakest_token:
                 reports.append({
                     "context": "notes", "text": line.text,
+                    "confidence": line.confidence,
+                    "alternatives": line.alternatives,
+                    "tokens": line.tokens,
+                    "weakest_token": line.weakest_token,
+                    "low_confidence": is_low_confidence(
+                        line.confidence, line.weakest_token)})
+    return render_markdown(lines), render_html(lines)
+
+
+def reflect_markdown(
+    page: pymupdf.Page,
+    ocr_fn: OcrFn | None = None,
+    reports: list | None = None,
+) -> tuple[str, str]:
+    """(markdown, html) OCR of a reflect page; ("","") if none.
+
+    Reflect ink was previously not OCR'd at all (Jan 18 reflect
+    lines simply absent from the email). It is OCR'd as its own
+    section, never merged into notes: routing differs (reflect
+    never goes to work unless circled-X is on the reflect page
+    itself), so the caller/email layer gates it separately.
+    Printed section headings are not ink and do not appear; lines
+    come back in reading order. OCR+X exclusion applies here too.
+    """
+    if ocr_fn is None and ocr_disabled():
+        return "", ""
+    # Whole page below the date header, right of the month tabs.
+    rect = pymupdf.Rect(30, 45, page.rect.x1 - 4, page.rect.y1 - 4)
+    if ocr_excluded(page, rect):
+        return "", ""
+    try:
+        lines = structure_lines(page, rect, ocr_fn=ocr_fn)
+    except Exception:  # OCR is best-effort, never crash the poll
+        return "", ""
+    if not lines:
+        return "", ""
+    if reports is not None:
+        from .ocr import is_low_confidence
+        for line in lines:
+            if line.confidence is not None or line.weakest_token:
+                reports.append({
+                    "context": "reflect", "text": line.text,
                     "confidence": line.confidence,
                     "alternatives": line.alternatives,
                     "tokens": line.tokens,

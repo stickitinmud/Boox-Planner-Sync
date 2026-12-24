@@ -126,6 +126,10 @@ class DayResult:
     # Notes-section OCR as Markdown + HTML (notes_ocr.py); email body.
     notes_markdown: str = ""
     notes_html: str = ""
+    # Reflect-page OCR, kept separate from notes: routing differs
+    # (reflect never to work without circled-X on the reflect page).
+    reflect_markdown: str = ""
+    reflect_html: str = ""
     # Recognition reports (report-only): email glyph sightings,
     # per-checkbox evaluation (printed/hand-drawn), OCR addresses.
     envelope_reports: list[dict] = field(default_factory=list)
@@ -1139,6 +1143,7 @@ def process(
             # a failed run.
             ocr_lines: list[str] = []
             notes_md = notes_html = ""
+            reflect_md = reflect_html = ""
             ocr_path: Path | None = None
             glyph_records: list[dict] = []
             envelope_reports: list[dict] = []
@@ -1284,6 +1289,19 @@ def process(
                         notes_md, notes_html = _notes_md(
                             page, derive_zones(page, "day"),
                             ocr_fn=notes_ocr_fn, reports=ocr_reports)
+                        # Reflect page OCR as its own section (never
+                        # merged into notes; email gates it by route).
+                        from .notes_ocr import reflect_markdown as _refl_md
+                        for _rp in include:
+                            if _rp.kind in ("reflect", "journal"):
+                                _rmd, _rhtml = _refl_md(
+                                    doc[_rp.page], ocr_fn=notes_ocr_fn,
+                                    reports=ocr_reports)
+                                if _rmd:
+                                    reflect_md = (
+                                        reflect_md + "\n" + _rmd
+                                    ).strip()
+                                    reflect_html += _rhtml
             # Email addresses from OCR text (report-only, never sent
             # to): two-line wraps joined, domain fuzzy-corrected.
             email_addresses = recognize_addresses(
@@ -1742,6 +1760,8 @@ def process(
                     ocr_lines=ocr_lines,
                     notes_markdown=notes_md,
                     notes_html=notes_html,
+                    reflect_markdown=reflect_md,
+                    reflect_html=reflect_html,
                     envelope_reports=envelope_reports,
                     resend_reports=resend_reports,
                     checkbox_reports=checkbox_reports,

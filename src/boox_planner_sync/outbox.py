@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import os
 import sys
+from datetime import datetime, timezone
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -206,6 +207,7 @@ def add_entry(
     later re-add, so a notes extract can never become clearable.
     """
     key = str(key)
+    now = datetime.now(timezone.utc).isoformat()
     ledger = _ledger(state, create=True)
     existing = ledger.get(key) if isinstance(ledger.get(key), dict) else {}
     required_list = [_canonical_adapter(a) for a in _as_list(required)]
@@ -222,6 +224,9 @@ def add_entry(
         "required": required_list,
         "delivered": {a: previous.get(a, False) for a in required_list},
         "keep_server": bool(keep_server) or bool(existing.get("keep_server")),
+        # Age in the GUI: first ledgered / last re-emitted.
+        "created_at": existing.get("created_at") or now,
+        "updated_at": now,
     }
     ledger[key] = entry
     return entry
@@ -368,3 +373,88 @@ def remove_entry(state, key: str) -> bool:
         return False
     del ledger[str(key)]
     return True
+
+
+def entry_reason(entry: dict, clear_enabled: bool = True) -> str:
+    """Plain-language why this entry is still in the outbox.
+
+    The GUI count alone ("Outbox objects: 5", never moving) gave
+    Sean no way to tell by-design retention from a stuck queue.
+    """
+    if not isinstance(entry, dict):
+        return "unknown entry"
+    if entry.get("last_error"):
+        return f"clear failed, will retry: {entry['last_error']}"
+    required = [_canonical_adapter(a) for a in _as_list(entry.get("required"))]
+    flags = _delivered_flags(entry)
+    waiting = [a for a in required if not flags.get(a, False)]
+    if entry.get("keep_server"):
+        if waiting:
+            return ("kept on server by design (notes extract); "
+                    f"also waiting on {', '.join(waiting)}")
+        return "kept on server by design (notes extract); delivered"
+    if not required:
+        return ("no delivery adapter was required/configured when "
+                "ledgered; server copy kept (may be the only copy)")
+    if waiting:
+        return f"waiting on {', '.join(waiting)}"
+    if not clear_enabled:
+        return "delivered; clearing disabled (BPS_OUTBOX_CLEAR=off)"
+    return "delivered; clears next poll"
+
+
+def retireable_entries(state) -> list[dict]:
+    """Delivered keep_server entries: drop ledger, keep files.
+
+    Notes extracts stay on the server by design, but their ledger
+    entries used to accumulate forever, so the GUI outbox count
+    never moved and looked stuck. Once delivered, the ledger
+    entry has done its job; a re-emit re-ledgers it.
+    """
+    out = []
+    for key in sorted(_ledger(state), key=str):
+        entry = _ledger(state)[key]
+        if not isinstance(entry, dict) or not entry.get("keep_server"):
+            continue
+        required = [_canonical_adapter(a)
+                    for a in _as_list(entry.get("required"))]
+        flags = _delivered_flags(entry)
+        if required and all(flags.get(a, False) for a in required):
+            out.append(entry)
+    return out
+
+
+def describe_entries(state, clear_enabled: bool = True,
+                     now: datetime | None = None) -> list[dict]:
+    """GUI-safe per-entry view: key, reason, age, adapters.
+
+    No local paths, no file contents; server file names only.
+    """
+    now = now or datetime.now(timezone.utc)
+    out = []
+    for key in sorted(_ledger(state), key=str):
+        entry = _ledger(state)[key]
+        if not isinstance(entry, dict):
+            continue
+        created = entry.get("created_at")
+        age = None
+        if created:
+            try:
+                age = max(0.0, (now - datetime.fromisoformat(
+                    str(created))).total_seconds())
+            except ValueError:
+                age = None
+        out.append({
+            "key": str(key),
+            "files": [str(f) for f in _as_list(entry.get("files"))],
+            "routes": _as_list(entry.get("routes")),
+            "required": [_canonical_adapter(a)
+                         for a in _as_list(entry.get("required"))],
+            "delivered": _delivered_flags(entry),
+            "keep_server": bool(entry.get("keep_server")),
+            "created_at": created,
+            "updated_at": entry.get("updated_at"),
+            "age_seconds": age,
+            "reason": entry_reason(entry, clear_enabled),
+        })
+    return out

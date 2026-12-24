@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- **Long notes lines chunk at word gaps; reflect OCR; outbox
+  reasons.** Jan 18 (2026-12-24 22:12 email, extract cross-
+  referenced visually): 4 full-width notes lines (~265x30 pt,
+  aspect ~9:1) OCR'd as dash garbage and 10 fragments out of
+  order, and the 3 reflect lines were absent (reflect ink was
+  not OCR'd at all). TrOCR resizes every crop to 384x384, so
+  full-width lines squash ~9x horizontally. Lines wider than
+  190 pt at aspect >6 now split at word gaps into sub-crops of
+  aspect <=~5 and stitch in reading order; fragment clusters
+  from ascender/x-height centre jitter merge back into one
+  line. Reflect pages OCR as their own "Reflect (OCR)" email
+  section, gated stricter than notes (personal copy only, not
+  work_only-redirected; work copy only when reflect is in
+  work_kinds). Outbox: the GUI count was ledger entries, and
+  delivered keep-server (notes) entries accumulated forever,
+  so it sat at 5 looking stuck. Delivered keep-server entries
+  now retire from the ledger (files stay), entries ledgered
+  with no required adapter recompute required adapters once
+  configured, delete failures keep the entry with the error,
+  and the GUI lists each entry with plain reason + age.
+  Synthetic geometry tests only; real-ink verification pending
+  Pull+Poll and a full-width notes retest.
+
 - **Per-poll OCR crop cache + unchanged-task sync skip.**
   Klopper 2026-12-24 21:49: one touched page (2027-01-18),
   1 day, outbox cleared, service consumed 7m48s CPU, while

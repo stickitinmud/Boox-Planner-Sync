@@ -328,4 +328,7 @@ def test_poller_clears_delivered_keeps_failed_and_notes(tmp_path):
     poller = Poller(config, state, tmp_path, client=FakeDav(), sleep=lambda s: None)
     assert poller._clear_outbox() == 1
     assert FakeDav.deleted == ["Planner/Extracts/ics/2027-01-10.ics"]
-    assert set(state.data["outbox"]) == {"2027-01-11", "page-5"}
+    # Delivered keep-server entry retires from the ledger (its
+    # file above was NOT deleted); only the undelivered entry
+    # remains, so the GUI count means pending, not stuck-at-N.
+    assert set(state.data["outbox"]) == {"2027-01-11"}

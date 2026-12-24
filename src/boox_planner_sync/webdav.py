@@ -65,6 +65,7 @@ from .outbox import (
     mark_delivered,
     reconcile,
     remove_entry,
+    retireable_entries,
     required_adapters,
 )
 from .pagemap import PAGEMAP_VERSION, PageMapError
@@ -638,6 +639,19 @@ class Poller:
     def _clear_outbox(self) -> int:
         """Delete delivered objects from the WebDAV outbox (+local)."""
         configured = self._configured_adapters()
+        # Entries ledgered when no adapter was configured got
+        # required=[] and could never clear, even after the
+        # adapter was configured later. Recompute from routes
+        # (caldav excluded: its per-day task gate is not known
+        # here, and requiring it could pin a task-free day).
+        for entry in (self.state.data.get("outbox") or {}).values():
+            if isinstance(entry, dict) and not entry.get("required") \
+                    and entry.get("routes"):
+                recomputed = required_adapters(
+                    entry["routes"],
+                    {k: v for k, v in configured.items() if k != "caldav"})
+                if recomputed:
+                    entry["required"] = recomputed
         reconcile(
             self.state,
             pending_email=self.state.data.get("pending_deliveries") or []
@@ -655,17 +669,30 @@ class Poller:
         )
         cleared = 0
         for entry in clearable_entries(self.state, self.config.outbox or OutboxConfig()):
+            failed = []
             for rel in entry.get("files", []):
                 try:
                     self.client.delete(f"{self.config.output_path}/{rel}")
                     cleared += 1
                 except Exception as exc:
+                    failed.append(rel)
                     print(f"outbox delete failed for {rel}: {exc}", file=sys.stderr)
+            if failed:
+                # Keep the entry (with the reason visible in the
+                # GUI) instead of silently dropping the ledger
+                # record for files still on the server.
+                entry["last_error"] = f"delete failed: {', '.join(failed)}"
+                continue
+            entry.pop("last_error", None)
             for local in entry.get("local_files", []):
                 try:
                     Path(local).unlink(missing_ok=True)
                 except OSError:
                     pass
+            remove_entry(self.state, entry["key"])
+        # Delivered keep-server (notes) entries: files stay by
+        # design, ledger entry retires so the count means pending.
+        for entry in retireable_entries(self.state):
             remove_entry(self.state, entry["key"])
         if cleared:
             self._status(f"outbox: cleared {cleared} delivered object(s)")

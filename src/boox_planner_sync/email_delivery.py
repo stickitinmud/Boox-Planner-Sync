@@ -675,6 +675,21 @@ def build_message(
                        and not config.email_body_fallback
                        else markdown_to_plain(notes_md))
         body_lines += ["Notes (OCR):", "", plain_notes, ""]
+    # Reflect OCR: separate section, stricter routing than notes.
+    # Personal copy only (and not when work_only redirects that
+    # copy to the work mailbox); work copy only when reflect is
+    # explicitly in work_kinds (circled-X on the reflect page).
+    reflect_md = getattr(day, "reflect_markdown", "") or ""
+    reflect_html = getattr(day, "reflect_html", "") or ""
+    include_reflect = bool(reflect_md) and config.notes_ocr != "off" and (
+        (route == "personal" and not config.work_only)
+        or (route == "work" and "reflect" in kinds))
+    if include_reflect:
+        plain_reflect = (reflect_md
+                         if config.email_format in ("markdown", "both")
+                         and not config.email_body_fallback
+                         else markdown_to_plain(reflect_md))
+        body_lines += ["Reflect (OCR):", "", plain_reflect, ""]
     body_after: list[str] = []
     body_after += recognition_report_lines(day, route)
     if url:
@@ -738,6 +753,10 @@ def build_message(
             html_body += "<h3>Notes (OCR)</h3>" + (
                 notes_html or "<pre>" + _html.escape(
                     markdown_to_plain(notes_md)) + "</pre>")
+        if include_reflect:
+            html_body += "<h3>Reflect (OCR)</h3>" + (
+                reflect_html or "<pre>" + _html.escape(
+                    markdown_to_plain(reflect_md)) + "</pre>")
         if day.ocr_lines:
             pass  # already in body_before
         html_body += "<pre>" + _html.escape(
@@ -991,6 +1010,8 @@ def _pending_record(day: DayResult, extract_base_url=None, route="personal", con
         "ocr_lines": list(day.ocr_lines),
         "notes_markdown": getattr(day, "notes_markdown", "") or "",
         "notes_html": getattr(day, "notes_html", "") or "",
+        "reflect_markdown": getattr(day, "reflect_markdown", "") or "",
+        "reflect_html": getattr(day, "reflect_html", "") or "",
         "envelope_reports": list(getattr(day, "envelope_reports", []) or []),
         "glyph_actions": list(getattr(day, "glyph_actions", []) or []),
         "glyph_tags": dict(getattr(day, "glyph_tags", {}) or {}),
@@ -1037,6 +1058,8 @@ def _day_from_record(record: dict) -> DayResult:
         ocr_lines=record.get("ocr_lines") or [],
         notes_markdown=record.get("notes_markdown") or "",
         notes_html=record.get("notes_html") or "",
+        reflect_markdown=record.get("reflect_markdown") or "",
+        reflect_html=record.get("reflect_html") or "",
         envelope_reports=record.get("envelope_reports") or [],
         glyph_actions=record.get("glyph_actions") or [],
         glyph_tags=record.get("glyph_tags") or {},

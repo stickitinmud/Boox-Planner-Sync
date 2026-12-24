@@ -211,7 +211,19 @@ this at a better handwriting engine). Tesseract is print-OCR and mangles
 cursive; for a local handwriting model, `scripts/trocr_ocr.py` wraps
 TrOCR (`pip install -e ".[trocr]"`, then
 `BPS_OCR_CMD=".venv/bin/python scripts/trocr_ocr.py"`; first run
-downloads the model). OCR is best-effort: a
+downloads the model). The TrOCR model loads **once per poll**, not
+once per crop: a `trocr_ocr.py` command is automatically run as one
+persistent `--serve` subprocess (base64-PNG JSON lines in, JSON
+readings out) for every crop in the poll, then stopped at poll end
+so it does not hold RAM between polls. The first crop still pays
+the model load; later crops pay only generation. Plain-text
+engines (tesseract default) are unchanged -- one-shot per crop, no
+`--serve` ever appended. `BPS_OCR_PERSISTENT=off` forces the old
+one-shot-per-crop behaviour; `=on` appends `--serve` to any engine
+command (it must speak the protocol). If the persistent engine
+dies, times out (`BPS_OCR_TIMEOUT`, default 120s per crop) or
+errors, that crop retries one-shot and persistence stays off for
+the rest of that poll -- no respawn loop. OCR is best-effort: a
 missing/failing engine logs to stderr and the extract/ICS are still
 emitted, just without OCR text. OCR can also be switched off
 entirely with `BPS_OCR=off` (or `BPS_OCR_CMD=off`/`none`): no engine

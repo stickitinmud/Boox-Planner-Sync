@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **TrOCR model loads once per poll, not once per crop.** A
+  `trocr_ocr.py` OCR command now runs as one persistent `--serve`
+  subprocess for the whole poll (NDJSON base64-PNG requests, JSON
+  readings with confidence/alternatives/tokens unchanged), stopped
+  at poll end; previously every crop respawned Python and reloaded
+  the model. Plain-text engines (tesseract) keep one-shot-per-crop
+  exactly. `BPS_OCR_PERSISTENT=auto|on|off` (auto = trocr_ocr.py
+  only), per-crop timeout `BPS_OCR_TIMEOUT` (default 120s); a
+  serve failure/timeout degrades that crop to one-shot and
+  disables persistence for the rest of the poll. Measured with a
+  simulated 0.5s engine load: 10 crops 5.33s one-shot vs 0.53s
+  persistent (spawn count 10 vs 1, unit-tested). Real TrOCR load
+  time on the poller host is **not** measured here (no torch/model
+  in the dev environment) -- first crop per poll still pays it.
+
 - **TrOCR token-level confidence.** `scripts/trocr_ocr.py` now also
   emits the winning beam's per-token probabilities
   (`compute_transition_scores`, normalised) as `tokens`

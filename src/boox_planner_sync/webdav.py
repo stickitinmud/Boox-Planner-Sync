@@ -1248,4 +1248,9 @@ class Poller:
                 self.poll_once()
             except Exception as exc:  # keep polling; state was not advanced
                 self._status(f"poll failed, will retry: {exc}", level="error")
+            finally:
+                # Model-once-per-poll: stop the persistent OCR
+                # engine so it does not hold RAM between polls.
+                from .ocr import close_ocr_engine
+                close_ocr_engine(reset=True)
             self.sleep(self.config.poll_interval)

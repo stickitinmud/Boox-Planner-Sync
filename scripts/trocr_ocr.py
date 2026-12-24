@@ -22,13 +22,17 @@ Hugging Face on first run (~1.5 GB with torch) and is cached after.
 Install:  .venv/bin/pip install -e ".[trocr]"
 Use:      BPS_OCR_CMD=".venv/bin/python scripts/trocr_ocr.py"
 
-Note: the model loads per invocation, so each block costs a few
-seconds of startup. Fine for a poller; a persistent server can come
-later if it ever matters.
+Serve mode (``--serve``): the model loads ONCE, then each stdin
+line is one JSON request {"png_b64": "..."} and each stdout line
+one JSON reading (same shape as one-shot). boox-planner-sync uses
+this automatically for trocr_ocr.py commands, so a poll with N
+crops pays one model load, not N. One-shot mode (PNG on stdin) is
+unchanged. BPS_TROCR_PLAIN only affects one-shot output.
 """
 
 from __future__ import annotations
 
+import base64
 import io
 import json
 import math
@@ -98,61 +102,108 @@ def _winning_tokens(model, processor, out):
         return [], None
 
 
-def main() -> int:
+
+class _Engine:
+    """TrOCR model + processor, loaded once, reused per crop."""
+
+    def __init__(self):
+        from transformers import TrOCRProcessor, VisionEncoderDecoderModel
+        model_name = os.environ.get(
+            "BPS_TROCR_MODEL", "microsoft/trocr-base-handwritten")
+        self.processor = TrOCRProcessor.from_pretrained(model_name)
+        self.model = VisionEncoderDecoderModel.from_pretrained(model_name)
+
+    def recognize(self, data: bytes) -> dict:
+        from PIL import Image
+        image = Image.open(io.BytesIO(data)).convert("RGB")
+        processor, model = self.processor, self.model
+        pixel_values = processor(images=image, return_tensors="pt").pixel_values
+        beams = max(1, int(os.environ.get("BPS_TROCR_BEAMS") or 4))
+        tokens, weakest = [], None
+        try:
+            out = model.generate(
+                pixel_values, max_new_tokens=64, num_beams=beams,
+                num_return_sequences=min(3, beams),
+                output_scores=True, return_dict_in_generate=True)
+            texts = processor.batch_decode(out.sequences,
+                                           skip_special_tokens=True)
+            scores = getattr(out, "sequences_scores", None)
+            confs = ([max(0.0, min(1.0, math.exp(float(x))))
+                      for x in scores] if scores is not None
+                     else [None] * len(texts))
+            tokens, weakest = _winning_tokens(model, processor, out)
+        except Exception:
+            # Older transformers / model without beam scores: plain path.
+            generated = model.generate(pixel_values, max_new_tokens=64)
+            texts = processor.batch_decode(generated,
+                                           skip_special_tokens=True)
+            confs = [None] * len(texts)
+        readings = [(" ".join(t.split()), c)
+                    for t, c in zip(texts, confs) if t.split()]
+        if not texts or not texts[0].split():
+            tokens, weakest = [], None
+        if not readings:
+            return {"text": "", "confidence": None, "alternatives": [],
+                    "tokens": [], "weakest_token": None}
+        return {"text": readings[0][0], "confidence": readings[0][1],
+                "alternatives": [{"text": t, "confidence": c}
+                                 for t, c in readings[1:]],
+                "tokens": tokens, "weakest_token": weakest}
+
+
+def _load_engine():
+    try:
+        return _Engine()
+    except ImportError as exc:
+        print(f"trocr_ocr: missing dependency: {exc}", file=sys.stderr)
+        print('install with: .venv/bin/pip install -e ".[trocr]"',
+              file=sys.stderr)
+        return None
+
+
+def serve() -> int:
+    """Persistent mode: model once, NDJSON base64-PNG requests.
+
+    One response line per request line, flushed. A bad request or
+    a failed crop answers {"error": ...} and the server stays up;
+    EOF on stdin (parent closed the poll) exits cleanly.
+    """
+    engine = _load_engine()
+    if engine is None:
+        return 1
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            request = json.loads(line)
+            data = base64.b64decode(request["png_b64"])
+            if not data:
+                raise ValueError("empty png")
+            result = engine.recognize(data)
+        except Exception as exc:
+            result = {"error": f"{type(exc).__name__}: {exc}"}
+        sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
+        sys.stdout.flush()
+    return 0
+
+
+def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if "--serve" in argv:
+        return serve()
     data = sys.stdin.buffer.read()
     if not data:
         return 1
-    try:
-        from PIL import Image
-        from transformers import TrOCRProcessor, VisionEncoderDecoderModel
-    except ImportError as exc:
-        print(f"trocr_ocr: missing dependency: {exc}", file=sys.stderr)
-        print('install with: .venv/bin/pip install -e ".[trocr]"', file=sys.stderr)
+    engine = _load_engine()
+    if engine is None:
         return 1
-
-    model_name = os.environ.get("BPS_TROCR_MODEL", "microsoft/trocr-base-handwritten")
-    image = Image.open(io.BytesIO(data)).convert("RGB")
-    processor = TrOCRProcessor.from_pretrained(model_name)
-    model = VisionEncoderDecoderModel.from_pretrained(model_name)
-    pixel_values = processor(images=image, return_tensors="pt").pixel_values
-    beams = max(1, int(os.environ.get("BPS_TROCR_BEAMS") or 4))
-    tokens, weakest = [], None
-    try:
-        out = model.generate(
-            pixel_values, max_new_tokens=64, num_beams=beams,
-            num_return_sequences=min(3, beams),
-            output_scores=True, return_dict_in_generate=True)
-        texts = processor.batch_decode(out.sequences,
-                                       skip_special_tokens=True)
-        scores = getattr(out, "sequences_scores", None)
-        confs = ([max(0.0, min(1.0, math.exp(float(x))))
-                  for x in scores] if scores is not None
-                 else [None] * len(texts))
-        tokens, weakest = _winning_tokens(model, processor, out)
-    except Exception:
-        # Older transformers / model without beam scores: plain path.
-        generated = model.generate(pixel_values, max_new_tokens=64)
-        texts = processor.batch_decode(generated,
-                                       skip_special_tokens=True)
-        confs = [None] * len(texts)
-    readings = [(" ".join(t.split()), c)
-                for t, c in zip(texts, confs) if t.split()]
-    if not texts or not texts[0].split():
-        tokens, weakest = [], None
-    if not readings:
-        print(json.dumps({"text": "", "confidence": None,
-                          "alternatives": [], "tokens": [],
-                          "weakest_token": None}))
+    result = engine.recognize(data)
+    if os.environ.get("BPS_TROCR_PLAIN") in ("1", "on", "true") \
+            and result["text"]:
+        print(result["text"])
         return 0
-    if os.environ.get("BPS_TROCR_PLAIN") in ("1", "on", "true"):
-        print(readings[0][0])
-        return 0
-    print(json.dumps({
-        "text": readings[0][0], "confidence": readings[0][1],
-        "alternatives": [{"text": t, "confidence": c}
-                         for t, c in readings[1:]],
-        "tokens": tokens, "weakest_token": weakest,
-    }, ensure_ascii=False))
+    print(json.dumps(result, ensure_ascii=False))
     return 0
 
 

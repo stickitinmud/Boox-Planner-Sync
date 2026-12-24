@@ -5,7 +5,12 @@ the left margin) are OCR'd; a row without the glyph is never sent to
 the OCR engine. The engine is an external command (``BPS_OCR_CMD``,
 default ``tesseract stdin stdout --psm 8``) receiving a 300 dpi PNG
 crop on stdin and printing text on stdout, so a better handwriting
-engine can be swapped in without code changes. OCR is best-effort:
+engine can be swapped in without code changes. Engines that speak
+the serve protocol (scripts/trocr_ocr.py --serve: one base64-PNG
+JSON line in, one JSON reading line out) are kept as ONE persistent
+subprocess for the whole poll, so the TrOCR model loads once per
+poll instead of once per crop; plain-text engines (tesseract) keep
+the one-shot-per-crop path unchanged. OCR is best-effort:
 a missing/failing command logs to stderr and yields None, never
 crashing the pipeline -- the handwriting extract is still emitted.
 
@@ -17,11 +22,16 @@ generic titles where OCR would have supplied one.
 
 from __future__ import annotations
 
+import atexit
+import base64
 import json
 import os
+import select
 import shlex
 import subprocess
 import sys
+import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -273,6 +283,168 @@ class OcrEntry:
         return f"{self.row.display} {self.text}"
 
 
+
+def _ocr_timeout() -> float:
+    try:
+        return max(1.0, float(os.environ.get("BPS_OCR_TIMEOUT") or 120))
+    except ValueError:
+        return 120.0
+
+
+def _serve_argv(argv: list) -> list | None:
+    """Serve-mode argv for *argv*, or None to stay one-shot.
+
+    BPS_OCR_PERSISTENT: auto (default) = persistent only when the
+    command runs trocr_ocr.py, the engine that speaks the serve
+    protocol; on = append --serve to any command (it must speak
+    the protocol); off = always one-shot per crop. Plain-text
+    engines such as tesseract therefore never see --serve in auto.
+    """
+    mode = (os.environ.get("BPS_OCR_PERSISTENT") or "auto").strip().lower()
+    if mode in OCR_OFF_VALUES:
+        return None
+    if "--serve" in argv:
+        return argv
+    if mode in OCR_ON_VALUES:
+        return argv + ["--serve"]
+    if any(os.path.basename(a) == "trocr_ocr.py" for a in argv):
+        return argv + ["--serve"]
+    return None
+
+
+class _PersistentEngine:
+    """One serve-protocol OCR subprocess, reused for every crop.
+
+    The model (TrOCR) loads on the first request and stays loaded
+    for the process/poll; each later crop pays only generation.
+    Requests are serialised with a lock. Any failure -- spawn,
+    EOF, timeout, bad JSON, engine-reported error -- kills the
+    subprocess and raises, so the caller can degrade to the
+    one-shot path for that crop.
+    """
+
+    def __init__(self, argv: list):
+        self.argv = argv
+        self.proc = None
+        self._buf = b""
+        self._lock = threading.Lock()
+        self.requests = 0
+
+    def _spawn(self):
+        self.proc = subprocess.Popen(
+            self.argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=None, bufsize=0)  # stderr inherited: logs visible
+        self._buf = b""
+
+    def close(self):
+        proc, self.proc = self.proc, None
+        if proc is None:
+            return
+        try:
+            if proc.stdin:
+                proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            proc.kill()
+            try:
+                proc.wait(timeout=5)
+            except Exception:
+                pass
+
+    def _readline(self, timeout: float) -> bytes:
+        deadline = time.monotonic() + timeout
+        fd = self.proc.stdout.fileno()
+        while b"\n" not in self._buf:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(
+                    f"OCR engine {self.argv[0]!r} timed out "
+                    f"after {timeout:.0f}s")
+            ready, _, _ = select.select([fd], [], [], remaining)
+            if not ready:
+                continue
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                raise EOFError(
+                    f"OCR engine {self.argv[0]!r} exited "
+                    f"(code {self.proc.poll()})")
+            self._buf += chunk
+        line, self._buf = self._buf.split(b"\n", 1)
+        return line
+
+    def recognize(self, png: bytes) -> OcrResult:
+        with self._lock:
+            try:
+                if self.proc is None or self.proc.poll() is not None:
+                    self._spawn()
+                request = json.dumps(
+                    {"png_b64": base64.b64encode(png).decode()}) + "\n"
+                self.proc.stdin.write(request.encode())
+                self.proc.stdin.flush()
+                line = self._readline(_ocr_timeout())
+                data = json.loads(line.decode(errors="replace"))
+                if not isinstance(data, dict) or data.get("error"):
+                    raise ValueError(
+                        f"OCR engine error: {data.get('error') if isinstance(data, dict) else line[:200]!r}")
+                self.requests += 1
+                return parse_engine_output(data)
+            except Exception:
+                self.close()
+                raise
+
+
+_engine: _PersistentEngine | None = None
+_engine_key: tuple | None = None
+_engine_broken: set = set()
+
+
+def close_ocr_engine(reset: bool = False) -> None:
+    """Stop the persistent OCR subprocess (end of poll/process).
+
+    reset=True (end of poll) also forgets serve failures, so the
+    next poll retries persistence instead of staying one-shot for
+    the life of a long-running poll loop.
+    """
+    global _engine, _engine_key
+    if _engine is not None:
+        _engine.close()
+    _engine, _engine_key = None, None
+    if reset:
+        _engine_broken.clear()
+
+
+atexit.register(close_ocr_engine)
+
+
+def _persistent_result(png: bytes, argv: list) -> OcrResult | None:
+    """Serve-protocol result, or None to fall back to one-shot.
+
+    A serve failure disables persistence for that command for the
+    rest of the process (no respawn loop); the crop itself is
+    retried one-shot by the caller, preserving old behaviour.
+    """
+    global _engine, _engine_key
+    serve = _serve_argv(argv)
+    if serve is None or tuple(serve) in _engine_broken:
+        return None
+    key = tuple(serve)
+    if _engine is None or _engine_key != key:
+        close_ocr_engine()
+        _engine, _engine_key = _PersistentEngine(serve), key
+    try:
+        return _engine.recognize(png)
+    except Exception as exc:
+        print(f"boox-planner-sync: persistent OCR engine failed "
+              f"({exc}); falling back to one-shot per crop",
+              file=sys.stderr)
+        _engine_broken.add(key)
+        close_ocr_engine()
+        return None
+
+
 def default_ocr(png: bytes, cmd: str | None = None, force: bool = False) -> str | None:
     result = default_ocr_result(png, cmd=cmd, force=force)
     return result.text if result else None
@@ -283,7 +455,9 @@ def default_ocr_result(png: bytes, cmd: str | None = None,
     """Run the configured OCR command over *png*; None on any failure.
 
     Returns None without invoking anything when OCR is switched off
-    (BPS_OCR=off or BPS_OCR_CMD=off/none).
+    (BPS_OCR=off or BPS_OCR_CMD=off/none). Serve-protocol engines
+    (trocr_ocr.py) run as one persistent subprocess per poll --
+    model loaded once; other engines are one-shot per crop.
     """
     if ocr_disabled(cmd=cmd) and not force:
         return None
@@ -298,8 +472,12 @@ def default_ocr_result(png: bytes, cmd: str | None = None,
     if not argv:
         print("boox-planner-sync: empty BPS_OCR_CMD", file=sys.stderr)
         return None
+    persistent = _persistent_result(png, argv)
+    if persistent is not None:
+        return persistent
     try:
-        proc = subprocess.run(argv, input=png, capture_output=True, timeout=120)
+        proc = subprocess.run(argv, input=png, capture_output=True,
+                              timeout=_ocr_timeout())
     except (OSError, subprocess.TimeoutExpired) as exc:
         print(
             f"boox-planner-sync: OCR command {argv[0]!r} unavailable: {exc}",

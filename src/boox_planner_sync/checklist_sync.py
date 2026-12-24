@@ -30,6 +30,11 @@ from .tasklist import donelog_line, fuzzy_title_match, render_mirror, task_recor
 from .zones import derive_zones
 
 UTC = timezone.utc
+# Bump when sync/heal logic changes in a way that must re-run
+# once even on a no-change poll (Pull+Poll with no new ink):
+# duplicate suppression + whitespace-insensitive Google healing
+# (2026-12-24). The poller stores it in checklist state.
+CHECKLIST_HEAL_VERSION = 1
 _GENERIC_TITLE = re.compile(r"^Planner task \d{4}-\d{2}-\d{2} item \d+$")
 
 
@@ -85,7 +90,7 @@ def read_planner_checklist(doc, config: ChecklistConfig, ocr_fn=None,
             st = states[slot.task_uid]
             if st == "empty":
                 continue
-            leading, union = leading_plus_or_t(slot, rects)
+            leading, union = leading_plus_or_t(slot, rects, lines)
             exclude = slot.checkbox
             if union is not None:
                 exclude = pymupdf.Rect(
@@ -216,8 +221,19 @@ def apply_observations(state, observations, config, google_titles=(),
             if force:
                 existing["force_add"] = True
             # Heal a legacy generic title once OCR reads the row.
+            # Also heal targeted misreads without title churn: a
+            # whitespace/punctuation variant of the same title
+            # ("1 23" -> "123", "t 123 ." -> "t 123"), or a leading
+            # plus/t now detected beside the box that OCR first
+            # read as a digit ("4 123" -> "+123", 2026-12-24).
+            # A genuinely different OCR reading does not rename.
             if ocr_text and (existing.get("title_source") == "generic-fallback"
-                             or _GENERIC_TITLE.match(existing.get("title") or "")):
+                             or _GENERIC_TITLE.match(existing.get("title") or "")
+                             or (existing.get("title_source") in (None, "ocr")
+                                 and (normalize_task_title(ocr_text)
+                                      == normalize_task_title(
+                                          existing.get("title"))
+                                      or obs.get("leading") in ("plus", "t")))):
                 existing["title"] = ocr_text.strip()
                 existing["title_source"] = "ocr"
                 existing["ocr_text"] = ocr_text
@@ -232,11 +248,49 @@ def apply_observations(state, observations, config, google_titles=(),
     return summary
 
 
+def duplicate_suppressed_uids(tasks) -> dict:
+    """{uid: keeper_uid} for plain open tasks that duplicate an
+    earlier plain open task, whitespace-insensitively, any date.
+
+    Creation-time suppression cannot catch tasks already in state
+    from before it existed (2026-12-24 screenshot: "1 23" Jan 15
+    and Jan 16 alongside "123" Jan 14 -- pre-Pull polls created
+    them, then every sync re-upserted them forever). Keeper is
+    the earliest provenance date, then first-seen. Force-add
+    (plus on checkbox) tasks are deliberate duplicates: never
+    suppressed, and they do not make the plain original a
+    duplicate."""
+    keepers: dict[str, dict] = {}
+    suppressed: dict[str, str] = {}
+    ordered = sorted(
+        tasks,
+        key=lambda t: ((t.get("provenance") or {}).get("date") or "",
+                       t.get("first_seen") or "",
+                       t.get("task_uid") or ""))
+    for task in ordered:
+        if (task.get("deleted") or task.get("cleared")
+                or task.get("state") == "done"
+                or task.get("force_add")
+                or is_generic_task(task)
+                or not (task.get("title") or "").strip()):
+            continue
+        key = normalize_task_title(task.get("title"))
+        if not key:
+            continue
+        keeper = keepers.get(key)
+        if keeper is None:
+            keepers[key] = task
+        elif keeper.get("task_uid") != task.get("task_uid"):
+            suppressed[task["task_uid"]] = keeper["task_uid"]
+    return suppressed
+
+
 def sync_tasks(state, config, caldav_client=None, google_client=None) -> dict:
     """Push non-baseline tasks to CalDAV + Google; read back manual
     completion (OQ-8). Failures recorded, never raise to poller."""
     cs = checklist_state(state)
-    result = {"caldav": 0, "google": 0, "errors": [], "manual_done": 0}
+    result = {"caldav": 0, "google": 0, "errors": [], "manual_done": 0,
+              "suppressed_duplicates": 0}
     google_titles = []
     if google_client is not None:
         try:
@@ -253,9 +307,39 @@ def sync_tasks(state, config, caldav_client=None, google_client=None) -> dict:
     force_keys = {(normalize_task_title(t.get("title")),
                    (t.get("provenance") or {}).get("date"))
                   for t in cs["tasks"].values() if t.get("force_add")}
+    suppressed = duplicate_suppressed_uids(cs["tasks"].values())
     for task in cs["tasks"].values():
         if task.get("baseline") or task.get("deleted") or is_generic_task(task):
             continue  # never (re)deliver unreadable generic titles
+        keeper_uid = suppressed.get(task.get("task_uid"))
+        if keeper_uid:
+            # Plain duplicate of an earlier open task (see
+            # duplicate_suppressed_uids): stop delivering it and
+            # delete its Google copy when it has its own -- never
+            # the keeper's shared/healed id.
+            task["suppressed_duplicate_of"] = keeper_uid
+            result["suppressed_duplicates"] += 1
+            keeper = cs["tasks"].get(keeper_uid) or {}
+            if google_client is not None and \
+                    task.get("google_task_id") != keeper.get("google_task_id"):
+                try:
+                    google_client.delete_checklist_task(
+                        task["task_uid"], title=task.get("title"),
+                        google_task_id=task.get("google_task_id"),
+                        due=(task.get("provenance") or {}).get("date"))
+                    task["google_task_id"] = None
+                except Exception as exc:
+                    result["errors"].append(
+                        f"google delete duplicate {task['task_uid']}: {exc}")
+            if caldav_client is not None and hasattr(
+                    caldav_client, "delete_checklist_task"):
+                try:
+                    caldav_client.delete_checklist_task(task["task_uid"])
+                except Exception as exc:
+                    result["errors"].append(
+                        f"caldav delete duplicate {task['task_uid']}: {exc}")
+            continue
+        task.pop("suppressed_duplicate_of", None)
         # A forced duplicate shares title+due with its original;
         # the original's Google upsert must not heal it away.
         task["_preserve_duplicates"] = (

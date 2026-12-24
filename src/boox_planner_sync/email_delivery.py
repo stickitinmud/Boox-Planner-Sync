@@ -155,6 +155,50 @@ class SmtpConfig:
     # markdown = plain part carries Markdown, no HTML alternative;
     # both = Markdown plain + HTML alternative (previous behaviour).
     email_format: str = "html"
+    # BPS_EMAIL_PLAIN / BPS_EMAIL_HTML (GUI checkboxes, 2026-12-24):
+    # explicit on/off for each body part, overriding the part
+    # selection implied by email_format. None = derive from format
+    # (markdown -> plain only; html/both -> plain + HTML, i.e.
+    # multipart/alternative). Both off IS allowed (Sean,
+    # 2026-12-24): the body then falls back to clean plain text.
+    # Presentation only -- ICS/PDF attachments and Google/CalDAV
+    # task delivery are decoupled from these toggles.
+    _email_plain: bool | None = None
+    _email_html: bool | None = None
+
+    @property
+    def email_plain(self) -> bool:
+        plain, _html = self._parts()
+        return plain
+
+    @email_plain.setter
+    def email_plain(self, value: bool | None) -> None:
+        self._email_plain = value
+
+    @property
+    def email_html(self) -> bool:
+        _plain, html = self._parts()
+        return html
+
+    @email_html.setter
+    def email_html(self, value: bool | None) -> None:
+        self._email_html = value
+
+    @property
+    def email_body_fallback(self) -> bool:
+        """Both parts explicitly off: clean plain-text fallback."""
+        return self._email_plain is False and self._email_html is False
+
+    def _parts(self) -> tuple[bool, bool]:
+        plain = self._email_plain
+        html = self._email_html
+        if plain is None:
+            plain = True  # every format carries a plain part
+        if html is None:
+            html = self.email_format in ("html", "both")
+        if not plain and not html:
+            plain = True  # both-off fallback, see field comment
+        return plain, html
 
     @property
     def implicit_ssl(self) -> bool:
@@ -252,6 +296,8 @@ class SmtpConfig:
             notes_ocr=notes_ocr_mode(env),
             checklist_email=checklist_email_mode(env),
             email_format=email_format_mode(env),
+            _email_plain=_env_bool(env, "BPS_EMAIL_PLAIN"),
+            _email_html=_env_bool(env, "BPS_EMAIL_HTML"),
         )
 
 
@@ -269,6 +315,28 @@ def email_format_mode(env=None) -> str:
     env = _os.environ if env is None else env
     raw = (env.get("BPS_EMAIL_FORMAT") or "html").strip().lower()
     return raw if raw in ("html", "markdown", "both") else "html"
+
+
+def _env_bool(env, name: str) -> bool | None:
+    raw = (env.get(name) or "").strip().lower()
+    if not raw:
+        return None
+    return raw in ("1", "true", "yes", "on")
+
+
+def email_parts_mode(env=None) -> tuple[bool, bool]:
+    """Selected (plain_part, html_part) for an env mapping -- the
+    GUI checkbox state. Both off stays (False, False) here; the
+    message builder falls back to a clean plain-text body."""
+    import os as _os
+    env = _os.environ if env is None else env
+    plain = _env_bool(env, "BPS_EMAIL_PLAIN")
+    html = _env_bool(env, "BPS_EMAIL_HTML")
+    if plain is None:
+        plain = True
+    if html is None:
+        html = email_format_mode(env) in ("html", "both")
+    return plain, html
 
 
 def markdown_to_plain(md: str) -> str:
@@ -416,9 +484,12 @@ def checklist_html(day) -> str:
     for it in items:
         checked = " checked" if it["state"] == "done" else ""
         suffix = " (check unclear)" if it["state"] == "ambiguous" else ""
+        # No <label> wrapper: text inside a label tied to a
+        # disabled checkbox is unselectable in some mail clients
+        # (Sean could not select email text, 2026-12-24).
         lis.append(
-            f'<li><label><input type="checkbox" disabled{checked}> '
-            f'{_html.escape(it["text"])}{suffix}</label></li>')
+            f'<li><input type="checkbox" disabled{checked}> '
+            f'<span>{_html.escape(it["text"])}{suffix}</span></li>')
     return ("<h3>Top Priorities checklist</h3><ul>"
             + "".join(lis) + "</ul>")
 
@@ -599,7 +670,9 @@ def build_message(
     if include_checklist:
         body_lines += checklist_lines(day)
     if include_notes:
-        plain_notes = (notes_md if config.email_format in ("markdown", "both")
+        plain_notes = (notes_md
+                       if config.email_format in ("markdown", "both")
+                       and not config.email_body_fallback
                        else markdown_to_plain(notes_md))
         body_lines += ["Notes (OCR):", "", plain_notes, ""]
     body_after: list[str] = []
@@ -646,10 +719,18 @@ def build_message(
     msg["X-Planner-Route"] = route
     if config.email_folder and not config.work_only:
         msg["X-Planner-Folder"] = config.email_folder
-    msg.set_content("\n".join(body_lines) + "\n")
-    if config.email_format in ("html", "both"):
+    # Body parts per GUI toggles: plain only, HTML only, or both
+    # (multipart/alternative -- clients pick one, usually HTML).
+    html_body = None
+    if config.email_html:
         import html as _html
-        html_body = "<html><body><p>" + _html.escape(
+        # Explicit user-select: some clients otherwise treat the
+        # rendered HTML as unselectable (Sean, 2026-12-24). There
+        # was no user-select:none anywhere; this makes the intent
+        # unambiguous and pairs with dropping the disabled-
+        # checkbox <label> in checklist_html.
+        html_body = ('<html><body style="user-select:text;'
+                     '-webkit-user-select:text"><p>') + _html.escape(
             "\n".join(body_before)).replace("\n", "<br>") + "</p>"
         if include_checklist:
             html_body += checklist_html(day)
@@ -661,7 +742,12 @@ def build_message(
             pass  # already in body_before
         html_body += "<pre>" + _html.escape(
             "\n".join(body_after)) + "</pre></body></html>"
-        msg.add_alternative(html_body, subtype="html")
+    if config.email_plain:
+        msg.set_content("\n".join(body_lines) + "\n")
+        if html_body is not None:
+            msg.add_alternative(html_body, subtype="html")
+    else:
+        msg.set_content(html_body, subtype="html")
 
     ics_text = build_ics(
         d,
@@ -748,10 +834,28 @@ def build_cancellation_message(config: SmtpConfig, day: DayResult, route: str) -
     msg["X-Planner-Cancel"] = "1"
     if config.email_folder and not config.work_only:
         msg["X-Planner-Folder"] = config.email_folder
-    msg.set_content(
+    cancel_text = (
         f"Planner entry for {d.isoformat()} moved off the {route} route; "
         f"this copy is cancelled.\n\n{tag_line(event['uid'])}\n"
     )
+    if config.email_plain:
+        msg.set_content(cancel_text)
+        if config.email_html:
+            import html as _html
+
+            msg.add_alternative(
+                '<html><body style="user-select:text;'
+                '-webkit-user-select:text"><pre>'
+                + _html.escape(cancel_text) + "</pre></body></html>",
+                subtype="html")
+    else:
+        import html as _html
+
+        msg.set_content(
+            '<html><body style="user-select:text;'
+            '-webkit-user-select:text"><pre>'
+            + _html.escape(cancel_text) + "</pre></body></html>",
+            subtype="html")
     ics_text = build_cancel_ics(
         [event],
         day.sequence,

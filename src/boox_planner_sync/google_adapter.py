@@ -422,19 +422,28 @@ class GoogleClient:
         lst=urllib.parse.quote(self.checklist_tasks_list_id(),safe="")
         self._checklist_cache=self._list_tasks(lst)
         return self._checklist_cache
+    @staticmethod
+    def _norm_title(text) -> str:
+        """Whitespace/case-insensitive title key, mirroring
+        checklist.normalize_task_title: "1 23" == "123" ==
+        "1 2 3 " (2026-12-24 screenshot: exact-match here let
+        whitespace variants survive as separate Google tasks
+        and blocked duplicate healing)."""
+        return "".join((text or "").casefold().split()).rstrip(".,;:!?")
+
     def _delete_duplicate_tasks(self, lst, items, keeper, title, due):
-        """Delete exact title+due copies beyond *keeper* so
+        """Delete normalized-title+due copies beyond *keeper* so
         duplicates already in Google heal on next sync."""
         for f in list(items):
             if f is keeper or f.get("id")==keeper.get("id"):
                 continue
-            if (f.get("title") or "").strip()==title and \
+            if self._norm_title(f.get("title"))==self._norm_title(title) and \
                     (not due or (f.get("due") or "")[:10]==due[:10]):
                 self._call("DELETE",
                            f"{TASKS_BASE}/lists/{lst}/tasks/{f['id']}")
                 items.remove(f)
     def _find_task(self, items, title, due, known_id=None, legacy_marker=None):
-        """Hidden dedupe: stored Google id first, then exact
+        """Hidden dedupe: stored Google id first, then normalized
         title+due. Legacy UID-in-notes tasks are adopted (and
         their notes cleared on PATCH) so old flood entries heal
         instead of duplicating. No UID is ever written visibly."""
@@ -445,7 +454,7 @@ class GoogleClient:
             for f in items:
                 if legacy_marker in (f.get("notes") or ""): return f
         for f in items:
-            if (f.get("title") or "").strip()==title and (not due or (f.get("due") or "")[:10]==due[:10]):
+            if self._norm_title(f.get("title"))==self._norm_title(title) and (not due or (f.get("due") or "")[:10]==due[:10]):
                 return f
         return None
     def upsert_checklist_task(self, task) -> str:
@@ -476,10 +485,11 @@ class GoogleClient:
         created=self._call("POST",f"{TASKS_BASE}/lists/{lst}/tasks",body)
         if created.get("id"): items.append({**body,"id":created["id"]})
         return created.get("id","")
-    def delete_checklist_task(self, task_uid, title=None, google_task_id=None) -> bool:
+    def delete_checklist_task(self, task_uid, title=None, google_task_id=None,
+                              due=None) -> bool:
         lst=urllib.parse.quote(self.checklist_tasks_list_id(),safe="")
         items=self.list_checklist_tasks()
-        found=self._find_task(items,title or "",None,google_task_id,
+        found=self._find_task(items,title or "",due,google_task_id,
                               f"UID: {task_uid}")
         if not found: return False
         self._call("DELETE",f"{TASKS_BASE}/lists/{lst}/tasks/{found['id']}")

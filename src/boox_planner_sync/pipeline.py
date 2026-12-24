@@ -1215,7 +1215,7 @@ def process(
                         if _slot is not None:
                             try:
                                 _leading, _union = leading_plus_or_t(
-                                    _slot, _rects)
+                                    _slot, _rects, _lines)
                                 _exclude = _slot.checkbox
                                 if _union is not None:
                                     _exclude = pymupdf.Rect(

@@ -449,7 +449,22 @@ class GraphClient:
         contentBytes; X- headers are preserved. Raises GraphError on
         failure so email delivery queues/retries like SMTP failures.
         """
-        body_part = msg.get_body(preferencelist=("plain",)) if msg.is_multipart() else msg
+        # Graph takes one body: plain when present, else the HTML
+        # part as HTML (GUI email-part toggles can send HTML-only).
+        body_part = None
+        content_type = "Text"
+        if msg.is_multipart():
+            parts = [p for p in msg.walk()
+                     if p.get_content_type() in ("text/plain", "text/html")
+                     and p.get_content_disposition() != "attachment"]
+            body_part = next(
+                (p for p in parts if p.get_content_type() == "text/plain"),
+                parts[0] if parts else None)
+        else:
+            body_part = msg
+        if body_part is not None and \
+                body_part.get_content_type() == "text/html":
+            content_type = "HTML"
         content = ""
         if body_part is not None:
             payload = body_part.get_payload(decode=True)
@@ -477,7 +492,7 @@ class GraphClient:
             )
         message = {
             "subject": msg.get("Subject") or "",
-            "body": {"contentType": "Text", "content": content},
+            "body": {"contentType": content_type, "content": content},
             "toRecipients": recipients,
             "attachments": attachments,
         }

@@ -840,6 +840,45 @@ class Poller:
         merged.days.sort(key=lambda d: d.date)
         return merged
 
+    def _checklist_clients(self):
+        from .caldav_adapter import CaldavClient
+        from .google_adapter import GoogleClient
+
+        google = self.google_client or (
+            GoogleClient(self.config.google)
+            if self.config.google and self.config.google.enabled else None)
+        caldav = self.caldav_client or (
+            CaldavClient(self.config.caldav)
+            if self.config.caldav and self.config.caldav.enabled else None)
+        return google, caldav
+
+    def _checklist_heal(self, pstate) -> None:
+        """One sync-only pass after a heal-logic upgrade, even on
+        a no-change poll: Pull+Poll with no new ink must still
+        heal duplicate Google tasks / suppress plain duplicates
+        (2026-12-24). Gated by CHECKLIST_HEAL_VERSION in state so
+        ordinary no-change polls do no Google/CalDAV work."""
+        from .checklist import ChecklistConfig
+        from .checklist_sync import (CHECKLIST_HEAL_VERSION,
+                                     checklist_state, sync_tasks)
+
+        cfg = ChecklistConfig.from_env()
+        if not cfg.enabled:
+            return
+        cs = checklist_state(pstate)
+        if cs.get("heal_version") == CHECKLIST_HEAL_VERSION:
+            return
+        try:
+            google, caldav = self._checklist_clients()
+            synced = sync_tasks(pstate, cfg, caldav, google)
+            cs["heal_version"] = CHECKLIST_HEAL_VERSION
+            self.state.save()
+            self._status(f"checklist heal v{CHECKLIST_HEAL_VERSION}: "
+                         f"sync={synced}")
+        except Exception as exc:
+            self._status(f"checklist heal failed (planner unaffected): {exc}",
+                         level="error")
+
     def _checklist_poll(self, staging, pstate, changed_pages=None) -> None:
         """Checklist reading+sync rides the poll (BPS_CHECKLIST=on).
         Never blocks planner delivery; failures log and retry next poll."""
@@ -849,16 +888,12 @@ class Poller:
             return
         try:
             import pymupdf as _pm
-            from .caldav_adapter import CaldavClient
-            from .checklist_sync import (apply_observations, read_planner_checklist,
-                                         read_todo_checklist, sync_tasks, write_mirrors)
-            from .google_adapter import GoogleClient
-            google = self.google_client or (
-                GoogleClient(self.config.google)
-                if self.config.google and self.config.google.enabled else None)
-            caldav = self.caldav_client or (
-                CaldavClient(self.config.caldav)
-                if self.config.caldav and self.config.caldav.enabled else None)
+            from .checklist_sync import (CHECKLIST_HEAL_VERSION,
+                                         apply_observations, checklist_state,
+                                         read_planner_checklist,
+                                         read_todo_checklist, sync_tasks,
+                                         write_mirrors)
+            google, caldav = self._checklist_clients()
             titles = []
             if google is not None:
                 try:
@@ -898,6 +933,7 @@ class Poller:
                 pstate, obs, cfg, google_titles=titles,
                 allow_backfill=self.config.allow_backfill)
             synced = sync_tasks(pstate, cfg, caldav, google)
+            checklist_state(pstate)["heal_version"] = CHECKLIST_HEAL_VERSION
             _stats.record_tasks(google=synced.get("google", 0),
                                 caldav=synced.get("caldav", 0))
             mirrors = write_mirrors(pstate, cfg, self.client, self.work_dir)
@@ -928,6 +964,10 @@ class Poller:
             and pstate.data.get("ignored_version") == PAGEMAP_VERSION
         )
         if etag is None or etag == pstate.data.get("webdav_etag") or ignored_current:
+            # No new ink, but a heal-logic upgrade still gets its
+            # one sync-only pass (Pull+Poll healing duplicates).
+            if etag is not None and not ignored_current:
+                self._checklist_heal(pstate)
             return None
         # Stability wait: don't grab the file mid-upload from the BOOX.
         self.sleep(self.config.stability_wait)

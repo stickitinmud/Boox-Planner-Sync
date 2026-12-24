@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+- **Email body-part toggles in the GUI + selectable HTML.**
+  Routes card checkboxes for the plain-text/Markdown part and
+  the HTML part, persisted as `BPS_EMAIL_PLAIN`/`BPS_EMAIL_HTML`
+  in `.env` like work-email-only (next poll, no restart). Both
+  on = multipart/alternative, either alone sends only that
+  part (Graph sendMail follows: HTML-only sends an HTML body),
+  both off is allowed, body falls back to clean
+  plain text; presentation only, ICS/PDF + task delivery
+  decoupled. Previously the plain part was always present and
+  clients displayed the HTML alternative; there was no
+  `user-select:none`, but checklist text sat inside a `<label>`
+  tied to a disabled checkbox, unselectable in some clients --
+  label wrapper dropped and `user-select:text` set explicitly.
+
+- **Google Tasks duplicate healing actually heals.**
+  The 2026-12-24 evening screenshot ("1 23" Jan 15/16, "4 123"
+  Jan 15, "123"/"Task task task" Jan 14 twice) came from polls
+  before the plus/whitespace/pagination fixes were pulled, but
+  four gaps kept it alive: Google title matching was exact-only
+  (now whitespace/case-insensitive, so "1 23" finds/heals
+  against "123" at the same due date); plain duplicates already
+  in state were re-upserted forever (now suppressed in sync,
+  earliest kept, later Google/CalDAV copies deleted, force-add
+  exempt); existing OCR titles never healed (now targeted:
+  whitespace/punctuation variants and newly detected leading
+  plus/t, e.g. "4 123" -> "+123", without rename churn); and a
+  no-change Pull+Poll never ran checklist sync (now one
+  sync-only heal pass gated by a state heal-version marker).
+  Plus-beside-the-box detection widened for real ink: slanted
+  strokes, overlap of the checkbox edge, single-stroke plus/t.
+  Real-ink/Klopper verification pending -- not live-verified.
+
 - **Stats for nerds (last poll) in the GUI.** Each poll times and
   counts itself in memory (hooks in the OCR funnel/engine and
   delivery paths; no extra I/O or subprocesses) and persists one

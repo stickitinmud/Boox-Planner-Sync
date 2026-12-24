@@ -267,21 +267,59 @@ def classify_mark(checkbox, stroke_rects, polylines=None) -> str:
 
 
 def _cross_pair(rects, idx):
-    """(vertical, horizontal) rect pair crossing like + / t, or None."""
+    """(vertical, horizontal) rect pair crossing like + / t, or None.
+
+    Tolerances widened 2026-12-24: Sean's real plus beside the
+    box was missed (OCR read it as "4", task "4 123") -- hand
+    strokes slant, so a "vertical" stroke's rect is wider and a
+    "horizontal" one's taller than the synthetic axis-aligned
+    shapes first tested."""
     verts = [rects[i] for i in idx
-             if rects[i].height >= 6
-             and rects[i].width <= max(4.5, 0.45 * rects[i].height)]
+             if rects[i].height >= 5
+             and rects[i].width <= max(5.5, 0.6 * rects[i].height)]
     hors = [rects[i] for i in idx
-            if rects[i].width >= 6
-            and rects[i].height <= max(4.5, 0.45 * rects[i].width)]
+            if rects[i].width >= 5
+            and rects[i].height <= max(5.5, 0.6 * rects[i].width)]
     for v in verts:
         for h in hors:
             if h is v:
                 continue
             vcx, hcy = (v.x0 + v.x1) / 2, (h.y0 + h.y1) / 2
-            if h.x0 - 1 <= vcx <= h.x1 + 1 and v.y0 - 1 <= hcy <= v.y1 + 1:
+            if h.x0 - 2.5 <= vcx <= h.x1 + 2.5 and \
+                    v.y0 - 2.5 <= hcy <= v.y1 + 2.5:
                 return v, h
     return None
+
+
+def _single_stroke_cross(points):
+    """(union_rect, crossbar_frac) for a plus/t drawn as ONE
+    stroke (down, back up, across) without lifting the pen, or
+    None. Needs a near-vertical run and a near-horizontal run
+    that cross, inside a plus-sized bounding box."""
+    if not points or len(points) < 4:
+        return None
+    xs = [p[0] for p in points]
+    ys = [p[1] for p in points]
+    union = pymupdf.Rect(min(xs), min(ys), max(xs), max(ys))
+    if union.width < 5 or union.height < 5 or \
+            union.width > 24 or union.height > 38:
+        return None
+    vert = horiz = None
+    for (x0, y0), (x1, y1) in zip(points, points[1:]):
+        dx, dy = abs(x1 - x0), abs(y1 - y0)
+        if dy >= 5 and dx <= 0.6 * dy:
+            vert = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+        if dx >= 5 and dy <= 0.6 * dx:
+            horiz = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+    if not vert or not horiz:
+        return None
+    vcx = (vert[0] + vert[2]) / 2
+    hcy = (horiz[1] + horiz[3]) / 2
+    if not (horiz[0] - 2.5 <= vcx <= horiz[2] + 2.5
+            and vert[1] - 2.5 <= hcy <= vert[3] + 2.5):
+        return None
+    frac = (hcy - union.y0) / max(union.height, 0.5)
+    return union, frac
 
 
 def plus_on_checkbox(slot, stroke_rects) -> bool:
@@ -312,7 +350,7 @@ def plus_on_checkbox(slot, stroke_rects) -> bool:
     return 0.25 <= frac <= 0.75
 
 
-def leading_plus_or_t(slot, stroke_rects):
+def leading_plus_or_t(slot, stroke_rects, polylines=None):
     """Plus / lowercase-t as first character beside the checkbox.
 
     Returns (kind, union_rect) with kind "plus" | "t", or
@@ -320,27 +358,51 @@ def leading_plus_or_t(slot, stroke_rects):
     stays "+123", a tall t stays "t 123" (2026-12-24).
     The t must stand alone (gap to the next ink) so the t of a
     word like "task" is never split off as "t ask".
-    """
+
+    Real-ink widening (2026-12-24, "4 123" miss): slanted strokes
+    (see _cross_pair), a plus overlapping the checkbox's right
+    edge, and a plus/t drawn as one continuous stroke."""
     box = slot.checkbox
     idx = [i for i in range(len(stroke_rects))
-           if stroke_rects[i].x0 >= box.x1 - 2
+           if stroke_rects[i].x0 >= box.x1 - 4
+           and stroke_rects[i].x1 > box.x1
            and not (stroke_rects[i] & slot.row).is_empty
-           and slot.row.y0 - 2 <= stroke_rects[i].y0 <= slot.row.y1]
+           and slot.row.y0 - 4 <= stroke_rects[i].y0 <= slot.row.y1]
     if not idx:
         return None, None
     leftmost = min(stroke_rects[i].x0 for i in idx)
     pair = _cross_pair(stroke_rects, idx)
-    if not pair:
+    used: set[int] = set()
+    if pair:
+        v, h = pair
+        union = pymupdf.Rect(v) | h
+        used = {i for i in idx
+                if stroke_rects[i] is v or stroke_rects[i] is h}
+        frac = ((h.y0 + h.y1) / 2 - v.y0) / max(v.height, 0.5)
+        tall = v.height > 1.6 * box.height
+    elif polylines:
+        found = None
+        for i in idx:
+            if stroke_rects[i].x0 > leftmost + 4:
+                continue
+            cross = _single_stroke_cross(
+                polylines[i] if i < len(polylines) else None)
+            if cross:
+                found = (i, *cross)
+                break
+        if not found:
+            return None, None
+        used = {found[0]}
+        union, frac = found[1], found[2]
+        tall = union.height > 1.6 * box.height
+    else:
         return None, None
-    v, h = pair
-    union = pymupdf.Rect(v) | h
-    if union.x0 > leftmost + 3 or union.width > 20 or union.height > 34:
+    if union.x0 > leftmost + 4 or union.width > 24 or union.height > 38:
         return None, None
-    frac = ((h.y0 + h.y1) / 2 - v.y0) / max(v.height, 0.5)
-    is_t = frac < 0.40 or (v.height > 1.6 * box.height and frac < 0.45)
+    is_t = frac < 0.40 or (tall and frac < 0.45)
     if is_t:
         rest = [stroke_rects[i].x0 for i in idx
-                if stroke_rects[i] is not v and stroke_rects[i] is not h
+                if i not in used
                 and stroke_rects[i].x0 >= union.x1 - 1]
         if rest and min(rest) - union.x1 < 5:
             return None, None  # t of a word, not a standalone t
@@ -443,7 +505,7 @@ def checkbox_report(slots, states, stroke_rects, polylines=None) -> list[dict]:
             "mark": mark,
             "task_uid": slot.task_uid,
             "force_add": force,
-            "leading": leading_plus_or_t(slot, stroke_rects)[0],
+            "leading": leading_plus_or_t(slot, stroke_rects, polylines)[0],
         })
     return report
 

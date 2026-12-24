@@ -65,6 +65,9 @@ SAFE_CONFIG_KEYS = (
     "BPS_EMAIL_TO_WORK",
     "BPS_EMAIL_FOLDER",
     "BPS_EMAIL_WORK_ONLY",
+    "BPS_EMAIL_PLAIN",
+    "BPS_EMAIL_HTML",
+    "BPS_EMAIL_FORMAT",
     "BPS_GOOGLE_CALENDAR_NAME",
     "BPS_CALDAV_LIST",
     "BPS_OCR",
@@ -146,23 +149,45 @@ class GuiApp:
                 "error": "BPS_EMAIL_TO_WORK is not set; refusing to "
                 "enable work-email-only (all email would be dropped)",
             }
+        self._persist_env(
+            {"BPS_EMAIL_WORK_ONLY": "on" if enabled else "off"})
+        return {"ok": True, "work_email_only": enabled}
+
+    def _persist_env(self, updates: dict[str, str]) -> None:
+        """Replace/append keys in repo .env, other lines verbatim
+        (secrets included). Poller loads .env authoritatively, so
+        settings apply next poll with no restart."""
         env_file = self.repo / ".env"
         lines = env_file.read_text().splitlines() if env_file.is_file() else []
-        value = "on" if enabled else "off"
-        replaced = False
+        remaining = dict(updates)
         out = []
         for line in lines:
             stripped = line.strip()
             key = stripped.removeprefix("export ").split("=", 1)[0].strip()
-            if "=" in stripped and key == "BPS_EMAIL_WORK_ONLY" and not replaced:
-                out.append(f"BPS_EMAIL_WORK_ONLY={value}")
-                replaced = True
+            if "=" in stripped and key in remaining:
+                out.append(f"{key}={remaining.pop(key)}")
             else:
                 out.append(line)
-        if not replaced:
-            out.append(f"BPS_EMAIL_WORK_ONLY={value}")
+        for key, value in remaining.items():
+            out.append(f"{key}={value}")
         env_file.write_text("\n".join(out) + "\n")
-        return {"ok": True, "work_email_only": enabled}
+
+    def set_email_parts(self, plain: bool, html: bool) -> dict:
+        """Persist BPS_EMAIL_PLAIN / BPS_EMAIL_HTML (body-part
+        checkboxes). Both on = multipart/alternative. Both off
+        is allowed: body falls back to clean plain text.
+        Presentation only; ICS/PDF and task delivery unaffected."""
+        self._persist_env({
+            "BPS_EMAIL_PLAIN": "on" if plain else "off",
+            "BPS_EMAIL_HTML": "on" if html else "off",
+        })
+        return {"ok": True, "email_plain": plain, "email_html": html,
+                "email_body_fallback": not plain and not html}
+
+    def email_parts(self) -> tuple[bool, bool]:
+        from .email_delivery import email_parts_mode
+
+        return email_parts_mode(self.config())
 
     @property
     def token(self) -> str:
@@ -279,7 +304,12 @@ class GuiApp:
 
     def route_info(self, cfg: dict[str, str]) -> dict:
         """Where ink goes, without leaking credentials."""
+        from .email_delivery import email_parts_mode
+
+        email_plain, email_html = email_parts_mode(cfg)
         return {
+            "email_plain": email_plain,
+            "email_html": email_html,
             "personal_email": cfg.get("BPS_EMAIL_TO") or None,
             "work_email": cfg.get("BPS_EMAIL_TO_WORK") or None,
             "email_folder": cfg.get("BPS_EMAIL_FOLDER") or None,
@@ -608,6 +638,15 @@ pre{white-space:pre-wrap;word-break:break-word;font-size:.8rem;max-height:22rem;
 <label style="display:flex;gap:.6rem;align-items:center;font-size:1rem;padding:.4rem 0">
 <input type="checkbox" id="work-email-only" style="width:1.4rem;height:1.4rem">
 Work email only (don't deliver to Gmail inbox)</label>
+<label style="display:flex;gap:.6rem;align-items:center;font-size:1rem;padding:.4rem 0">
+<input type="checkbox" id="email-plain" style="width:1.4rem;height:1.4rem">
+Email plain-text/Markdown part</label>
+<label style="display:flex;gap:.6rem;align-items:center;font-size:1rem;padding:.4rem 0">
+<input type="checkbox" id="email-html" style="width:1.4rem;height:1.4rem">
+Email HTML part</label>
+<p class="muted">Both on = multipart/alternative (client picks, usually
+HTML). Both off = plain-text fallback body. Attachments and tasks
+are unaffected either way.</p>
 <pre id="routes">loading...</pre></div>
 <h2>Checklist mismatches</h2><div class="card" id="checklist-card" hidden>
 <label style="display:flex;gap:.6rem;align-items:center;padding:.2rem 0">
@@ -705,6 +744,8 @@ async function refresh(){
     :(s.planners||[]).map(x=>`<div>${esc(x)}</div>`)).join('')||'none configured';
   $('routes').textContent=JSON.stringify(s.routes,null,1);
   $('work-email-only').checked=!!(s.routes&&s.routes.work_email_only);
+  $('email-plain').checked=!(s.routes&&s.routes.email_plain===false);
+  $('email-html').checked=!(s.routes&&s.routes.email_html===false);
   const clShow=!!s.checklist_enabled||localStorage.getItem('bps_checklist_card')==='1';
   $('checklist-card').hidden=!clShow;
   if(clShow&&!$('checklist-show').dataset.init){
@@ -785,6 +826,24 @@ $('work-email-only').onchange=async ev=>{
   }catch(e){box.checked=!box.checked;$('action').textContent='error: '+e}
   box.disabled=false;refresh();
 };
+async function emailPartsChanged(ev){
+  const plain=$('email-plain'),html=$('email-html');
+  plain.disabled=true;html.disabled=true;
+  try{
+    const r=await api('/api/settings/email-parts',{method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({plain:plain.checked,html:html.checked})});
+    if(!r.ok){plain.checked=!!r.email_plain;html.checked=!!r.email_html;
+      $('action').textContent='FAILED: '+(r.error||'setting not saved')}
+    else{$('action').textContent='Email parts: plain '+
+      (r.email_plain?'on':'off')+', HTML '+(r.email_html?'on':'off')+
+      (r.email_body_fallback?' (plain-text fallback body)':'')+
+      ' (next poll)'}
+  }catch(e){$('action').textContent='error: '+e}
+  plain.disabled=false;html.disabled=false;refresh();
+}
+$('email-plain').onchange=emailPartsChanged;
+$('email-html').onchange=emailPartsChanged;
 
 async function loadChecklist(){
   const show=$('checklist-show').checked;
@@ -900,14 +959,21 @@ def make_handler(app: GuiApp) -> type[BaseHTTPRequestHandler]:
                     str(payload.get("choice") or "dismiss"))
                 self._json(200 if result["ok"] else 404, result)
                 return
-            if parsed.path == "/api/settings/work-email-only":
+            if parsed.path in ("/api/settings/work-email-only",
+                               "/api/settings/email-parts"):
                 try:
                     length = int(self.headers.get("Content-Length") or 0)
                     payload = json.loads(self.rfile.read(length) or b"{}")
                 except (ValueError, TypeError):
                     self._json(400, {"ok": False, "error": "invalid JSON body"})
                     return
-                result = app.set_work_email_only(bool(payload.get("enabled")))
+                if parsed.path.endswith("email-parts"):
+                    result = app.set_email_parts(
+                        bool(payload.get("plain")),
+                        bool(payload.get("html")))
+                else:
+                    result = app.set_work_email_only(
+                        bool(payload.get("enabled")))
                 self._json(200 if result["ok"] else 400, result)
                 return
             action = parsed.path.removeprefix("/api/")

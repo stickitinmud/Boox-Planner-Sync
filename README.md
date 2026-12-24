@@ -42,7 +42,14 @@ inside a smaller appointment nested in a bigger one counts for
 both -- report and trigger list all containing appointments,
 innermost first. Email body format is
 `BPS_EMAIL_FORMAT=html` by default (HTML rendered, clean plain
-part), or `markdown`/`both`. `boox-planner-sync verify` cross-checks
+part), or `markdown`/`both`. The GUI Routes card has separate
+plain-text/Markdown and HTML part checkboxes
+(`BPS_EMAIL_PLAIN`/`BPS_EMAIL_HTML`, persisted in `.env`, applied
+next poll): both on = multipart/alternative, either alone sends
+only that part, both off is allowed and the body falls back to
+clean plain text (presentation only: ICS/PDF attachments and
+Google/CalDAV task delivery are decoupled from the toggles). The HTML part is explicitly selectable
+(`user-select:text`, no disabled-checkbox label wrapper). `boox-planner-sync verify` cross-checks
 extract PDF, ICS and OCR text for date/time/UID mismatches.
 
 Notes-section ink (under Top Priorities, right of the hourly

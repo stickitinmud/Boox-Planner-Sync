@@ -364,6 +364,17 @@ class CaldavClient:
             raise CaldavError(f"CalDAV checklist PUT failed: HTTP {status}",status)
         return task
 
+    def delete_checklist_task(self, task_uid) -> bool:
+        """DELETE a checklist VTODO by uid (duplicate suppression);
+        absent is success."""
+        url = self.checklist_resource_url(task_uid)
+        status, _raw = self._call("DELETE", url)
+        if status in (200, 202, 204):
+            return True
+        if status in (404, 410):
+            return False
+        raise CaldavError(f"CalDAV DELETE failed: HTTP {status}", status)
+
     def delete_task(self, day: date, item) -> bool:
         """DELETE the task's VTODO; absent is success (route moved)."""
         url = self.resource_url(task_uid(day, item))

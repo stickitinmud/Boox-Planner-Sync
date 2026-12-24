@@ -1,6 +1,6 @@
 """Square-checkbox task classification.
 
-Printed/rendered squares in checklist zones count, and (Sean,
+Printed/rendered squares in checklist zones count, and (2026-12-24):
 2026-12-24) hand-drawn square boxes inside the Top Priorities
 zone count too -- he drew his own boxes beside the printed ones
 and wants both evaluated. Corner brackets and margin squares are
@@ -266,6 +266,110 @@ def classify_mark(checkbox, stroke_rects, polylines=None) -> str:
     return "mark"
 
 
+def _cross_pair(rects, idx):
+    """(vertical, horizontal) rect pair crossing like + / t, or None."""
+    verts = [rects[i] for i in idx
+             if rects[i].height >= 6
+             and rects[i].width <= max(4.5, 0.45 * rects[i].height)]
+    hors = [rects[i] for i in idx
+            if rects[i].width >= 6
+            and rects[i].height <= max(4.5, 0.45 * rects[i].width)]
+    for v in verts:
+        for h in hors:
+            if h is v:
+                continue
+            vcx, hcy = (v.x0 + v.x1) / 2, (h.y0 + h.y1) / 2
+            if h.x0 - 1 <= vcx <= h.x1 + 1 and v.y0 - 1 <= hcy <= v.y1 + 1:
+                return v, h
+    return None
+
+
+def plus_on_checkbox(slot, stroke_rects) -> bool:
+    """Plus drawn ON the printed checkbox (2026-12-24).
+
+    Placement is semantic: a plus in the checkbox column means
+    force-add this task even if an identical title already exists
+    (a deliberate duplicate / "tuple"). It is not a done mark and
+    not part of the title. A plus beside the box is title text
+    instead (see leading_plus_or_t).
+    """
+    box = slot.checkbox
+    idx = [i for i in _row_ink(slot, stroke_rects)
+           if not _is_frame_stroke(stroke_rects[i], box)
+           and not (stroke_rects[i] & pymupdf.Rect(
+               box.x0 - 3, box.y0 - 3, box.x1 + 3, box.y1 + 3)).is_empty
+           and box.x0 - 4 <= (stroke_rects[i].x0 + stroke_rects[i].x1) / 2
+           <= box.x1 + 4]
+    pair = _cross_pair(stroke_rects, idx)
+    if not pair:
+        return False
+    v, h = pair
+    if v.height < 0.5 * box.height or h.width < 0.5 * box.width:
+        return False
+    # Crossbar near the middle of the vertical: a plus, not a t
+    # (t crossbar sits in the upper part) and not a tick.
+    frac = ((h.y0 + h.y1) / 2 - v.y0) / max(v.height, 0.5)
+    return 0.25 <= frac <= 0.75
+
+
+def leading_plus_or_t(slot, stroke_rects):
+    """Plus / lowercase-t as first character beside the checkbox.
+
+    Returns (kind, union_rect) with kind "plus" | "t", or
+    (None, None). Beside the box the glyph is title text: "+123"
+    stays "+123", a tall t stays "t 123" (2026-12-24).
+    The t must stand alone (gap to the next ink) so the t of a
+    word like "task" is never split off as "t ask".
+    """
+    box = slot.checkbox
+    idx = [i for i in range(len(stroke_rects))
+           if stroke_rects[i].x0 >= box.x1 - 2
+           and not (stroke_rects[i] & slot.row).is_empty
+           and slot.row.y0 - 2 <= stroke_rects[i].y0 <= slot.row.y1]
+    if not idx:
+        return None, None
+    leftmost = min(stroke_rects[i].x0 for i in idx)
+    pair = _cross_pair(stroke_rects, idx)
+    if not pair:
+        return None, None
+    v, h = pair
+    union = pymupdf.Rect(v) | h
+    if union.x0 > leftmost + 3 or union.width > 20 or union.height > 34:
+        return None, None
+    frac = ((h.y0 + h.y1) / 2 - v.y0) / max(v.height, 0.5)
+    is_t = frac < 0.40 or (v.height > 1.6 * box.height and frac < 0.45)
+    if is_t:
+        rest = [stroke_rects[i].x0 for i in idx
+                if stroke_rects[i] is not v and stroke_rects[i] is not h
+                and stroke_rects[i].x0 >= union.x1 - 1]
+        if rest and min(rest) - union.x1 < 5:
+            return None, None  # t of a word, not a standalone t
+        return "t", union
+    return "plus", union
+
+
+def apply_leading_glyph(text, kind):
+    """Canonical title prefix for a beside-the-box plus / t."""
+    if not kind or not (text or "").strip():
+        return text
+    body = text.strip()
+    if kind == "plus":
+        body = body.lstrip("+").strip()
+        return f"+{body}" if body else text
+    if body[:1] in ("t", "T") and (len(body) == 1 or body[1] in " \t0123456789"):
+        body = body[1:].strip()
+    return f"t {body}" if body else text
+
+
+def normalize_task_title(text) -> str:
+    """Duplicate key: whitespace-insensitive, case-insensitive.
+
+    "123", "1 2 3" and "1 2 3 " are the same task (2026-12-24):
+    2026-12-24); trailing OCR punctuation does not distinguish.
+    """
+    return "".join((text or "").casefold().split()).rstrip(".,;:!?")
+
+
 def planner_slots(day: date, page, page_number: int, zones,
                   rects=None, polylines=None) -> list[ChecklistSlot]:
     slots = [ChecklistSlot(
@@ -329,12 +433,17 @@ def checkbox_report(slots, states, stroke_rects, polylines=None) -> list[dict]:
         mark = classify_mark(
             slot.checkbox, [stroke_rects[i] for i in idx],
             [polylines[i] for i in idx] if polylines else None)
+        force = plus_on_checkbox(slot, stroke_rects)
+        if force and mark not in ("x", "tick"):
+            mark = "plus"
         report.append({
             "slot": slot.provenance.get("slot"),
             "box_source": slot.box_source,
             "state": st,
             "mark": mark,
             "task_uid": slot.task_uid,
+            "force_add": force,
+            "leading": leading_plus_or_t(slot, stroke_rects)[0],
         })
     return report
 
@@ -385,6 +494,15 @@ def classify_slots(slots, stroke_rects, box_margin=0.15, min_ink=4.0,
         if not idx:
             result[slot.task_uid] = "empty"
             continue
+        if plus_on_checkbox(slot, stroke_rects):
+            # Plus on the box = force-add, never a done mark
+            # (unless a real x/tick is also in the box).
+            mark = classify_mark(
+                slot.checkbox, [stroke_rects[i] for i in idx],
+                [polylines[i] for i in idx] if polylines else None)
+            if mark not in ("x", "tick"):
+                result[slot.task_uid] = "open"
+                continue
         result[slot.task_uid] = classify_done(
             slot.checkbox, [stroke_rects[i] for i in idx],
             min_ink=min_ink, box_margin=box_margin,

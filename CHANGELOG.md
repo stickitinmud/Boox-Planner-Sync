@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Plus-on-checkbox force-add; no tuple tasks.** A plus drawn
+  on a Top Priorities printed checkbox force-adds the task even
+  when an identical title already exists (and is no longer read
+  as a done mark). A plus beside the box is title text (`+123`),
+  a tall standalone t beside it is `t 123`; both are excluded
+  from the OCR crop and re-attached canonically. Plain duplicate
+  titles are suppressed across dates, whitespace-insensitively
+  (`123` == `1 2 3`), against open state/Google tasks; forced
+  duplicates POST as new Google tasks and are not healed away
+  by the original's sync. Real-ink verification pending.
+
 - **Tasks: OCR title only, no generic/UID pollution.** Checklist
   OCR is now actually wired into the poll (it never was, so every
   title fell back to generic "Planner task <date> item N"), the

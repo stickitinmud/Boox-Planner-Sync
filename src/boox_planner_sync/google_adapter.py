@@ -458,12 +458,20 @@ class GoogleClient:
         if due: body["due"]=due
         lst=urllib.parse.quote(self.checklist_tasks_list_id(),safe="")
         items=self.list_checklist_tasks()
+        # Plus-on-checkbox force-add: a deliberate duplicate.
+        # Without a known Google id it must POST a new task, not
+        # merge into the identical title+due original.
+        if task.get("force_add") and not task.get("google_task_id"):
+            created=self._call("POST",f"{TASKS_BASE}/lists/{lst}/tasks",body)
+            if created.get("id"): items.append({**body,"id":created["id"]})
+            return created.get("id","")
         found=self._find_task(items,title,due,task.get("google_task_id"),
                               f"UID: {task['task_uid']}")
         if found:
             self._call("PATCH",f"{TASKS_BASE}/lists/{lst}/tasks/{found['id']}",body)
             found.update(body)
-            self._delete_duplicate_tasks(lst,items,found,title,due)
+            if not task.get("_preserve_duplicates"):
+                self._delete_duplicate_tasks(lst,items,found,title,due)
             return found["id"]
         created=self._call("POST",f"{TASKS_BASE}/lists/{lst}/tasks",body)
         if created.get("id"): items.append({**body,"id":created["id"]})

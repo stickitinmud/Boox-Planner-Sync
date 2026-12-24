@@ -19,8 +19,10 @@ from pathlib import Path
 
 import pymupdf
 
-from .checklist import (ChecklistConfig, checkbox_report, classify_slots,
-                        is_own_annotation, planner_slots, todo_slots)
+from .checklist import (ChecklistConfig, apply_leading_glyph,
+                        checkbox_report, classify_slots, is_own_annotation,
+                        leading_plus_or_t, normalize_task_title,
+                        planner_slots, plus_on_checkbox, todo_slots)
 from .glyphs import stroke_polylines, stroke_rects
 from .ocr import ocr_ink_rect
 from .pagemap import derive_page_map
@@ -83,11 +85,20 @@ def read_planner_checklist(doc, config: ChecklistConfig, ocr_fn=None,
             st = states[slot.task_uid]
             if st == "empty":
                 continue
-            text = (ocr_ink_rect(page, slot.row, ocr_fn,
-                                 exclude=slot.checkbox)
+            leading, union = leading_plus_or_t(slot, rects)
+            exclude = slot.checkbox
+            if union is not None:
+                exclude = pymupdf.Rect(
+                    min(slot.checkbox.x0, union.x0),
+                    min(slot.checkbox.y0, union.y0),
+                    union.x1 + 1, max(slot.checkbox.y1, union.y1))
+            text = (ocr_ink_rect(page, slot.row, ocr_fn, exclude=exclude)
                     if st != "ambiguous" else None)
+            text = apply_leading_glyph(text, leading)
             observations.append({"slot": slot, "state": st, "ocr_text": text,
                                  "box_source": slot.box_source,
+                                 "force_add": plus_on_checkbox(slot, rects),
+                                 "leading": leading,
                                  "mark": marks.get(slot.task_uid)})
     return observations
 
@@ -147,6 +158,23 @@ def apply_observations(state, observations, config, google_titles=(),
         if existing and existing.get("deleted"):
             continue  # rm2md rule: deleted never recreated
         ocr_text = obs.get("ocr_text")
+        force = bool(obs.get("force_add"))
+        if existing is None and (ocr_text or "").strip() and not force:
+            # No tuple tasks (2026-12-24): a plain title
+            # that already exists open -- any date, whitespace-
+            # insensitively ("123" == "1 2 3"), in state or in
+            # Google -- is not submitted again. A plus drawn ON
+            # the checkbox force-adds it anyway.
+            key_title = normalize_task_title(ocr_text)
+            known = {normalize_task_title(t.get("title"))
+                     for t in cs["tasks"].values()
+                     if not t.get("deleted") and not t.get("cleared")
+                     and t.get("state") != "done"
+                     and not is_generic_task(t)}
+            known |= {normalize_task_title(t) for t in google_titles}
+            if key_title and key_title in known:
+                summary["skipped_duplicate"] += 1
+                continue
         if existing is None:
             title, source = ocr_text, "ocr"
             if ocr_text and google_titles:
@@ -173,9 +201,12 @@ def apply_observations(state, observations, config, google_titles=(),
                               source=slot.source, provenance=slot.provenance,
                               now=now, title_source=source, ocr_text=ocr_text)
             rec["baseline"] = baseline
+            rec["force_add"] = force
             cs["tasks"][uid] = rec
             summary["new"] += 1
         else:
+            if force:
+                existing["force_add"] = True
             # Heal a legacy generic title once OCR reads the row.
             if ocr_text and (existing.get("title_source") == "generic-fallback"
                              or _GENERIC_TITLE.match(existing.get("title") or "")):
@@ -211,9 +242,17 @@ def sync_tasks(state, config, caldav_client=None, google_client=None) -> dict:
                  (t.get("provenance") or {}).get("slot"))
                  for t in cs["tasks"].values() if "-tp" in t.get("task_uid", "")
                  and "-tph" not in t.get("task_uid", "")}
+    force_keys = {(normalize_task_title(t.get("title")),
+                   (t.get("provenance") or {}).get("date"))
+                  for t in cs["tasks"].values() if t.get("force_add")}
     for task in cs["tasks"].values():
         if task.get("baseline") or task.get("deleted") or is_generic_task(task):
             continue  # never (re)deliver unreadable generic titles
+        # A forced duplicate shares title+due with its original;
+        # the original's Google upsert must not heal it away.
+        task["_preserve_duplicates"] = (
+            normalize_task_title(task.get("title")),
+            (task.get("provenance") or {}).get("date")) in force_keys
         prov = task.get("provenance") or {}
         if "-tph" in task.get("task_uid", "") and \
                 (prov.get("date"), prov.get("slot")) in canonical:

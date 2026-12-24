@@ -32,6 +32,25 @@ implemented behaviour to rely on. Remap any of them with
 `BPS_GLYPH_ACTIONS=kind=action,...` - e.g. `square=attach-existing`
 makes a square behave exactly like a minus.
 
+## Plus in Top Priorities: placement is semantic
+
+- Plus drawn **on the printed checkbox** (in the checkbox
+  column) = force-add this task even if an identical title
+  already exists open -- a deliberate duplicate. It is not a
+  done mark and not part of the title.
+- Plus **beside** the box is title text: `+123` is delivered
+  as `+123`. A tall standalone lowercase t beside the box is
+  delivered as `t 123`; the t of a word ("task") is not split
+  off. The beside glyph is excluded from the OCR crop and
+  re-attached canonically, so OCR cannot swap plus and t.
+- Without the on-box plus, duplicate titles are suppressed
+  across dates, whitespace-insensitively: plain `123` written
+  on a later day does not submit when `123` or `1 2 3` already
+  exists open in state or Google Tasks. `+123` and `t 123` are
+  distinct titles from plain `123`.
+
+Real-ink verification pending (synthetic geometry tests only).
+
 ## OCR exclude marker
 
 Writing `OCR` at the top-left of the day page's notes section and

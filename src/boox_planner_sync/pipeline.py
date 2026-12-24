@@ -39,7 +39,8 @@ import pymupdf
 
 from .diff import changed_pages, document_signatures
 from .addresses import recognize_addresses
-from .checklist import checkbox_report, classify_slots, planner_slots
+from .checklist import (apply_leading_glyph, checkbox_report,
+                        classify_slots, leading_plus_or_t, planner_slots)
 from .envelope import (ImapConfig, append_envelope_draft, envelope_mode,
                        envelope_report, page_envelopes)
 from .extract import build_extract, unique_output_path
@@ -1209,9 +1210,20 @@ def process(
                         _slot = _by_uid.get(_rec.get("task_uid"))
                         if _slot is not None:
                             try:
-                                _rec["text"] = (ocr_ink_rect(
-                                    page, _slot.row, notes_ocr_fn,
-                                    exclude=_slot.checkbox) or "").strip() or None
+                                _leading, _union = leading_plus_or_t(
+                                    _slot, _rects)
+                                _exclude = _slot.checkbox
+                                if _union is not None:
+                                    _exclude = pymupdf.Rect(
+                                        min(_slot.checkbox.x0, _union.x0),
+                                        min(_slot.checkbox.y0, _union.y0),
+                                        _union.x1 + 1,
+                                        max(_slot.checkbox.y1, _union.y1))
+                                _rec["text"] = apply_leading_glyph(
+                                    (ocr_ink_rect(
+                                        page, _slot.row, notes_ocr_fn,
+                                        exclude=_exclude) or "").strip(),
+                                    _leading) or None
                             except Exception:
                                 _rec["text"] = None
                 # Action-keyed, kind-agnostic: any glyph mapped to

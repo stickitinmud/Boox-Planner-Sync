@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Checklist foundation, staged.** Added square-checkbox
+  classification helpers, deterministic task identities, OCR/Google
+  fuzzy title matching, running-list text mirror rendering, and
+  dedicated CalDAV/Google checklist payload support. Added
+  `checklist-status` and dedicated collection/list resolution.
+  Carry-over annotation writes remain gated by the merge-test protocol
+  and are not enabled yet.
+
+- **CalDAV checklist prefixes.** Work-route CalDAV `VTODO` summaries now
+  visibly start with `[ ]` or `[x]`, matching native
+  `NEEDS-ACTION`/`COMPLETED` status and `PERCENT-COMPLETE` values.
+
 - **Work-email-only checkbox.** GUI Routes card checkbox
   "Work email only (don't deliver to Gmail inbox)", persisted as
   `BPS_EMAIL_WORK_ONLY=on|off` in `.env` (other lines preserved,

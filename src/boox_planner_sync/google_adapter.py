@@ -60,6 +60,7 @@ class GoogleConfig:
     calendar_id: str | None = None
     calendar_name: str = "ONYX Calendar"
     tasks_list: str | None = None  # name or id; None = @default
+    checklist_tasks_list: str = "planner-checklist"  # BPS_GOOGLE_CHECKLIST_LIST
     timezone: str = "UTC"
 
     @property
@@ -74,6 +75,9 @@ class GoogleConfig:
             calendar_id=env.get("BPS_GOOGLE_CALENDAR_ID") or None,
             calendar_name=env.get("BPS_GOOGLE_CALENDAR_NAME") or "ONYX Calendar",
             tasks_list=env.get("BPS_GOOGLE_TASKS_LIST") or None,
+            checklist_tasks_list=(
+                env.get("BPS_GOOGLE_CHECKLIST_LIST") or "planner-checklist"
+            ).strip(),
             timezone=env.get("BPS_GOOGLE_TIMEZONE") or "UTC",
         )
 
@@ -133,6 +137,7 @@ class GoogleClient:
         self.transport = transport or _urllib_transport
         self._calendar_id: str | None = config.calendar_id
         self._tasks_list_id: str | None = None
+        self._checklist_tasks_list_id: str | None = None
 
     # -- auth ---------------------------------------------------------
     def _access_token(self) -> str:
@@ -381,6 +386,70 @@ class GoogleClient:
                 self._tasks_list_id = item["id"]
                 return self._tasks_list_id
         raise GoogleError(f"task list {wanted!r} not found")
+
+    def checklist_tasks_list_id(self) -> str:
+        """Resolve the dedicated running-checklist Google task list."""
+        if self._checklist_tasks_list_id:
+            return self._checklist_tasks_list_id
+        wanted = self.config.checklist_tasks_list
+        data = self._call("GET", f"{TASKS_BASE}/users/@me/lists?maxResults=100")
+        for item in data.get("items", []):
+            if wanted in (item.get("id"), item.get("title")):
+                self._checklist_tasks_list_id = item["id"]
+                return self._checklist_tasks_list_id
+        created = self._call("POST", f"{TASKS_BASE}/users/@me/lists", {"title": wanted})
+        if not created.get("id"):
+            raise GoogleError(f"could not create checklist task list {wanted!r}")
+        self._checklist_tasks_list_id = created["id"]
+        return self._checklist_tasks_list_id
+
+    def list_checklist_tasks(self) -> list[dict]:
+        """List open and completed tasks in the dedicated checklist list."""
+        lst = urllib.parse.quote(self.checklist_tasks_list_id(), safe="")
+        data = self._call(
+            "GET",
+            f"{TASKS_BASE}/lists/{lst}/tasks?showCompleted=true&showHidden=true",
+        )
+        return data.get("items") or []
+
+    def upsert_checklist_task(self, task: dict) -> str:
+        """Upsert a running-list task using its deterministic UID marker."""
+        uid = task["task_uid"]
+        marker = f"{PROJECT_TAG} UID: {uid}"
+        title = task["title"]
+        provenance = task.get("provenance") or {}
+        body = {
+            "title": title,
+            "notes": marker + "\n" + " ".join(
+                f"{key}={value}" for key, value in sorted(provenance.items()) if value is not None
+            ),
+            "status": "completed" if task.get("state") == "done" else "needsAction",
+        }
+        lst = urllib.parse.quote(self.checklist_tasks_list_id(), safe="")
+        existing = self._call(
+            "GET",
+            f"{TASKS_BASE}/lists/{lst}/tasks?showCompleted=true&showHidden=true",
+        )
+        for found in existing.get("items") or []:
+            if marker in (found.get("notes") or ""):
+                self._call("PATCH", f"{TASKS_BASE}/lists/{lst}/tasks/{found['id']}", body)
+                return found["id"]
+        created = self._call("POST", f"{TASKS_BASE}/lists/{lst}/tasks", body)
+        return created.get("id", "")
+
+    def delete_checklist_task(self, task_uid: str) -> bool:
+        """Delete the checklist task identified by the UID marker."""
+        marker = f"{PROJECT_TAG} UID: {task_uid}"
+        lst = urllib.parse.quote(self.checklist_tasks_list_id(), safe="")
+        existing = self._call(
+            "GET",
+            f"{TASKS_BASE}/lists/{lst}/tasks?showCompleted=true&showHidden=true",
+        )
+        for found in existing.get("items") or []:
+            if marker in (found.get("notes") or ""):
+                self._call("DELETE", f"{TASKS_BASE}/lists/{lst}/tasks/{found['id']}")
+                return True
+        return False
 
     def upsert_task(self, day: date, task: dict) -> str:
         item = task.get("item", "?")

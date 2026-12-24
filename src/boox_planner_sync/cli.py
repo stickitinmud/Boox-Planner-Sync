@@ -113,6 +113,10 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("graph-status", help="resolve Graph calendar/tasks target (env config)")
 
     sub.add_parser("caldav-status", help="check CalDAV task-list collection (env config)")
+    p_checklist_status = sub.add_parser(
+        "checklist-status", help="read-only running checklist state report"
+    )
+    p_checklist_status.add_argument("--state", default="state/state.json")
     p_gui = sub.add_parser("gui", help="responsive LAN web GUI (status, pull+poll, logs)")
     p_gui.add_argument("--host", default=None, help="default: BPS_GUI_HOST or 0.0.0.0")
     p_gui.add_argument("--port", type=int, default=None, help="default: BPS_GUI_PORT or 8766")
@@ -355,6 +359,26 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         print(f"collection: {client.collection_url()}")
         print("exists" if exists else "missing (created on first work task)")
+        print(f"checklist collection: {config.checklist_collection_url}")
+        return 0
+
+    if args.command == "checklist-status":
+        from .state import State as ChecklistState
+
+        state = ChecklistState(Path(args.state))
+        checklist = state.data.get("checklist") or {}
+        tasks = checklist.get("tasks") or {}
+        mismatches = checklist.get("mismatches") or []
+        open_count = sum(1 for task in tasks.values() if task.get("state") == "open")
+        done_count = sum(1 for task in tasks.values() if task.get("state") == "done")
+        ambiguous_count = sum(
+            1 for task in tasks.values() if task.get("state") == "ambiguous"
+        )
+        print(f"checklist tasks: {len(tasks)}")
+        print(f"open: {open_count}")
+        print(f"done: {done_count}")
+        print(f"ambiguous: {ambiguous_count}")
+        print(f"mismatches: {len(mismatches)}")
         return 0
 
     if args.command in ("google-status", "google-cleanup"):

@@ -50,7 +50,7 @@ from email.utils import format_datetime
 
 import pymupdf
 
-from .glyphs import Glyph, HourRow, parse_time_labels, stroke_rects
+from .glyphs import Glyph, HourRow, glyph_tag, parse_time_labels, stroke_rects
 
 ENVELOPE_KIND = "envelope"
 
@@ -187,9 +187,9 @@ def envelope_report(glyphs, nearby_text=None, mode: str = "report") -> list[dict
     records = []
     for g in glyphs:
         extent = g.extent
-        records.append({
+        record = {
             "glyph": "envelope",
-            "zone": "margin",
+            "zone": getattr(g, "zone", "margin"),
             "hour": g.row.display if g.row is not None else None,
             "position": ([round(extent.x0, 1), round(extent.y0, 1),
                           round(extent.x1, 1), round(extent.y1, 1)]
@@ -200,7 +200,9 @@ def envelope_report(glyphs, nearby_text=None, mode: str = "report") -> list[dict
             "mode": mode,
             "triggered": mode == "draft",
             "report_only": mode != "draft",
-        })
+        }
+        record["tag"] = glyph_tag(record)
+        records.append(record)
     return records
 
 

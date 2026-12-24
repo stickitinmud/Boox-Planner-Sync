@@ -157,6 +157,7 @@ def test_glyph_records_carry_zone_and_item():
             "action": "task-done",
             "zone": "top-priorities",
             "item": 1,
+            "tag": "☑ checked-task [zone=top-priorities, item 1]",
         }
     ]
 

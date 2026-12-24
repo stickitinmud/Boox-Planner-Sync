@@ -97,7 +97,8 @@ def test_pipeline_ocr_off_no_calls_generic_title(variant_a, tmp_path, monkeypatc
     day, calls = _run(variant_a, tmp_path, monkeypatch, env)
     assert calls == []  # engine never invoked, bracket or plus-gated
     assert day.ocr_lines == []
-    assert day.ocr_path is None
+    # OCR off: no OCR text, glyph tag still transcribes (bracket excluded).
+    assert day.ocr_path.read_text() == "Glyphs:\n+ plus [zone=margin, 10:00 AM]\n"
     assert len(day.timed_ics_paths) == 1  # bracket still emits its ICS
     text = day.timed_ics_paths[0].read_text().replace("\r\n ", "")
     assert "SUMMARY:Planner block - 2027-01-02 10:00 AM-11:00 AM" in text

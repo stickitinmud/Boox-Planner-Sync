@@ -73,8 +73,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .extract import windows_unique_name
-from .sent_log import is_unchanged, parse_ics_object, record_sent
-from .notes_ocr import notes_ocr_mode
+from .glyphs import glyph_tag, glyph_tag_lines
 from .ics import (
     PROJECT_TAG,
     build_cancel_ics,
@@ -85,6 +84,8 @@ from .ics import (
     tag_line,
     work_variant_uid,
 )
+from .notes_ocr import notes_ocr_mode
+from .sent_log import is_unchanged, parse_ics_object, record_sent
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, avoids a cycle
     from .pipeline import DayResult
@@ -421,7 +422,29 @@ def checklist_html(day) -> str:
             + "".join(lis) + "</ul>")
 
 
-def recognition_report_lines(day) -> list[str]:
+def glyph_lines_for_route(day, route: str = "personal") -> list[str]:
+    """Glyph transcription tags for one route copy of *day*.
+
+    Pipeline precomputes per-route tags (bracket-span aware, so a
+    personal appointment's glyphs stay out of the work copy).
+    Fallback for days built without them (old pending records):
+    derive from the glyph records, personal copy only -- never
+    guess work-safe.
+    """
+    tags = getattr(day, "glyph_tags", None) or {}
+    if tags:
+        return list(tags.get(route) or [])
+    if route != "personal":
+        return []
+    lines = glyph_tag_lines(list(getattr(day, "glyph_actions", []) or []))
+    for rec in getattr(day, "resend_reports", []) or []:
+        tag = rec.get("tag") or glyph_tag(rec)
+        if tag and tag not in lines:
+            lines.append(tag)
+    return lines
+
+
+def recognition_report_lines(day, route: str = "personal") -> list[str]:
     """Report-only recognition section for the email body.
 
     Email glyph sightings (not triggered), per-checkbox evaluation
@@ -429,22 +452,49 @@ def recognition_report_lines(day) -> list[str]:
     (never sent to). Empty when nothing was recognized.
     """
     lines: list[str] = []
-    for rec in getattr(day, "envelope_reports", []) or []:
+    # Every registered glyph except the bracket transcribes as an
+    # icon tag with zone position; envelope/resend get their tag on
+    # their detailed line below instead of a second bare line.
+    # Detailed lines are route-filtered by tag: a glyph routed to
+    # the other copy never appears here. Without precomputed
+    # per-route tags (old pending records) they are personal-only.
+    def _rec_tag(rec, kind):
+        return rec.get("tag") or glyph_tag({**rec, "glyph": rec.get("glyph") or kind})
+
+    _route_tags = glyph_lines_for_route(day, route)
+    _has_route_tags = bool(getattr(day, "glyph_tags", None))
+
+    def _on_route(rec, kind):
+        if _has_route_tags:
+            return _rec_tag(rec, kind) in _route_tags
+        return route == "personal"
+
+    _envelopes = [r for r in getattr(day, "envelope_reports", []) or []
+                  if _on_route(r, "envelope")]
+    _resends = [r for r in getattr(day, "resend_reports", []) or []
+                if _on_route(r, "resend")]
+    _detailed = {_rec_tag(r, "envelope") for r in _envelopes}
+    _detailed |= {_rec_tag(r, "resend") for r in _resends}
+    for tag in _route_tags:
+        if tag not in _detailed:
+            lines.append(f"- {tag}")
+    for rec in _envelopes:
         lines.append(
-            f"- Email glyph seen: zone={rec.get('zone')} "
-            f"hour={rec.get('hour')} position={rec.get('position')} "
+            f"- {_rec_tag(rec, 'envelope')} seen: "
+            f"position={rec.get('position')} "
             f"nearby={rec.get('nearby_text')!r}; would trigger: "
             f"{rec.get('would_trigger')}; mode={rec.get('mode')} "
             f"(report-only, not triggered)"
             if not rec.get("triggered") else
-            f"- Email glyph seen: zone={rec.get('zone')} "
-            f"hour={rec.get('hour')} position={rec.get('position')} "
+            f"- {_rec_tag(rec, 'envelope')} seen: "
+            f"position={rec.get('position')} "
             f"nearby={rec.get('nearby_text')!r}; triggered: "
             f"{rec.get('would_trigger')}")
-    for rec in getattr(day, "resend_reports", []) or []:
+    for rec in _resends:
         lines.append(
-            f"- Resend glyph seen ({rec.get('resend_glyph')}): "
-            f"hour={rec.get('hour')} position={rec.get('position')}; "
+            f"- {_rec_tag(rec, 'resend')} seen "
+            f"({rec.get('resend_glyph')}): "
+            f"position={rec.get('position')}; "
             f"would trigger: {rec.get('would_trigger')}; "
             f"mode={rec.get('mode')}"
             + ("" if rec.get("triggered") else " (report-only, not triggered)"))
@@ -523,7 +573,7 @@ def build_message(
                        else markdown_to_plain(notes_md))
         body_lines += ["Notes (OCR):", "", plain_notes, ""]
     body_after: list[str] = []
-    body_after += recognition_report_lines(day)
+    body_after += recognition_report_lines(day, route)
     if url:
         body_after += [f"Extract: {url}", ""]
     body_lines += body_after
@@ -595,6 +645,7 @@ def build_message(
         attendees=[_bare_address(a) for a in recipients],
         provenance=_route_provenance(day, route) or None,
         uid=uid,
+        glyph_lines=glyph_lines_for_route(day, route),
     )
     if include_all_day:
         msg.add_attachment(
@@ -602,7 +653,7 @@ def build_message(
             maintype="text",
             subtype="calendar",
             filename=ics_name,
-            params={"method": "REQUEST"},
+            params={"method": "REQUEST", "charset": "utf-8"},
         )
     for timed, timed_name in zip(timed_paths, timed_names, strict=True):
         payload = _timed_ics_for_email(
@@ -617,7 +668,7 @@ def build_message(
                 maintype="text",
                 subtype="calendar",
                 filename=timed_name,
-                params={"method": "REQUEST"},
+                params={"method": "REQUEST", "charset": "utf-8"},
             )
 
     if extract_pdf is None and extract_path is not None:
@@ -682,7 +733,7 @@ def build_cancellation_message(config: SmtpConfig, day: DayResult, route: str) -
         maintype="text",
         subtype="calendar",
         filename=f"{d.isoformat()}-cancel-{route}.ics",
-        params={"method": "CANCEL"},
+        params={"method": "CANCEL", "charset": "utf-8"},
     )
     return msg
 
@@ -807,6 +858,8 @@ def _pending_record(day: DayResult, extract_base_url=None, route="personal", con
         "notes_markdown": getattr(day, "notes_markdown", "") or "",
         "notes_html": getattr(day, "notes_html", "") or "",
         "envelope_reports": list(getattr(day, "envelope_reports", []) or []),
+        "glyph_actions": list(getattr(day, "glyph_actions", []) or []),
+        "glyph_tags": dict(getattr(day, "glyph_tags", {}) or {}),
         "resend_reports": list(getattr(day, "resend_reports", []) or []),
         "output_prefix": getattr(day, "output_prefix", "") or "",
         "checkbox_reports": list(getattr(day, "checkbox_reports", []) or []),
@@ -850,6 +903,8 @@ def _day_from_record(record: dict) -> DayResult:
         notes_markdown=record.get("notes_markdown") or "",
         notes_html=record.get("notes_html") or "",
         envelope_reports=record.get("envelope_reports") or [],
+        glyph_actions=record.get("glyph_actions") or [],
+        glyph_tags=record.get("glyph_tags") or {},
         resend_reports=record.get("resend_reports") or [],
         output_prefix=record.get("output_prefix") or "",
         checkbox_reports=record.get("checkbox_reports") or [],

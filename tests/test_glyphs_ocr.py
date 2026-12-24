@@ -149,7 +149,8 @@ def test_pipeline_fake_ocr_writes_txt_and_ics(variant_a, tmp_path):
     assert day.ocr_lines == ["10:00 AM Meet"]
     assert day.ocr_path is not None
     assert day.ocr_path.name == "2027-01-02.txt"
-    assert day.ocr_path.read_text() == "10:00 AM Meet\n"
+    assert day.ocr_path.read_text() == (
+        "10:00 AM Meet\n\nGlyphs:\n+ plus [zone=margin, 10:00 AM]\n")
     ics = day.ics_path.read_bytes().decode().replace("\r\n ", "")
     assert "OCR:" in ics
     assert "10:00 AM Meet" in ics
@@ -190,8 +191,9 @@ def test_ocr_missing_command_does_not_crash(variant_a, tmp_path, capsys):
     )
     day = result.days[0]
     assert day.extract_path.exists()  # extract still emitted
-    assert day.ocr_path is None
     assert day.ocr_lines == []
+    # No OCR text, but the glyph sighting still transcribes.
+    assert day.ocr_path.read_text() == "Glyphs:\n+ plus [zone=margin, 10:00 AM]\n"
 
 
 def test_ocr_page_glyph_kind_configurable(variant_a, tmp_path):

@@ -32,6 +32,30 @@ implemented behaviour to rely on. Remap any of them with
 `BPS_GLYPH_ACTIONS=kind=action,...` - e.g. `square=attach-existing`
 makes a square behave exactly like a minus.
 
+## Transcription tags
+
+Every registered glyph **except the bracket** is transcribed into
+the delivered text as an icon tag with its zone position, e.g.
+`✉ envelope [zone=margin, 1:00 PM]`, `⊗ circle-x [zone=schedule,
+9:30 AM]`, `☑ checked-task [zone=top-priorities, item 2]`. Icons:
+plus `+`, minus `−`, triangle `△`, square `□`, envelope `✉`,
+box-around `▭`, checked-task `☑`, circle `○`, circle-x `⊗`, resend
+`↩`. The bracket gets no tag: its time slot is already baked into
+the timed ICS it creates.
+
+Tags appear in the email recognition report, in the all-day ICS
+DESCRIPTION (`Glyphs:` section), in a timed block's ICS for glyphs
+drawn inside that bracket span, in the attach ICS for its hour, and
+in the per-day OCR txt (`Glyphs:` section, written even when OCR is
+off or finds no text). Zone is where the ink sits (margin /
+schedule / top-priorities), plus the hour row or item -- never raw
+coordinates. Tags are route-filtered: a glyph inside a
+personal-routed bracket never appears in the work copy, and vice
+versa. Detection scope is unchanged: glyphs are still only
+recognised in the margin strip, schedule edge (circle-x,
+box-around) and Top Priorities; an envelope drawn in the notes
+section is not detected yet (planned, see envelope Phase 1).
+
 ## Envelope recipient, Phase 1 (planned only)
 
 **TODO / planned - not implemented.** Today envelope maps to

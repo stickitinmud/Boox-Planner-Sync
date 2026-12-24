@@ -117,6 +117,16 @@ def _escape(text: str) -> str:
     return text.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n")
 
 
+def _glyph_section(glyph_lines: list[str] | None) -> str:
+    """DESCRIPTION section transcribing glyph sightings (icon + zone).
+
+    Lines come from glyphs.glyph_tag_lines; brackets never appear
+    (their slot is the event itself).
+    """
+    lines = [line.strip() for line in glyph_lines or [] if line and line.strip()]
+    return "\nGlyphs:\n" + "\n".join(lines) if lines else ""
+
+
 def _display_time(hour: int, minute: int) -> str:
     """12-hour display form, e.g. ``1:00 PM``."""
     return f"{hour % 12 or 12}:{minute:02d} {'AM' if hour < 12 else 'PM'}"
@@ -135,6 +145,7 @@ def build_ics(
     organizer: str | None = None,
     attendees: list[str] | None = None,
     uid: str | None = None,
+    glyph_lines: list[str] | None = None,
 ) -> str:
     """Build the ICS text for one planner date.
 
@@ -153,6 +164,7 @@ def build_ics(
         description += f"\n{extract_url}"
     if ocr_lines:
         description += "\nOCR:\n" + "\n".join(ocr_lines)
+    description += _glyph_section(glyph_lines)
     description += "\n" + as_provenance(provenance, d).line()
     description += "\n" + tag_line(uid or event_uid(d))
     lines = [
@@ -192,6 +204,7 @@ def build_timed_ics(
     sequence: int = 0,
     now: datetime | None = None,
     provenance: Provenance | dict | None = None,
+    glyph_lines: list[str] | None = None,
 ) -> str:
     """Timed VEVENT for one glyph-action hour block. STUB / TODO interface.
 
@@ -224,7 +237,9 @@ def build_timed_ics(
         f"SUMMARY:{_escape(f'Planner {action} - {d.isoformat()} {display}')}",
         "DESCRIPTION:"
         + _escape(
-            f"Glyph action {action} at {display} (stub, not sent).\n"
+            f"Glyph action {action} at {display} (stub, not sent)."
+            + _glyph_section(glyph_lines)
+            + "\n"
             + as_provenance(provenance, d).line()
             + "\n"
             + tag_line(timed_event_uid(d, hour, minute, action))
@@ -253,6 +268,7 @@ def build_block_ics(
     extract_name: str | None = None,
     extract_url: str | None = None,
     uid: str | None = None,
+    glyph_lines: list[str] | None = None,
 ) -> str:
     """Timed VEVENT blocking bracketed hours as an appointment.
 
@@ -279,6 +295,7 @@ def build_block_ics(
         description += f"\nExtract: {extract_name}"
     if extract_url:
         description += f"\n{extract_url}"
+    description += _glyph_section(glyph_lines)
     description += "\n" + as_provenance(provenance, d).line()
     description += "\n" + tag_line(uid or block_event_uid(d, start_hour, start_minute))
     lines = [
@@ -340,6 +357,7 @@ def build_attach_ics(
     now: datetime | None = None,
     provenance: Provenance | dict | None = None,
     uid: str | None = None,
+    glyph_lines: list[str] | None = None,
 ) -> str:
     """One-hour VEVENT recording a minus glyph's attach-existing intent.
 
@@ -391,6 +409,7 @@ def build_attach_ics(
     extra = [line.strip() for line in description_lines or [] if line and line.strip()]
     if extra:
         description += "\n" + "\n".join(extra)
+    description += _glyph_section(glyph_lines)
     description += "\n" + as_provenance(provenance, d).line()
     description += "\n" + tag_line(uid or attach_event_uid(d, start_hour, start_minute))
     lines = [

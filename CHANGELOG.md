@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **Glyph transcription tags.** Every registered glyph except the
+  bracket now transcribes into email (recognition report), ICS
+  DESCRIPTION (all-day, timed block for glyphs inside the span,
+  attach for its hour) and the per-day OCR txt as a Unicode icon
+  tag with zone position, e.g. `✉ envelope [zone=margin, 1:00 PM]`
+  (plus `+`, minus `−`, triangle `△`, square `□`, box-around `▭`,
+  checked-task `☑`, circle `○`, circle-x `⊗`, resend `↩`). The
+  bracket is excluded -- its slot is already in the timed ICS.
+  Tags are route-filtered per copy (bracket-span aware), envelope/
+  resend detailed report lines carry their tag and are now
+  route-filtered too, glyph records/state/manifest carry `tag`,
+  pending-delivery retries preserve tags, and emailed ICS
+  attachments declare `charset=utf-8` so icons survive mail
+  clients. Detection scope unchanged (notes-section envelope not
+  detected yet).
+
 - **Capture/replay test fixtures.** `boox-planner-sync fixture arm
   --name jan3-comprehensive` arms a one-shot capture: the next poll
   that sees a changed planner saves `fixtures/<name>/` (changed

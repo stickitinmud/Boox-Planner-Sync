@@ -155,7 +155,7 @@ def test_email_multipart_report_and_notes_same_structure():
     html = msg.get_body(("html",)).get_content()
     for text in (plain, html):
         assert "Recognition report" in text
-        assert "Email glyph seen" in text and "not triggered" in text
+        assert "✉ envelope [zone=margin, 1:00 PM] seen" in text and "not triggered" in text
         assert "printed" in text and "a@gmail.com" in text
         assert "one" in text and "nested" in text
     # HTML primary by default: clean plain bullets, HTML list.

@@ -45,7 +45,7 @@ import os
 
 import pymupdf
 
-from .glyphs import Glyph, HourRow, stroke_rects
+from .glyphs import Glyph, HourRow, glyph_tag, stroke_rects
 
 RESEND_KIND = "resend"
 GLYPHS = ("circled-asterisk", "return-arrow", "double-asterisk", "circled-r")
@@ -357,10 +357,10 @@ def resend_report(glyphs, mode: str = "report", date_iso: str = "",
         else:
             would = ("resend the appointment at this hour once, "
                      "despite the sent-object log")
-        records.append({
+        record = {
             "glyph": "resend",
             "resend_glyph": name,
-            "zone": "margin",
+            "zone": getattr(g, "zone", "margin"),
             "hour": g.row.display if g.row is not None else None,
             "hour_value": g.row.hour if g.row is not None else None,
             "minute_value": getattr(g.row, "minute", 0) if g.row else 0,
@@ -371,5 +371,7 @@ def resend_report(glyphs, mode: str = "report", date_iso: str = "",
             "mode": mode,
             "triggered": mode == "on",
             "report_only": mode != "on",
-        })
+        }
+        record["tag"] = glyph_tag(record)
+        records.append(record)
     return records

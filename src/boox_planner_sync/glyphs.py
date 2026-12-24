@@ -62,6 +62,27 @@ GLYPH_KINDS = (
     "circle-x",
 )
 
+# Unicode transcription icons: every registered glyph except the
+# bracket is transcribed into email/ICS/OCR output as a tag carrying
+# its icon and zone position (see glyph_tag), so a sighting is
+# visible in the delivered text without opening the extract. The
+# bracket is deliberately absent: its time slot is already baked
+# into the timed ICS it creates, so a tag would only duplicate it.
+# "resend" (resend.py, circled asterisk / return arrow) is not a
+# GLYPH_KINDS member but transcribes the same way.
+GLYPH_ICONS = {
+    "plus": "+",
+    "minus": "−",
+    "triangle": "△",
+    "square": "□",
+    "envelope": "✉",
+    "box-around": "▭",
+    "checked-task": "☑",
+    "circle": "○",
+    "circle-x": "⊗",
+    "resend": "↩",
+}
+
 
 @dataclass(frozen=True)
 class GlyphDetector:
@@ -287,8 +308,42 @@ def resolve_glyph_actions(
     return effective, gating
 
 
+def glyph_tag(record: dict) -> str | None:
+    """Transcription tag for one glyph record, or None for a bracket.
+
+    ``✉ envelope [zone=margin, 1:00 PM]`` -- icon, kind, and zone
+    position (zone plus hour row or Top Priorities item, never raw
+    coordinates). The bracket gets no tag: the timed ICS already
+    carries its slot. Unknown kinds still tag, iconless, so a newly
+    registered glyph transcribes before it gets an icon.
+    """
+    kind = record.get("glyph")
+    if not kind or kind == "bracket":
+        return None
+    icon = GLYPH_ICONS.get(kind)
+    where = [f"zone={record.get('zone') or 'margin'}"]
+    if record.get("hour"):
+        where.append(str(record["hour"]))
+    if record.get("item") is not None:
+        item = f"item {record['item']}"
+        if record.get("item_end") is not None:
+            item += f"-{record['item_end']}"
+        where.append(item)
+    head = f"{icon} {kind}" if icon else str(kind)
+    return f"{head} [{', '.join(where)}]"
+
+
+def glyph_tag_lines(records: list[dict]) -> list[str]:
+    """Tag lines for *records*, brackets excluded, order kept."""
+    return [tag for rec in records if (tag := glyph_tag(rec)) is not None]
+
+
 def glyph_action_records(glyphs: list[Glyph], actions: dict[str, str]) -> list[dict]:
-    """Manifest/state records: glyph, 12-hour display hour, action."""
+    """Manifest/state records: glyph, 12-hour display hour, action.
+
+    Non-bracket records also carry their transcription ``tag``
+    (icon + zone position) for email/ICS/OCR output.
+    """
     records = []
     for g in glyphs:
         record = {"glyph": g.kind, "action": actions.get(g.kind, "none"), "zone": g.zone}
@@ -301,6 +356,9 @@ def glyph_action_records(glyphs: list[Glyph], actions: dict[str, str]) -> list[d
             record["line_span"] = g.line_span
         if g.end_row is not None:
             record["end_hour"] = g.end_row.display
+        tag = glyph_tag(record)
+        if tag is not None:
+            record["tag"] = tag
         records.append(record)
     return records
 
@@ -1936,13 +1994,24 @@ def task_records(rects, glyphs, page_zones, actions) -> list[dict]:
 
 
 def page_glyphs(page: pymupdf.Page, rows: list[HourRow] | None = None) -> list[Glyph]:
-    """Glyphs on *page*: margin/schedule glyphs + Top Priorities tasks."""
+    """Glyphs on *page*: margin/schedule glyphs + Top Priorities tasks.
+
+    Each glyph's zone is where its ink actually sits (margin strip,
+    schedule writing area, Top Priorities), derived from the printed
+    page -- the transcription tag reports that zone, so a circled-X
+    overlapping the writing area reads ``zone=schedule``, not the
+    margin default.
+    """
     from .zones import derive_zones
 
     if rows is None:
         rows = parse_time_labels(page)
     rects = stroke_rects(page)
     strokes = stroke_polylines(page)
+    page_zones = derive_zones(page)
     glyphs = detect_glyphs(rects, rows, strokes=strokes)
-    task_glyphs, _used = detect_task_glyphs(rects, strokes, derive_zones(page))
+    for glyph in glyphs:
+        if glyph.extent is not None:
+            glyph.zone = page_zones.zone_of_rect(glyph.extent)
+    task_glyphs, _used = detect_task_glyphs(rects, strokes, page_zones)
     return glyphs + task_glyphs

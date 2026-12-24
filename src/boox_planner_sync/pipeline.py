@@ -46,6 +46,7 @@ from .extract import build_extract, unique_output_path
 from .glyphs import (
     configured_glyph_actions,
     glyph_action_records,
+    glyph_tag,
     hour_rows_from_map,
     page_glyphs,
     parse_glyph_actions,
@@ -135,6 +136,10 @@ class DayResult:
     email_addresses: list[dict] = field(default_factory=list)
     # [{"glyph": ..., "hour": "1:00 PM", "action": ...}] for the day page
     glyph_actions: list[dict] = field(default_factory=list)
+    # Transcription tags per route: {"personal": ["✉ envelope
+    # [zone=margin, 1:00 PM]", ...]} -- every registered glyph
+    # except the bracket (its slot is in the timed ICS already).
+    glyph_tags: dict = field(default_factory=dict)
     timed_ics_paths: list[Path] = field(default_factory=list)
     # Per-bracket routing: timed ICS filename -> routes. A circled-X
     # beside one bracket routes THAT bracket to work only; an
@@ -1140,6 +1145,9 @@ def process(
                 draft_glyphs = page_envelopes(
                     page, rows,
                     exclude_rects=[t.checkbox_rect for t in day_zones.tasks])
+                for _g in draft_glyphs:
+                    if _g.extent is not None:
+                        _g.zone = day_zones.zone_of_rect(_g.extent)
                 if draft_glyphs:
                     claimed = [r for g in draft_glyphs for r in g.rects]
                     glyphs = [
@@ -1154,6 +1162,9 @@ def process(
                         page, rows, choice=resend_glyph_choice(),
                         exclude_rects=[t.checkbox_rect for t in day_zones.tasks])
                     if _resend:
+                        for _g in _resend:
+                            if _g.extent is not None:
+                                _g.zone = day_zones.zone_of_rect(_g.extent)
                         _resend_glyphs = _resend
                         resend_reports = resend_report(
                             _resend, mode=resend_mode(), date_iso=d.isoformat())
@@ -1235,10 +1246,6 @@ def process(
                             nearby[id(g)] = None
                 envelope_reports = envelope_report(
                     draft_glyphs, nearby, mode=envelope_mode())
-            if ocr_lines:
-                ocr_path = out_dir / claim(root / "ocr" / f"{d:%Y}" / f"{d:%m}" / f"{d}.txt")
-                ocr_path.parent.mkdir(parents=True, exist_ok=True)
-                ocr_path.write_text("\n".join(ocr_lines) + "\n")
 
             # True per-page provenance: the extract's provenance is
             # the pages actually in it. A notes-only extract is
@@ -1267,6 +1274,63 @@ def process(
 
             def _glyph_routes(g, _per=per_glyph, _sched=section_routes["schedule"]):
                 return (_per or {}).get(id(g), _sched)
+
+            # Glyph transcription tags per route. A glyph inside a
+            # bracket span follows that bracket's route(s), so a
+            # personal appointment's glyphs never leak into the work
+            # copy (and vice versa); other schedule glyphs follow
+            # the schedule section, Top Priorities glyphs the tasks
+            # section. Brackets themselves never tag.
+            def _tag_routes(g, _section=section_routes, _all=_routes,
+                            _timed=timed_glyphs):
+                if g.zone == "top-priorities":
+                    return _section.get("tasks") or _all
+                if g.row is not None:
+                    minute = g.row.hour * 60 + g.row.minute
+                    containing = [
+                        t for t in _timed
+                        if t.row is not None
+                        and t.row.hour * 60 + t.row.minute <= minute
+                        < ((t.end_row.hour * 60 + t.end_row.minute)
+                           if t.end_row is not None
+                           else t.row.hour * 60 + t.row.minute + 60)
+                    ]
+                    if containing:
+                        routes = []
+                        for t in containing:
+                            for r in _glyph_routes(t):
+                                if r not in routes:
+                                    routes.append(r)
+                        return routes
+                return _section["schedule"]
+
+            def _tag_record(g):
+                record = {"glyph": g.kind, "zone": g.zone}
+                if g.row is not None:
+                    record["hour"] = g.row.display
+                if g.item_index is not None:
+                    record["item"] = g.item_index
+                if g.item_end_index is not None and g.line_span > 1:
+                    record["item_end"] = g.item_end_index
+                return record
+
+            _tagged = [
+                (g, glyph_tag(_tag_record(g)), _tag_routes(g))
+                for g in [*glyphs, *_resend_glyphs]
+            ]
+            _tagged = [(g, tag, r) for g, tag, r in _tagged if tag is not None]
+            glyph_tags = {
+                route: [tag for _g, tag, routes in _tagged if route in routes]
+                for route in _routes
+            }
+            all_glyph_tags = [tag for _g, tag, _r in _tagged]
+            if ocr_lines or all_glyph_tags:
+                ocr_path = out_dir / claim(root / "ocr" / f"{d:%Y}" / f"{d:%m}" / f"{d}.txt")
+                ocr_path.parent.mkdir(parents=True, exist_ok=True)
+                _ocr_text = list(ocr_lines)
+                if all_glyph_tags:
+                    _ocr_text += ([""] if _ocr_text else []) + ["Glyphs:", *all_glyph_tags]
+                ocr_path.write_text("\n".join(_ocr_text) + "\n")
 
             _apply_task_routes(tasks, section_routes["schedule"])
             section_routes["tasks"] = sorted(
@@ -1394,6 +1458,7 @@ def process(
             day_state["ink_points"] = ink_now
             day_state["extract"] = str(extract_rel)
             day_state["glyph_actions"] = glyph_records
+            day_state["glyph_tags"] = glyph_tags
             day_state["tasks"] = tasks
             day_state["events"] = current_events
             day_state["section_routes"] = section_routes
@@ -1452,6 +1517,7 @@ def process(
                         ocr_lines=route_ocr,
                         provenance=route_prov_objs[route],
                         uid=route_event_uid(d, route, _routes),
+                        glyph_lines=glyph_tags.get(route),
                     )
                 )
                 route_ics_paths[route] = route_path
@@ -1493,6 +1559,13 @@ def process(
                             extract_name=session_rel.name,
                             extract_url=extract_url(extract_base_url, session_rel),
                             uid=uid,
+                            glyph_lines=[
+                                tag for _tg, tag, routes in _tagged
+                                if route in routes and _tg.row is not None
+                                and g.row.hour * 60 + g.row.minute
+                                <= _tg.row.hour * 60 + _tg.row.minute
+                                < g.end_row.hour * 60 + g.end_row.minute
+                            ],
                         )
                     )
                     timed_ics_paths.append(tp)
@@ -1514,6 +1587,12 @@ def process(
                             extract_url=url,
                             provenance=schedule_prov,
                             uid=uid,
+                            glyph_lines=[
+                                tag for _tg, tag, routes in _tagged
+                                if route in routes and _tg.row is not None
+                                and (_tg.row.hour, _tg.row.minute)
+                                == (g.row.hour, g.row.minute)
+                            ],
                         )
                     )
                     timed_ics_paths.append(tp)
@@ -1615,6 +1694,7 @@ def process(
                     checkbox_reports=checkbox_reports,
                     email_addresses=email_addresses,
                     glyph_actions=glyph_records,
+                    glyph_tags=glyph_tags,
                     timed_ics_paths=timed_ics_paths,
                     timed_ics_routes=timed_ics_routes,
                     ampm=ampm,
@@ -1658,6 +1738,7 @@ def process(
                     "checkbox_reports": checkbox_reports,
                     "email_addresses": email_addresses,
                     "glyph_actions": glyph_records,
+                    "glyph_tags": glyph_tags,
                     "tasks": tasks,
                     "reflect_sections": reflect_secs,
                     "sessions": session_records,

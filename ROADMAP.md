@@ -113,6 +113,27 @@ email path come first.
   time; the interval in between is the window to review and fix the
   OCR. No auto-send without review.
 
+## Send a day's planner extract to a handwritten address (planned)
+
+- On a day-specific Notes page, an `@` in the handwriting signals
+  that the text may contain an email address; no `Email:` prefix is
+  required. OCR should extract a candidate address, then resolve it
+  against known contacts in the user's configured Gmail account
+  before any delivery. The Gmail contact list is a private runtime
+  source, not repository data.
+- Only a confirmed, unambiguous known address may receive mail. An
+  unreadable, unknown, or ambiguous address must not trigger a send;
+  the user should be asked to resolve it rather than guessing.
+- The message is scoped to that printed day and may attach only that
+  day's relevant extract PDF and ICS objects (all-day and applicable
+  timed objects). Never attach another day's outputs or send the
+  planner's unrelated notes/pages.
+- This remains a future feature: handwriting/OCR accuracy, least-
+  privilege Gmail contact lookup, privacy/retention, and delivery
+  review/retry behavior need design and testing before implementation.
+  Contact/address-book data, recipient addresses, and credentials
+  must not be committed to the repository or written to logs.
+
 ## Commercialization (maybe)
 
 - If this works well enough, approach the company for permission

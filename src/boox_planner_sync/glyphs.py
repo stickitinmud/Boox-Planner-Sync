@@ -1841,7 +1841,7 @@ def detect_task_glyphs(rects, strokes, page_zones) -> tuple[list[Glyph], set[int
     return glyphs, used
 
 
-def task_records(rects, glyphs, page_zones, actions) -> list[dict]:
+def task_records(rects, glyphs, page_zones, actions, page=None, ocr_fn=None) -> list[dict]:
     """Record-only task list: one record per touched Top Priorities item.
 
     A multi-line item (glyph spanning several lines) is ONE record
@@ -1889,6 +1889,18 @@ def task_records(rects, glyphs, page_zones, actions) -> list[dict]:
         if extents:
             u = _union(extents)
             record["extent"] = [round(u.y0, 1), round(u.y1, 1)]
+        if page is not None:
+            from .checklist import classify_checkbox
+            from .ocr import ocr_rect
+
+            record["text"] = ocr_rect(page, item.row_rect, ocr_fn=ocr_fn)
+            completion = classify_checkbox(
+                item.checkbox_rect,
+                rects,
+                stroke_polylines(page),
+            )
+            if completion == "done":
+                record["checked"] = True
         records.append(record)
     return records
 

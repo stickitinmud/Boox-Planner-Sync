@@ -192,6 +192,9 @@ class Config:
     caldav: CaldavConfig | None = None
     outbox: OutboxConfig | None = None
     retention: RetentionConfig | None = None
+    checklist_enabled: bool = False
+    checklist_text_path: str = "BooxCalendar/checklist.txt"
+    checklist_done_log_path: str = "BooxCalendar/checklist-done.txt"
 
     @property
     def planner_paths(self) -> list[str]:
@@ -326,12 +329,17 @@ class Config:
         extract_base_url = check_url("BPS_EXTRACT_BASE_URL", env.get("BPS_EXTRACT_BASE_URL"))
         poll_interval = parse_int("BPS_POLL_INTERVAL", 120, minimum=1)
         stability_wait = parse_int("BPS_STABILITY_WAIT", 30, minimum=0)
-        max_days_per_poll = parse_int(
-            "BPS_MAX_DAYS_PER_POLL", DEFAULT_MAX_DAYS_PER_RUN, minimum=1
-        )
+        max_days_per_poll = parse_int("BPS_MAX_DAYS_PER_POLL", DEFAULT_MAX_DAYS_PER_RUN, minimum=1)
         backfill_raw = (env.get("BPS_ALLOW_BACKFILL") or "").strip().lower()
         if backfill_raw and backfill_raw not in (
-            "on", "off", "true", "false", "1", "0", "yes", "no"
+            "on",
+            "off",
+            "true",
+            "false",
+            "1",
+            "0",
+            "yes",
+            "no",
         ):
             errors.append("BPS_ALLOW_BACKFILL must be on or off")
         allow_backfill = backfill_raw in ("on", "true", "1", "yes")
@@ -381,6 +389,14 @@ class Config:
             ),
             outbox=OutboxConfig.from_env(env),
             retention=RetentionConfig.from_env(env),
+            checklist_enabled=(env.get("BPS_CHECKLIST") or "off").strip().lower()
+            in {"on", "true", "yes", "1", "enabled"},
+            checklist_text_path=(
+                env.get("BPS_CHECKLIST_TEXT_PATH") or "BooxCalendar/checklist.txt"
+            ).strip(),
+            checklist_done_log_path=(
+                env.get("BPS_CHECKLIST_DONELOG_PATH") or "BooxCalendar/checklist-done.txt"
+            ).strip(),
         )
 
 
@@ -633,6 +649,47 @@ class Poller:
             "caldav": bool(self.config.caldav and self.config.caldav.enabled),
         }
 
+    def _sync_checklist(self, state: State) -> None:
+        """Best-effort checklist delivery; failures stay queued for next poll."""
+        if not self.config.checklist_enabled:
+            return
+        checklist = state.checklist
+        tasks = checklist.get("tasks") or {}
+        if not tasks:
+            return
+
+        pending = set(checklist.setdefault("pending_delivery", []))
+        for uid in tasks:
+            pending.add(str(uid))
+
+        delivered: set[str] = set()
+        try:
+            if self.config.google and self.config.google.enabled:
+                from .google_adapter import GoogleClient
+
+                google = self.google_client or GoogleClient(self.config.google)
+                for task in tasks.values():
+                    google.upsert_checklist_task(task)
+            if self.config.caldav and self.config.caldav.enabled:
+                from .caldav_adapter import CaldavClient
+
+                caldav = self.caldav_client or CaldavClient(self.config.caldav)
+                for task in tasks.values():
+                    caldav.upsert_checklist_task(task)
+
+            from .tasklist import render_text_mirror
+
+            mirror = self.work_dir / "checklist.txt"
+            mirror.parent.mkdir(parents=True, exist_ok=True)
+            mirror.write_text(render_text_mirror(tasks))
+            self.client.upload(mirror, self.config.checklist_text_path)
+            delivered.update(str(uid) for uid in tasks)
+        except Exception as exc:
+            self._status(f"checklist mirror sync failed; queued for retry: {exc}", "warning")
+
+        checklist["pending_delivery"] = sorted(pending - delivered)
+        state.save()
+
     def _clear_outbox(self) -> int:
         """Delete delivered objects from the WebDAV outbox (+local)."""
         configured = self._configured_adapters()
@@ -850,10 +907,9 @@ class Poller:
             pstate.data["ignored_reason"] = str(exc)
             pstate.data["ignored_version"] = PAGEMAP_VERSION
             self.state.save()
-            self._status(
-                f"ignoring non-planner PDF in planner folder: {planner_path} ({exc})"
-            )
+            self._status(f"ignoring non-planner PDF in planner folder: {planner_path} ({exc})")
             return None
+        self._sync_checklist(pstate)
         # No duplicate same date/UID/route delivery in one poll:
         # several planner variants carrying the same ink deliver
         # once (the 99-email/66-date second-pass flood). First

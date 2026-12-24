@@ -124,6 +124,10 @@ email path come first.
 
 ## Checklist to-do list + weekly carry-over (added 2026-12-24)
 
+- Core square-checkbox classification, OCR task-record plumbing,
+  running-list state, text-mirror rendering, adapter payloads,
+  `checklist-status`, and dry-run/guarded `carryover` CLI support are
+  implemented in code, but not yet verified end to end.
 - Square checkbox glyphs (not corner brackets): empty square = open,
   X/tick ink inside the square = done. Detection from stroke geometry
   inside the box region between syncs.

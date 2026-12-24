@@ -8,6 +8,7 @@ import pytest
 from boox_planner_sync.caldav_adapter import (
     CaldavClient,
     CaldavConfig,
+    build_checklist_vtodo,
     build_vtodo,
     has_work_tasks,
     retry_pending_caldav,
@@ -100,6 +101,27 @@ def test_vtodo_shape_checked_and_unchecked():
     assert "STATUS:NEEDS-ACTION" in open_text and "PERCENT-COMPLETE:0" in open_text
     assert "SUMMARY:[ ] [boox-planner-sync] Planner task 2027-01-12 item 3" in open_text
     assert "Planner task 2027-01-12 item 3" in open_text
+
+
+def test_checklist_vtodo_is_done_or_open_with_stable_uid():
+    task = {
+        "task_uid": "planner-task-2027-01-12-tp2@boox-planner-sync",
+        "title": "Call bank",
+        "state": "done",
+        "completed_at": "2027-01-12T18:30:00Z",
+        "provenance": {"date": "2027-01-12", "slot": 2, "kind": "day"},
+    }
+    text = build_checklist_vtodo(task)
+    assert "UID:planner-task-2027-01-12-tp2@boox-planner-sync" in text
+    assert "SUMMARY:Call bank" in text
+    assert "STATUS:COMPLETED" in text
+    assert "PERCENT-COMPLETE:100" in text
+    assert "COMPLETED:" in text
+
+    open_task = dict(task, state="open", completed_at=None)
+    open_text = build_checklist_vtodo(open_task)
+    assert "STATUS:NEEDS-ACTION" in open_text
+    assert "PERCENT-COMPLETE:0" in open_text
 
 
 def test_sync_only_work_tasks_deterministic_resource_sequence_bumps(tmp_path):

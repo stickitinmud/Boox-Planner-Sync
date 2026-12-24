@@ -503,6 +503,12 @@ native VTODO status. Erasing the circled-X (route move back to
 personal) deletes the VTODO. Failures queue and retry next poll
 like the other adapters.
 
+The running-checklist specification is staged and not live yet.
+Dedicated configuration names are
+`BPS_CALDAV_CHECKLIST_LIST` (`planner-checklist`) and
+`BPS_GOOGLE_CHECKLIST_LIST` (`planner-checklist`). Use
+`boox-planner-sync checklist-status` for a read-only state report.
+
 ### Outbox, mapping, notes backends
 
 The output folder is an **outbox**: after successful delivery

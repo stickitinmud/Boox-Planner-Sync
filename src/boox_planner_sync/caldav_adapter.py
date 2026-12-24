@@ -98,6 +98,7 @@ class CaldavConfig:
     username: str | None = None
     password: str | None = None
     list_name: str | None = None  # BPS_CALDAV_LIST
+    checklist_list_name: str | None = None  # BPS_CALDAV_CHECKLIST_LIST
 
     @property
     def enabled(self) -> bool:
@@ -120,6 +121,17 @@ class CaldavConfig:
                 base += urllib.parse.quote(name) + "/"
         return base
 
+    @property
+    def checklist_collection_url(self) -> str:
+        """Dedicated running-checklist collection URL."""
+        name = (self.checklist_list_name or "planner-checklist").strip().strip("/")
+        if self.url and self.url.rstrip("/").endswith("/" + urllib.parse.quote(name)):
+            return self.url.strip().rstrip("/") + "/"
+        if self.url and self.url.rstrip("/").endswith("/" + name):
+            return self.url.strip().rstrip("/") + "/"
+        base = (self.url or "").strip().rstrip("/") + "/"
+        return base + urllib.parse.quote(name) + "/"
+
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> CaldavConfig:
         env = os.environ if env is None else env
@@ -129,6 +141,9 @@ class CaldavConfig:
             # Password kept exactly as provided (no stripping).
             password=env.get("BPS_CALDAV_PASSWORD") or None,
             list_name=(env.get("BPS_CALDAV_LIST") or "").strip() or None,
+            checklist_list_name=(
+                env.get("BPS_CALDAV_CHECKLIST_LIST") or "planner-checklist"
+            ).strip(),
         )
 
 
@@ -180,11 +195,57 @@ def build_vtodo(
     return "\r\n".join(_fold(line) for line in lines) + "\r\n"
 
 
+def build_checklist_vtodo(
+    task: dict,
+    sequence: int = 0,
+    created: str | None = None,
+    now: datetime | None = None,
+) -> str:
+    """One VTODO for a running-list checklist task."""
+    uid = task["task_uid"]
+    stamp = (now or datetime.now(UTC)).strftime("%Y%m%dT%H%M%SZ")
+    done = task.get("state") == "done"
+    title = task.get("title") or "Checklist task"
+    provenance = task.get("provenance") or {}
+    provenance_text = " ".join(
+        f"{key}={value}" for key, value in sorted(provenance.items()) if value is not None
+    )
+    lines = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//boox-planner-sync//Checklist Tasks//EN",
+        "BEGIN:VTODO",
+        f"UID:{uid}",
+        f"DTSTAMP:{stamp}",
+        f"CREATED:{created or stamp}",
+        f"LAST-MODIFIED:{stamp}",
+        f"SEQUENCE:{sequence}",
+        f"SUMMARY:{_escape(title)}",
+        f"DESCRIPTION:{_escape(tag_line(uid) + chr(10) + 'Provenance: ' + provenance_text)}",
+        f"DUE;VALUE=DATE:{str(provenance.get('date', '')).replace('-', '')}",
+        f"STATUS:{'COMPLETED' if done else 'NEEDS-ACTION'}",
+        f"PERCENT-COMPLETE:{100 if done else 0}",
+    ]
+    if done:
+        completed = task.get("completed_at")
+        if completed:
+            try:
+                completed_dt = datetime.fromisoformat(str(completed).replace("Z", "+00:00"))
+                lines.append(f"COMPLETED:{completed_dt.strftime('%Y%m%dT%H%M%SZ')}")
+            except ValueError:
+                lines.append(f"COMPLETED:{stamp}")
+        else:
+            lines.append(f"COMPLETED:{stamp}")
+    lines += ["END:VTODO", "END:VCALENDAR"]
+    return "\r\n".join(_fold(line) for line in lines) + "\r\n"
+
+
 class CaldavClient:
     def __init__(self, config: CaldavConfig, transport: Transport | None = None):
         self.config = config
         self.transport = transport or _urllib_transport
         self._collection_ready = False
+        self._checklist_collection_ready = False
 
     def _headers(self, content_type: str | None = None) -> dict:
         token = base64.b64encode(f"{self.config.username}:{self.config.password}".encode()).decode()
@@ -208,6 +269,12 @@ class CaldavClient:
 
     def resource_url(self, uid: str) -> str:
         return self.collection_url() + urllib.parse.quote(uid, safe="@.-_") + ".ics"
+
+    def checklist_collection_url(self) -> str:
+        return self.config.checklist_collection_url
+
+    def checklist_resource_url(self, uid: str) -> str:
+        return self.checklist_collection_url() + urllib.parse.quote(uid, safe="@.-_") + ".ics"
 
     def check_collection(self) -> bool:
         """True if the collection exists (PROPFIND Depth: 0)."""
@@ -246,6 +313,32 @@ class CaldavClient:
                 )
         self._collection_ready = True
 
+    def ensure_checklist_collection(self) -> None:
+        """Create the dedicated running-checklist collection if missing."""
+        if self._checklist_collection_ready:
+            return
+        status, _raw = self._call(
+            "PROPFIND",
+            self.checklist_collection_url(),
+            _PROPFIND_BODY.encode(),
+            "application/xml; charset=utf-8",
+        )
+        if status not in (200, 207):
+            name = self.config.checklist_list_name or "planner-checklist"
+            body = _MKCALENDAR_BODY.format(name=_xml_escape(name)).encode()
+            status, _raw = self._call(
+                "MKCALENDAR",
+                self.checklist_collection_url(),
+                body,
+                "application/xml; charset=utf-8",
+            )
+            if status not in (200, 201, 204, 405, 409):
+                raise CaldavError(
+                    f"CalDAV checklist MKCALENDAR failed: HTTP {status}",
+                    status,
+                )
+        self._checklist_collection_ready = True
+
     def upsert_task(self, day: date, task: dict) -> str:
         """PUT the VTODO over its deterministic resource; returns UID."""
         uid = task_uid(day, task.get("item", "?"))
@@ -268,6 +361,34 @@ class CaldavClient:
         if status not in (200, 201, 204):
             raise CaldavError(f"CalDAV PUT failed: HTTP {status}", status)
         return uid
+
+    def upsert_checklist_task(self, task: dict) -> dict:
+        """Upsert one running-list VTODO; server COMPLETED wins over open."""
+        uid = task["task_uid"]
+        url = self.checklist_resource_url(uid)
+        self.ensure_checklist_collection()
+        sequence, created = 0, None
+        status, raw = self._call("GET", url)
+        if status == 200:
+            text = raw.decode(errors="replace")
+            match = _SEQUENCE_RE.search(text)
+            if match:
+                sequence = int(match.group(1)) + 1
+            match = _CREATED_RE.search(text)
+            if match:
+                created = match.group(1)
+            if re.search(r"^STATUS:COMPLETED\s*$", text, re.MULTILINE):
+                task = dict(task)
+                if task.get("state") != "done":
+                    task["state"] = "done"
+                    task["completed_at"] = task.get("completed_at") or datetime.now(UTC).isoformat()
+        elif status not in (404, 410):
+            raise CaldavError(f"CalDAV checklist GET failed: HTTP {status}", status)
+        body = build_checklist_vtodo(task, sequence=sequence, created=created).encode()
+        status, _raw = self._call("PUT", url, body, "text/calendar; charset=utf-8")
+        if status not in (200, 201, 204):
+            raise CaldavError(f"CalDAV checklist PUT failed: HTTP {status}", status)
+        return task
 
     def delete_task(self, day: date, item) -> bool:
         """DELETE the task's VTODO; absent is success (route moved)."""

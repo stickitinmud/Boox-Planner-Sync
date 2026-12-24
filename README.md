@@ -228,6 +228,32 @@ near-misses stay as read. Bundled English/German common words;
 add more via `BPS_OCR_WORDLIST=/usr/share/dict/words` (colon-
 separated paths), disable with `BPS_OCR_DICTIONARY=off`.
 
+TrOCR confidence is surfaced, not discarded: `scripts/trocr_ocr.py`
+prints JSON with beam-search sequence confidence and runner-up
+readings (other engines may print plain text, or the same JSON;
+plain text simply has no confidence). Alternatives are scored by
+engine confidence plus the dictionary/personal-lexicon prior.
+Low-confidence readings (below `BPS_OCR_LOW_CONFIDENCE`, default
+0.70) are flagged in the email recognition report with their
+alternatives; confident readings add no report pollution.
+
+Personal calibration learns from explicit corrections -- it does
+**not** fine-tune/retrain TrOCR on your handwriting:
+
+```bash
+boox-planner-sync ocr-learn --raw "0ver the hill" \
+  --corrected "over the hill" --confidence 0.42
+boox-planner-sync ocr-calibration
+```
+
+Corrected words join the rerank vocabulary (names/abbreviations
+stop being "corrected" away), repeated exact misreadings become
+substitution rules, and reported confidence is shrunk toward the
+observed accuracy in its confidence bin once a bin has 5+
+samples -- so the percentage gradually means what it says on
+your ink. State lives in `BPS_OCR_LEXICON_FILE` (default
+`state/ocr-lexicon.json`, local only, never committed/uploaded).
+
 Calibrate against a real page without touching sync state:
 
 ```bash

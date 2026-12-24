@@ -61,6 +61,23 @@ def main(argv: list[str] | None = None) -> int:
     p_ocr.add_argument("planner")
     p_ocr.add_argument("--page", type=int, required=True, help="1-based page number")
 
+    p_learn = sub.add_parser(
+        "ocr-learn",
+        help="teach personal lexicon/calibration from a correction")
+    p_learn.add_argument("--raw", required=True,
+                         help="what OCR read, e.g. '0ver the hill'")
+    p_learn.add_argument("--corrected", required=True,
+                         help="what was actually written")
+    p_learn.add_argument("--confidence", type=float, default=None,
+                         help="engine confidence 0..1, if known")
+    p_learn.add_argument("--context", default="")
+    p_learn.add_argument("--file", default=None,
+                         help="lexicon file (default BPS_OCR_LEXICON_FILE "
+                              "or state/ocr-lexicon.json)")
+    p_cal = sub.add_parser(
+        "ocr-calibration",
+        help="personal lexicon size + confidence calibration report")
+    p_cal.add_argument("--file", default=None)
     p_dump = sub.add_parser("glyph-dump", help="dump every stroke rect + claiming detector")
     p_dump.add_argument("planner")
     p_dump.add_argument("--page", type=int, required=True, help="1-based page number")
@@ -275,13 +292,53 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             for entry in ocr_page(page, rows=rows, glyphs=glyphs):
                 if entry.line:
-                    print(f"OCR {entry.line}")
+                    conf = (f" [confidence {entry.confidence:.0%}]"
+                            if entry.confidence is not None else "")
+                    print(f"OCR {entry.line}{conf}")
+                    for alt in entry.alternatives:
+                        print(f"  alt: {alt.get('text')!r} "
+                              f"{alt.get('confidence')}")
                 else:
                     print(
                         f"OCR {entry.row.display}: unavailable "
                         "(see stderr; is tesseract installed / "
                         "BPS_OCR_CMD set?)"
                     )
+        return 0
+
+    if args.command == "ocr-learn":
+        from .calibration import calibration_stats, learn_correction
+
+        data = learn_correction(args.raw, args.corrected,
+                                confidence=args.confidence,
+                                context=args.context, path=args.file)
+        stats = calibration_stats(data)
+        print(f"learned: {args.raw!r} -> {args.corrected!r}")
+        print(f"personal words: {stats['words']}, "
+              f"correction rules: {stats['corrections']}, "
+              f"samples: {stats['samples']}")
+        return 0
+
+    if args.command == "ocr-calibration":
+        from .calibration import calibration_stats, lexicon_path
+
+        stats = calibration_stats(path=args.file)
+        print(f"lexicon: {args.file or lexicon_path()}")
+        print(f"personal words: {stats['words']}, "
+              f"correction rules: {stats['corrections']}, "
+              f"samples: {stats['samples']} "
+              f"({stats['confidence_samples']} with confidence)")
+        if stats["exact_rate"] is not None:
+            print(f"raw readings already exact: "
+                  f"{stats['exact_rate']:.0%}")
+        for b in stats["bins"]:
+            if b["n"]:
+                print(f"  confidence {b['lo']:.0%}-{b['hi']:.0%}: "
+                      f"n={b['n']} mean={b['mean_confidence']:.0%} "
+                      f"accuracy={b['accuracy']:.0%}")
+        if not stats["confidence_samples"]:
+            print("  no confidence samples yet: correct readings "
+                  "with ocr-learn --confidence <0..1>")
         return 0
 
     if args.command == "glyph-dump":

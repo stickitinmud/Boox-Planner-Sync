@@ -73,7 +73,7 @@ from .ics import (
     work_variant_uid,
 )
 from .ocr import (OcrFn, default_ocr, ocr_bracket_rows, ocr_disabled,
-                  ocr_ink_rect, ocr_page, ocr_rect, ocr_row)
+                  ocr_ink_rect, ocr_ink_rect_result, ocr_page, ocr_rect, ocr_row)
 from .pagemap import PageMap, derive_page_map, derive_planner_profile, planner_fingerprint
 from .provenance import (
     Provenance,
@@ -135,6 +135,9 @@ class DayResult:
     # BPS_RESEND_MODE=on; dedupe layer enforces once-per-sighting).
     resend_reports: list[dict] = field(default_factory=list)
     checkbox_reports: list[dict] = field(default_factory=list)
+    # OCR readings with confidence (schedule/notes/checklist);
+    # low-confidence ones are flagged in the email report.
+    ocr_reports: list[dict] = field(default_factory=list)
     email_addresses: list[dict] = field(default_factory=list)
     # [{"glyph": ..., "hour": "1:00 PM", "action": ...}] for the day page
     glyph_actions: list[dict] = field(default_factory=list)
@@ -1142,6 +1145,7 @@ def process(
             resend_reports: list[dict] = []
             _resend_glyphs = []
             checkbox_reports: list[dict] = []
+            ocr_reports: list[dict] = []
             email_addresses: list[dict] = []
             tasks: list[dict] = []
             glyphs = []
@@ -1219,11 +1223,18 @@ def process(
                                         min(_slot.checkbox.y0, _union.y0),
                                         _union.x1 + 1,
                                         max(_slot.checkbox.y1, _union.y1))
+                                _res = ocr_ink_rect_result(
+                                    page, _slot.row, notes_ocr_fn,
+                                    exclude=_exclude)
                                 _rec["text"] = apply_leading_glyph(
-                                    (ocr_ink_rect(
-                                        page, _slot.row, notes_ocr_fn,
-                                        exclude=_exclude) or "").strip(),
+                                    ((_res.text if _res else None)
+                                     or "").strip(),
                                     _leading) or None
+                                if _res is not None:
+                                    _rec["ocr_confidence"] = _res.confidence
+                                    ocr_reports.append(_res.report(
+                                        f"top-priorities slot "
+                                        f"{_rec.get('slot')}"))
                             except Exception:
                                 _rec["text"] = None
                 # Action-keyed, kind-agnostic: any glyph mapped to
@@ -1253,13 +1264,22 @@ def process(
                         page, glyph_kind=ocr_glyph, ocr_fn=ocr_fn, rows=rows, glyphs=glyphs
                     )
                     ocr_lines = [e.line for e in entries if e.line]
+                    ocr_reports += [
+                        {"context": f"schedule {e.row.display}",
+                         "text": e.text, "confidence": e.confidence,
+                         "raw_confidence": e.raw_confidence,
+                         "alternatives": e.alternatives,
+                         "low_confidence": (e.confidence is not None
+                                            and e.confidence < 0.70)}
+                        for e in entries if e.text
+                        and e.confidence is not None]
                 if notes_ocr_fn is not None or not ocr_off:
                     from .notes_ocr import notes_markdown as _notes_md
                     from .notes_ocr import notes_ocr_mode as _notes_mode
                     if _notes_mode() != "off":
                         notes_md, notes_html = _notes_md(
                             page, derive_zones(page, "day"),
-                            ocr_fn=notes_ocr_fn)
+                            ocr_fn=notes_ocr_fn, reports=ocr_reports)
             # Email addresses from OCR text (report-only, never sent
             # to): two-line wraps joined, domain fuzzy-corrected.
             email_addresses = recognize_addresses(
@@ -1721,6 +1741,7 @@ def process(
                     envelope_reports=envelope_reports,
                     resend_reports=resend_reports,
                     checkbox_reports=checkbox_reports,
+                    ocr_reports=ocr_reports,
                     email_addresses=email_addresses,
                     glyph_actions=glyph_records,
                     glyph_tags=glyph_tags,
@@ -1765,6 +1786,7 @@ def process(
                     "envelope_reports": envelope_reports,
                     "resend_reports": resend_reports,
                     "checkbox_reports": checkbox_reports,
+                    "ocr_reports": ocr_reports,
                     "email_addresses": email_addresses,
                     "glyph_actions": glyph_records,
                     "glyph_tags": glyph_tags,
@@ -2017,6 +2039,7 @@ def _write_manifest(out_dir: Path, result: RunResult) -> None:
                 "envelope_reports": d.envelope_reports,
                 "resend_reports": d.resend_reports,
                 "checkbox_reports": d.checkbox_reports,
+                "ocr_reports": d.ocr_reports,
                 "email_addresses": d.email_addresses,
                 "glyph_actions": d.glyph_actions,
                 "tasks": d.tasks,

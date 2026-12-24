@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **TrOCR confidence + personal calibration/lexicon.** The TrOCR
+  engine script now emits JSON: beam sequence confidence plus
+  runner-up alternatives (plain-text engines unchanged, no
+  confidence). Alternatives are reranked by confidence +
+  dictionary/personal prior; low-confidence readings are flagged
+  in the email recognition report with alternatives, confident
+  ones stay silent. `ocr-learn --raw ... --corrected ...
+  [--confidence x]` teaches a personal lexicon (corrected words
+  join rerank vocabulary, exact misreadings become substitutions)
+  and calibration samples; `ocr-calibration` reports observed
+  accuracy per confidence bin, and reported confidence shrinks
+  toward it (5+ samples/bin). This is lexicon/calibration
+  learning, **not** TrOCR fine-tuning. Lexicon state:
+  `BPS_OCR_LEXICON_FILE` or `state/ocr-lexicon.json` (local,
+  gitignored). Real-ink verification pending.
+
 - **Dictionary-confidence OCR reranking (not a gate).** Near-miss
   OCR words are corrected toward a unique dictionary neighbour
   with a margin over the runner-up; OCR confusions (rn/m, 1/l,

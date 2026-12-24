@@ -503,6 +503,19 @@ def recognition_report_lines(day, route: str = "personal") -> list[str]:
         lines.append(
             f"- Checkbox slot {rec.get('slot')}: {rec.get('box_source')} "
             f"box, state={rec.get('state')}, mark={rec.get('mark')}")
+    for rec in getattr(day, "ocr_reports", []) or []:
+        conf = rec.get("confidence")
+        if conf is None or not rec.get("low_confidence", conf < 0.70):
+            continue
+        alts = ", ".join(
+            f"{a.get('text')!r}" for a in rec.get("alternatives") or []
+            if a.get("text") and a.get("text") != rec.get("text"))
+        lines.append(
+            f"- OCR low confidence ({conf:.0%}) "
+            f"[{rec.get('context') or 'ocr'}]: {rec.get('text')!r}"
+            + (f"; alternatives: {alts}" if alts else "")
+            + "; correct it with: boox-planner-sync ocr-learn "
+              "--raw <reading> --corrected <text>")
     for rec in getattr(day, "email_addresses", []) or []:
         lines.append(
             f"- Email address recognized (report-only, not sent to): "
@@ -868,6 +881,7 @@ def _pending_record(day: DayResult, extract_base_url=None, route="personal", con
         "resend_reports": list(getattr(day, "resend_reports", []) or []),
         "output_prefix": getattr(day, "output_prefix", "") or "",
         "checkbox_reports": list(getattr(day, "checkbox_reports", []) or []),
+        "ocr_reports": list(getattr(day, "ocr_reports", []) or []),
         "email_addresses": list(getattr(day, "email_addresses", []) or []),
         "extract_path": str(day.extract_path) if day.extract_path else None,
         "extract_base_url": extract_base_url,
@@ -913,6 +927,7 @@ def _day_from_record(record: dict) -> DayResult:
         resend_reports=record.get("resend_reports") or [],
         output_prefix=record.get("output_prefix") or "",
         checkbox_reports=record.get("checkbox_reports") or [],
+        ocr_reports=record.get("ocr_reports") or [],
         email_addresses=record.get("email_addresses") or [],
         provenance=record.get("provenance") or {},
         routes=record.get("routes") or [record.get("route", "personal")],

@@ -24,7 +24,7 @@ from .checklist import (ChecklistConfig, apply_leading_glyph,
                         leading_plus_or_t, normalize_task_title,
                         planner_slots, plus_on_checkbox, todo_slots)
 from .glyphs import stroke_polylines, stroke_rects
-from .ocr import ocr_ink_rect
+from .ocr import ocr_ink_rect_result
 from .pagemap import derive_page_map
 from .tasklist import donelog_line, fuzzy_title_match, render_mirror, task_record
 from .zones import derive_zones
@@ -92,12 +92,16 @@ def read_planner_checklist(doc, config: ChecklistConfig, ocr_fn=None,
                     min(slot.checkbox.x0, union.x0),
                     min(slot.checkbox.y0, union.y0),
                     union.x1 + 1, max(slot.checkbox.y1, union.y1))
-            text = (ocr_ink_rect(page, slot.row, ocr_fn, exclude=exclude)
-                    if st != "ambiguous" else None)
+            res = (ocr_ink_rect_result(page, slot.row, ocr_fn,
+                                       exclude=exclude)
+                   if st != "ambiguous" else None)
+            text = res.text if res else None
             text = apply_leading_glyph(text, leading)
             observations.append({"slot": slot, "state": st, "ocr_text": text,
                                  "box_source": slot.box_source,
                                  "force_add": plus_on_checkbox(slot, rects),
+                                 "ocr_confidence": res.confidence if res else None,
+                                 "ocr_alternatives": res.alternatives if res else [],
                                  "leading": leading,
                                  "mark": marks.get(slot.task_uid)})
     return observations
@@ -115,9 +119,10 @@ def read_todo_checklist(doc, file_stem: str, config, ocr_fn=None) -> list[dict]:
             if st == "empty":
                 continue
             observations.append({"slot": slot, "state": st,
-                                 "ocr_text": ocr_ink_rect(
-                                     page, slot.row, ocr_fn,
-                                     exclude=slot.checkbox)})
+                                 "ocr_text": (lambda r: r.text if r else None)(
+                                     ocr_ink_rect_result(
+                                         page, slot.row, ocr_fn,
+                                         exclude=slot.checkbox))})
     return observations
 
 

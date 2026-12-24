@@ -17,6 +17,7 @@ generic titles where OCR would have supplied one.
 
 from __future__ import annotations
 
+import json
 import os
 import shlex
 import subprocess
@@ -26,7 +27,8 @@ from dataclasses import dataclass
 
 import pymupdf
 
-from .wordrank import rerank_text
+from .calibration import apply_personal, calibrated_confidence, personal_words
+from .wordrank import dictionary_words, rerank_text, word_confidence
 from .glyphs import (
     Glyph,
     HourRow,
@@ -66,7 +68,115 @@ BLOCK_WIDTH = 105.0
 DESCENDER_ALLOWANCE = 6.0
 
 # Injectable for tests: PNG bytes in, recognised text (or None) out.
-OcrFn = Callable[[bytes], "str | None"]
+OcrFn = Callable[[bytes], "str | dict | OcrResult | None"]
+
+
+@dataclass
+class OcrResult:
+    """One OCR reading with engine confidence, when the engine has any.
+
+    Engines may print plain text (tesseract: confidence None) or one
+    JSON object {"text", "confidence", "alternatives":
+    [{"text", "confidence"}]} (scripts/trocr_ocr.py: beam-search
+    sequence confidence + runner-up readings). ``confidence`` here
+    is calibrated against correction samples (calibration.py);
+    ``raw_confidence`` is what the engine claimed.
+    """
+    text: str | None
+    confidence: float | None = None
+    raw_confidence: float | None = None
+    alternatives: list = None
+
+    def __post_init__(self):
+        if self.alternatives is None:
+            self.alternatives = []
+
+    @property
+    def low_confidence(self) -> bool:
+        try:
+            threshold = float(os.environ.get(
+                "BPS_OCR_LOW_CONFIDENCE") or 0.70)
+        except ValueError:
+            threshold = 0.70
+        return (self.confidence is not None
+                and self.confidence < threshold)
+
+    def report(self, context: str = "") -> dict:
+        return {"context": context, "text": self.text,
+                "confidence": self.confidence,
+                "raw_confidence": self.raw_confidence,
+                "alternatives": self.alternatives,
+                "low_confidence": self.low_confidence}
+
+
+def parse_engine_output(raw) -> OcrResult:
+    """Plain text, JSON text, dict, or OcrResult -> OcrResult."""
+    if raw is None or isinstance(raw, OcrResult):
+        return raw if raw is not None else OcrResult(None)
+    if isinstance(raw, dict):
+        data = raw
+    else:
+        text = " ".join(str(raw).split())
+        if not text:
+            return OcrResult(None)
+        if not text.startswith("{"):
+            return OcrResult(text)
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return OcrResult(text)
+        if not isinstance(data, dict) or "text" not in data:
+            return OcrResult(text)
+    def _conf(v):
+        try:
+            return max(0.0, min(1.0, float(v))) if v is not None else None
+        except (TypeError, ValueError):
+            return None
+    alts = []
+    for a in data.get("alternatives") or []:
+        if isinstance(a, dict) and a.get("text"):
+            alts.append({"text": " ".join(str(a["text"]).split()),
+                         "confidence": _conf(a.get("confidence"))})
+        elif isinstance(a, str) and a.strip():
+            alts.append({"text": " ".join(a.split()), "confidence": None})
+    text = " ".join(str(data.get("text") or "").split()) or None
+    return OcrResult(text, confidence=_conf(data.get("confidence")),
+                     raw_confidence=_conf(data.get("confidence")),
+                     alternatives=alts)
+
+
+def _finalize(result: OcrResult) -> OcrResult:
+    """Personal lexicon + dictionary rerank + candidate choice.
+
+    Beam alternatives are scored by engine confidence plus a
+    dictionary/personal-lexicon prior; the winner is then
+    substitution/dictionary corrected. Dictionary stays a prior,
+    never a gate: a confident unknown word still wins.
+    """
+    if not result.text:
+        return OcrResult(None, result.confidence,
+                         result.raw_confidence, result.alternatives)
+    words = dictionary_words() | personal_words()
+    candidates = [{"text": result.text,
+                   "confidence": result.raw_confidence}]
+    candidates += [a for a in result.alternatives
+                   if a["text"] != result.text]
+    def score(c):
+        toks = c["text"].split()
+        prior = (sum(word_confidence(t.strip(".,;:!?()[]{}"), words)
+                     for t in toks) / len(toks)) if toks else 0.5
+        conf = c["confidence"] if c["confidence"] is not None else 0.5
+        return 0.75 * conf + 0.25 * prior
+    best = max(candidates, key=score)
+    # Only overrule the engine top choice on a clear margin.
+    if best is not candidates[0] and score(best) - score(candidates[0]) < 0.05:
+        best = candidates[0]
+    text = rerank_text(apply_personal(best["text"]), words=words)
+    raw_conf = best["confidence"]
+    return OcrResult(" ".join(text.split()) or None,
+                     confidence=calibrated_confidence(raw_conf),
+                     raw_confidence=raw_conf,
+                     alternatives=result.alternatives)
 
 
 @dataclass
@@ -74,6 +184,13 @@ class OcrEntry:
     row: HourRow
     glyph: Glyph
     text: str | None  # None when OCR was unavailable/failed
+    confidence: float | None = None
+    raw_confidence: float | None = None
+    alternatives: list = None
+
+    def __post_init__(self):
+        if self.alternatives is None:
+            self.alternatives = []
 
     @property
     def line(self) -> str | None:
@@ -84,6 +201,12 @@ class OcrEntry:
 
 
 def default_ocr(png: bytes, cmd: str | None = None, force: bool = False) -> str | None:
+    result = default_ocr_result(png, cmd=cmd, force=force)
+    return result.text if result else None
+
+
+def default_ocr_result(png: bytes, cmd: str | None = None,
+                       force: bool = False) -> OcrResult | None:
     """Run the configured OCR command over *png*; None on any failure.
 
     Returns None without invoking anything when OCR is switched off
@@ -118,8 +241,7 @@ def default_ocr(png: bytes, cmd: str | None = None, force: bool = False) -> str 
             file=sys.stderr,
         )
         return None
-    text = " ".join(proc.stdout.decode(errors="replace").split())
-    return text or None
+    return parse_engine_output(proc.stdout.decode(errors="replace"))
 
 
 def block_rect(row: HourRow, page_rect: pymupdf.Rect) -> pymupdf.Rect:
@@ -226,54 +348,49 @@ def tight_ink_rect(page: pymupdf.Page, rect: pymupdf.Rect,
     return tight & page.rect
 
 
-def ocr_row(page: pymupdf.Page, row: HourRow, ocr_fn: OcrFn | None = None) -> str | None:
-    """Render *row*'s block at 300 dpi and OCR it; None if unavailable.
-
-    With no injected *ocr_fn* and OCR switched off, returns None
-    before rendering anything.
-    """
+def ocr_row_result(page: pymupdf.Page, row: HourRow,
+                   ocr_fn: OcrFn | None = None) -> OcrResult | None:
     if ocr_fn is None and ocr_disabled():
         return None
     clip = tight_block_rect(page, row)
     if clip.is_empty:
         return None
-    png = render_ink_png(page, clip)
-    if ocr_fn is not None:
-        try:
-            text = ocr_fn(png)
-        except Exception as exc:  # injected engines must not crash us
-            print(f"boox-planner-sync: OCR function failed: {exc}", file=sys.stderr)
-            return None
-    else:
-        text = default_ocr(png)
-    if text is None:
+    return _run_ocr(render_ink_png(page, clip), ocr_fn)
+
+
+def ocr_row(page: pymupdf.Page, row: HourRow, ocr_fn: OcrFn | None = None) -> str | None:
+    """Render *row*'s block at 300 dpi and OCR it; None if unavailable."""
+    result = ocr_row_result(page, row, ocr_fn)
+    return result.text if result else None
+
+
+def _run_ocr(png: bytes, ocr_fn: OcrFn | None) -> OcrResult | None:
+    try:
+        raw = ocr_fn(png) if ocr_fn is not None else default_ocr_result(png)
+    except Exception as exc:  # injected engines must not crash us
+        print(f"boox-planner-sync: OCR function failed: {exc}",
+              file=sys.stderr)
         return None
-    return rerank_text(" ".join(str(text).split())) or None
+    if raw is None:
+        return None
+    result = _finalize(parse_engine_output(raw))
+    return result if result.text else None
 
 
-def ocr_rect(page: pymupdf.Page, rect: pymupdf.Rect, ocr_fn: OcrFn | None = None) -> str | None:
-    """OCR one arbitrary crop (index title line, note heading).
-
-    Same contract as ocr_row: None when OCR is off/unavailable,
-    never raises for an injected engine failure.
-    """
+def ocr_rect_result(page: pymupdf.Page, rect: pymupdf.Rect,
+                    ocr_fn: OcrFn | None = None) -> OcrResult | None:
     if ocr_fn is None and ocr_disabled():
         return None
     clip = rect & page.rect
     if clip.is_empty:
         return None
-    png = render_ink_png(page, clip)
-    if ocr_fn is not None:
-        try:
-            text = ocr_fn(png)
-        except Exception as exc:
-            print(f"boox-planner-sync: OCR function failed: {exc}", file=sys.stderr)
-            return None
-    else:
-        text = default_ocr(png)
-    if text is None:
-        return None
-    return rerank_text(" ".join(str(text).split())) or None
+    return _run_ocr(render_ink_png(page, clip), ocr_fn)
+
+
+def ocr_rect(page: pymupdf.Page, rect: pymupdf.Rect, ocr_fn: OcrFn | None = None) -> str | None:
+    """OCR one arbitrary crop (index title line, note heading)."""
+    result = ocr_rect_result(page, rect, ocr_fn)
+    return result.text if result else None
 
 
 def ocr_ink_rect(page: pymupdf.Page, rect: pymupdf.Rect,
@@ -285,10 +402,19 @@ def ocr_ink_rect(page: pymupdf.Page, rect: pymupdf.Rect,
     the engine, so empty checklist rows cost no OCR call and cannot
     hallucinate text from printed furniture.
     """
+    result = ocr_ink_rect_result(page, rect, ocr_fn=ocr_fn,
+                                 exclude=exclude)
+    return result.text if result else None
+
+
+def ocr_ink_rect_result(page: pymupdf.Page, rect: pymupdf.Rect,
+                        ocr_fn: OcrFn | None = None,
+                        exclude: pymupdf.Rect | None = None
+                        ) -> OcrResult | None:
     tight = tight_ink_rect(page, rect, exclude=exclude)
     if tight is None or tight.is_empty:
         return None
-    return ocr_rect(page, tight, ocr_fn=ocr_fn)
+    return ocr_rect_result(page, tight, ocr_fn=ocr_fn)
 
 
 def ocr_page(
@@ -318,7 +444,13 @@ def ocr_page(
         if key in seen_rows:
             continue
         seen_rows.add(key)
-        entries.append(OcrEntry(row=glyph.row, glyph=glyph, text=ocr_row(page, glyph.row, ocr_fn)))
+        res = ocr_row_result(page, glyph.row, ocr_fn)
+        entries.append(OcrEntry(
+            row=glyph.row, glyph=glyph,
+            text=res.text if res else None,
+            confidence=res.confidence if res else None,
+            raw_confidence=res.raw_confidence if res else None,
+            alternatives=res.alternatives if res else []))
     entries.sort(key=lambda e: e.row.center_y)
     return entries
 

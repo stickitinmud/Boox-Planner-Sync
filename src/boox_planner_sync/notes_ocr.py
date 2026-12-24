@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 import pymupdf
 
 from .glyphs import stroke_polylines, stroke_rects
-from .ocr import OcrFn, ocr_disabled, ocr_rect
+from .ocr import OcrFn, ocr_disabled, ocr_rect_result
 from .zones import PageZones, derive_zones
 
 INDENT_STEP = 16.0  # pt per outline level
@@ -157,6 +157,8 @@ class NoteLine:
     level: int = 0
     kind: str = "text"  # text | bullet | numbered | heading
     number: int | None = None
+    confidence: float | None = None
+    alternatives: list = field(default_factory=list)
 
 
 @dataclass
@@ -265,9 +267,12 @@ def structure_lines(
             columns.append(start)
     out: list[NoteLine] = []
     for (line, has_bullet, crop), start in zip(prepared, starts, strict=True):
-        text = ocr_rect(page, crop, ocr_fn=ocr_fn)
+        res = ocr_rect_result(page, crop, ocr_fn=ocr_fn)
+        text = res.text if res else None
         if not text:
             continue
+        conf = res.confidence if res else None
+        alts = res.alternatives if res else []
         level = min(MAX_LEVEL, sum(1 for c in columns if start - c > 10))
         if use_markers:
             while True:
@@ -277,19 +282,21 @@ def structure_lines(
                 level = min(MAX_LEVEL, level + 1)
                 text = text[m.end():].strip()
         if line.underline:
-            out.append(NoteLine(text=text, level=0, kind="heading"))
+            out.append(NoteLine(text=text, level=0, kind="heading", confidence=conf, alternatives=alts))
             continue
         m = _NUMBERED.match(text)
         if m:
             out.append(NoteLine(text=m.group(2), level=level,
-                                kind="numbered", number=int(m.group(1))))
+                                kind="numbered", number=int(m.group(1)),
+                                confidence=conf, alternatives=alts))
             continue
         m = _BULLET_TEXT.match(text)
         if m:
-            out.append(NoteLine(text=m.group(1), level=level, kind="bullet"))
+            out.append(NoteLine(text=m.group(1), level=level, kind="bullet", confidence=conf, alternatives=alts))
             continue
         out.append(NoteLine(text=text, level=level,
-                            kind="bullet" if has_bullet else "text"))
+                            kind="bullet" if has_bullet else "text",
+                            confidence=conf, alternatives=alts))
     return out
 
 
@@ -341,6 +348,7 @@ def notes_markdown(
     page: pymupdf.Page,
     zones: PageZones | None = None,
     ocr_fn: OcrFn | None = None,
+    reports: list | None = None,
 ) -> tuple[str, str]:
     """(markdown, html) for the day page notes section; ("","") if none."""
     if ocr_fn is None and ocr_disabled():
@@ -356,4 +364,12 @@ def notes_markdown(
         return "", ""
     if not lines:
         return "", ""
+    if reports is not None:
+        for line in lines:
+            if line.confidence is not None:
+                reports.append({
+                    "context": "notes", "text": line.text,
+                    "confidence": line.confidence,
+                    "alternatives": line.alternatives,
+                    "low_confidence": line.confidence < 0.70})
     return render_markdown(lines), render_html(lines)

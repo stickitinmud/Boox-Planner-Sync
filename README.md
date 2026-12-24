@@ -497,9 +497,11 @@ task-list name (created automatically on the first work task if
 missing); or point `BPS_CALDAV_URL` at the full collection URL and
 leave `LIST` unset. Verify with `boox-planner-sync caldav-status`.
 Tasks carry the same deterministic UID as Google/Graph tasks,
-checked = completed, due = planner date; erasing the circled-X
-(route move back to personal) deletes the VTODO. Failures queue
-and retry next poll like the other adapters.
+checked = completed, due = planner date. Task summaries visibly
+start with `[x]` when complete and `[ ]` when open, alongside the
+native VTODO status. Erasing the circled-X (route move back to
+personal) deletes the VTODO. Failures queue and retry next poll
+like the other adapters.
 
 ### Outbox, mapping, notes backends
 

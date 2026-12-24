@@ -156,6 +156,7 @@ def build_vtodo(
     title = task.get("text") or f"Planner task {day.isoformat()} item {item}"
     if PROJECT_TAG not in title:
         title = f"{PROJECT_TAG} {title}"
+    title = f"{'[x]' if checked else '[ ]'} {title}"
     description = tag_line(uid) + f"\nProvenance: date={day.isoformat()} source=printed-date"
     lines = [
         "BEGIN:VCALENDAR",

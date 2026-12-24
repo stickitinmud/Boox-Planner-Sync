@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **CalDAV checklist prefixes.** Work-route CalDAV `VTODO` summaries now
+  visibly start with `[ ]` or `[x]`, matching native
+  `NEEDS-ACTION`/`COMPLETED` status and `PERCENT-COMPLETE` values.
+
 - **Work-email-only checkbox.** GUI Routes card checkbox
   "Work email only (don't deliver to Gmail inbox)", persisted as
   `BPS_EMAIL_WORK_ONLY=on|off` in `.env` (other lines preserved,

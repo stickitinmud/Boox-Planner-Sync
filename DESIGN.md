@@ -96,13 +96,12 @@ work-routed (per-section policy is an open question).
 
 ## Future: envelope recipient (planned, Phase 1)
 
-Planned only, not implemented. This supersedes the Copilot PR #4
-`@`-sign / Gmail-contacts / send design, which is not adopted.
-The envelope glyph is the only trigger; a recipient handwritten
-beside it may be OCR'd into a Drafts-only draft `To:` as read,
-with no contacts/address-book gate, for user review. Phase 1
-never sends. See ROADMAP "Envelope recipient, Phase 1" and
-GLYPHS.md.
+Planned only, not implemented. `@` identifies the recipient
+candidate; the envelope glyph carries send intent. No
+Gmail-contacts/address-book gate (superseding Copilot PR #4's
+contacts lookup and send-on-resolve). Phase 1 is Drafts-only
+and never sends; candidate goes in `To:` as read for review.
+See ROADMAP "Envelope recipient, Phase 1" and GLYPHS.md.
 
 ## Multi-day events
 

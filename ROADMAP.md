@@ -120,23 +120,29 @@ design below is Phase 1 specification only, not working behaviour.
 
 ### Envelope recipient, Phase 1 (planned only)
 
-This supersedes the Copilot PR #4 design (`@`-sign trigger on a
-Notes page, Gmail-contacts lookup gate, then send). That design
-is **not** adopted: no `@` trigger, no contacts lookup, no send.
+This supersedes the Copilot PR #4 design in part: its
+Gmail-contacts lookup gate and send-on-resolve are **not**
+adopted. Two pieces are kept, with distinct roles:
 
-- The envelope glyph is the only trigger. A recipient name or
-  address handwritten on the same line/block as the envelope is
-  OCR'd (only when OCR is enabled) and recorded as a candidate
-  with its provenance (planner date, page, zone, OCR text).
+- `@` = recipient candidate identifier. A handwritten `@`
+  before a name/address marks that text as the recipient
+  candidate; OCR (only when enabled) reads it and records it
+  with provenance (planner date, page, zone, OCR text). `@`
+  alone does nothing - it identifies, it does not act.
+- Envelope = send intent. The envelope glyph beside the block
+  is the action signal: "this is meant to be emailed." Without
+  an envelope, an `@` candidate is record-only; without an `@`
+  candidate, an envelope draft leaves `To:` blank for review.
 - No contacts gate: Phase 1 does not look the candidate up in
   Gmail contacts or any address book, and does not require a
-  known-contact match. The candidate is placed in the draft
-  `To:` as read, or left blank when OCR is off/unreadable, for
-  the user to check and correct during review. No recipient is
-  inferred from calendar attendees, routing glyphs, or prior mail.
-- Phase 1 never sends: output is a Drafts-only IMAP APPEND for
-  review. No auto-send and no scheduled send in Phase 1; sending
-  is a separate, later decision.
+  known-contact match. The candidate goes in the draft `To:` as
+  read, or blank when OCR is off/unreadable, for the user to
+  check and correct. No recipient is inferred from calendar
+  attendees, routing glyphs, or prior mail.
+- Phase 1 records send intent but never sends: output is a
+  Drafts-only IMAP APPEND for review. No auto-send and no
+  scheduled send in Phase 1; actual sending is a separate,
+  later phase.
 - Personal/work routing still applies to where the draft is
   created; a handwritten recipient never overrides route masking,
   and reflect/journal ink is never addressed or drafted to a work
@@ -144,8 +150,8 @@ is **not** adopted: no `@` trigger, no contacts lookup, no send.
 - New delivery must respect the flood guard/baseline and the
   per-poll cap, and re-syncing the same envelope must update the
   same draft identity instead of creating duplicates.
-- Open questions before implementation: where the recipient is
-  written relative to the envelope, OCR confidence handling, and
+- Open questions before implementation: `@` candidate placement
+  relative to the envelope/block, OCR confidence handling, and
   draft-update identity on IMAP servers that cannot replace a
   draft in place.
 

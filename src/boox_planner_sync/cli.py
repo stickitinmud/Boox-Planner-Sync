@@ -130,6 +130,43 @@ def main(argv: list[str] | None = None) -> int:
     p_gui.add_argument("--port", type=int, default=None, help="default: BPS_GUI_PORT or 8766")
     p_gui.add_argument("--repo", default=None, help="checkout path (default: cwd)")
     p_gui.add_argument("--state", default=None, help="state.json path")
+    p_fx = sub.add_parser(
+        "fixture",
+        help="capture next poll change as a replayable test fixture / replay it offline",
+    )
+    fx_sub = p_fx.add_subparsers(dest="fixture_command", required=True)
+    p_fx_arm = fx_sub.add_parser(
+        "arm", help="capture the NEXT changed planner poll, then disarm"
+    )
+    p_fx_arm.add_argument("--name", required=True, help="fixture name, e.g. jan3-comprehensive")
+    p_fx_arm.add_argument("--dir", default="fixtures", help="fixture root (default fixtures/)")
+    p_fx_arm.add_argument("--state", default="state/state.json")
+    p_fx_status = fx_sub.add_parser("status", help="show armed capture, if any")
+    p_fx_status.add_argument("--state", default="state/state.json")
+    p_fx_disarm = fx_sub.add_parser("disarm", help="cancel an armed capture")
+    p_fx_disarm.add_argument("--state", default="state/state.json")
+    p_fx_cap = fx_sub.add_parser(
+        "capture", help="capture a fixture from local PDFs + state right now"
+    )
+    p_fx_cap.add_argument("planner", help="changed planner PDF")
+    p_fx_cap.add_argument("--name", required=True)
+    p_fx_cap.add_argument("--dir", default="fixtures")
+    p_fx_cap.add_argument("--baseline", help="previous planner PDF")
+    p_fx_cap.add_argument("--state", default="state/state.json")
+    p_fx_cap.add_argument("--overwrite", action="store_true")
+    p_fx_replay = fx_sub.add_parser(
+        "replay", help="replay a fixture offline (no WebDAV/email/calendar)"
+    )
+    p_fx_replay.add_argument("fixture", help="fixture directory")
+    p_fx_replay.add_argument("--out", default=None, help="default: <fixture>-replay-out/")
+    p_fx_replay.add_argument(
+        "--record", action="store_true",
+        help="write expected.json from this replay (later replays compare)",
+    )
+    p_fx_replay.add_argument(
+        "--ocr", action="store_true",
+        help="allow configured OCR engine (default off: deterministic)",
+    )
     sub.add_parser("google-status", help="resolve Google calendar/tasks target (env config)")
     p_cleanup = sub.add_parser(
         "google-cleanup",
@@ -324,6 +361,66 @@ def main(argv: list[str] | None = None) -> int:
         if args.yes:
             state.save()
         return 0
+
+    if args.command == "fixture":
+        from .fixture import (
+            FixtureError,
+            arm_capture,
+            armed_capture,
+            disarm_capture,
+            replay_fixture,
+            write_fixture,
+        )
+
+        try:
+            if args.fixture_command == "arm":
+                arm = arm_capture(State(Path(args.state)), args.name, Path(args.dir))
+                print(
+                    f"fixture capture armed: {arm['name']} -> {arm['dir']}/{arm['name']} "
+                    "(next changed planner poll; one-shot)"
+                )
+                return 0
+            if args.fixture_command == "status":
+                arm = armed_capture(State(Path(args.state)))
+                print(json.dumps(arm, indent=1) if arm else "no fixture capture armed")
+                return 0
+            if args.fixture_command == "disarm":
+                disarm_capture(State(Path(args.state)))
+                print("fixture capture disarmed")
+                return 0
+            if args.fixture_command == "capture":
+                state = State(Path(args.state))
+                dest = write_fixture(
+                    Path(args.dir) / args.name,
+                    Path(args.planner),
+                    state_before=state._root,
+                    planner_name=Path(args.planner).name,
+                    baseline_pdf=Path(args.baseline) if args.baseline else None,
+                    overwrite=args.overwrite,
+                )
+                print(f"fixture captured: {dest}")
+                return 0
+            if args.fixture_command == "replay":
+                fixture_dir = Path(args.fixture)
+                out = Path(args.out) if args.out else Path(f"{fixture_dir}-replay-out")
+                summary, mismatches = replay_fixture(
+                    fixture_dir, out, ocr=args.ocr, record=args.record
+                )
+                print(json.dumps(summary, indent=1, sort_keys=True))
+                print(f"replay output: {out}")
+                if args.record:
+                    print(f"expected recorded: {fixture_dir / 'expected.json'}")
+                for mismatch in mismatches:
+                    print(f"MISMATCH: {mismatch}")
+                if mismatches:
+                    return 1
+                if (fixture_dir / "expected.json").exists() and not args.record:
+                    print("replay matches expected.json")
+                return 0
+        except FixtureError as exc:
+            print(str(exc))
+            return 2
+        return 1
 
     if args.command == "gui":
         from .gui import serve

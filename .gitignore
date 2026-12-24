@@ -11,3 +11,5 @@ config.toml
 .coverage
 htmlcov/
 !examples/planners/*.pdf
+fixtures/
+*-replay-out/

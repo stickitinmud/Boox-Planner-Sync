@@ -886,9 +886,42 @@ class Poller:
             staging = self.work_dir / "staging" / f"{slug}.pdf"
         else:
             staging = self.work_dir / "staging" / "planner.pdf"
+        # Capture/replay fixture (fixture.py): when armed, the
+        # pre-download staging file is the prior planner version --
+        # preserve it before download overwrites it, then snapshot
+        # planner + state-before before process() advances anything.
+        from .fixture import armed_capture, capture_from_poll
+
+        capture_baseline = None
+        if armed_capture(self.state) is not None and staging.exists():
+            capture_baseline = staging.with_suffix(".capture-baseline.pdf")
+            capture_baseline.parent.mkdir(parents=True, exist_ok=True)
+            capture_baseline.write_bytes(staging.read_bytes())
         self.client.download(planner_path, staging)
         out_dir = self.work_dir / "out"
         override = self.config.planner_route_for(planner_path)
+        if armed_capture(self.state) is not None:
+            try:
+                captured = capture_from_poll(
+                    self.state,
+                    planner_path=planner_path,
+                    staging_pdf=staging,
+                    baseline_pdf=capture_baseline,
+                    etag=etag,
+                    output_prefix=output_prefix,
+                    force_work=bool(override and override[0] == "all"),
+                    allow_backfill=self.config.allow_backfill,
+                    max_days_per_run=max_days or self.config.max_days_per_poll,
+                )
+                if captured is not None:
+                    self._status(
+                        f"fixture captured: {captured} "
+                        f"(replay: boox-planner-sync fixture replay {captured})"
+                    )
+            except Exception as exc:  # capture must not block delivery
+                self._status(
+                    f"fixture capture failed (still armed): {exc}", level="error"
+                )
         try:
             result = process(
                 staging,

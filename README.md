@@ -253,6 +253,32 @@ boox-planner-sync process planner-newer.pdf --out out/ --state state/state.json
 First run without `--baseline` just initializes the baseline from the
 current file and emits nothing.
 
+### Capture / replay a real change (no repeated device tests)
+
+Arm a one-shot capture, write on the device once, and the next poll
+that sees a change saves a replayable fixture (changed planner,
+previous planner, state-before snapshot, metadata) under
+`fixtures/<name>/`, then disarms:
+
+```bash
+boox-planner-sync fixture arm --name jan3-comprehensive
+# write on the BOOX; let the poller run; then, any time later:
+boox-planner-sync fixture replay fixtures/jan3-comprehensive --record
+boox-planner-sync fixture replay fixtures/jan3-comprehensive   # compares
+boox-planner-sync fixture status   # / disarm
+```
+
+Replay runs only the local pipeline against a throwaway copy of the
+captured state: no WebDAV, no email/calendar/task delivery, fixture
+never mutated, OCR off by default (`--ocr` to allow the configured
+engine). `--record` writes `expected.json` (changed pages, days,
+routes, SEQUENCEs, timed blocks, output filenames); later replays
+exit non-zero on a mismatch, so a captured real-ink change becomes a
+regression test. `fixture capture PLANNER.pdf --name X --baseline
+OLD.pdf` builds one from local files instead. Fixtures contain real
+handwriting and state: `fixtures/` is gitignored, never commit or
+share them.
+
 ## Poller mode (WebDAV)
 
 1. On the BOOX, bind your WebDAV server (Library → Cloud Storage) and

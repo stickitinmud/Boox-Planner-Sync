@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- **Capture/replay test fixtures.** `boox-planner-sync fixture arm
+  --name jan3-comprehensive` arms a one-shot capture: the next poll
+  that sees a changed planner saves `fixtures/<name>/` (changed
+  planner PDF, previous staging PDF as baseline, state-before
+  snapshot, meta with etag/today/settings/hashes) before processing,
+  then disarms -- even if processing fails, so retries cannot
+  overwrite the evidence. `fixture replay fixtures/<name>` reruns
+  that exact change offline (local pipeline only; no WebDAV, email,
+  calendar or task delivery; fixture read-only; OCR off unless
+  `--ocr`), `--record` writes `expected.json` and later replays
+  compare against it (non-zero exit on mismatch). `fixture
+  capture/status/disarm` cover local-file capture and arm
+  management. Fixtures hold real handwriting/state and are
+  gitignored. Not yet captured on real ink: the earlier Jan 3
+  comprehensive test survives only as extract/ICS output, not as a
+  replayable source planner + state, so it must be re-captured once
+  with `fixture arm`.
+
 - **Top Priorities checklist in work email.** The work-route email
   body now includes a checklist section (distinct from notes OCR):
   every printed/hand-drawn Top Priorities checkbox with checked

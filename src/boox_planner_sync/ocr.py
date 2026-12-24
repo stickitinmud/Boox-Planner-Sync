@@ -39,6 +39,7 @@ import pymupdf
 
 from . import stats as _stats
 from .calibration import apply_personal, calibrated_confidence, personal_words
+from .casegeom import restore_case
 from .wordrank import dictionary_words, rerank_text, word_confidence
 from .glyphs import (
     Glyph,
@@ -151,6 +152,9 @@ class OcrResult:
     alternatives: list = None
     tokens: list = None
     weakest_token: dict | None = None
+    # True when ink geometry restored case the engine's
+    # sentence-case prior had flattened (casegeom.py).
+    case_restored: bool = False
 
     def __post_init__(self):
         if self.alternatives is None:
@@ -171,7 +175,8 @@ class OcrResult:
                 "alternatives": self.alternatives,
                 "tokens": self.tokens,
                 "weakest_token": self.weakest_token,
-                "low_confidence": self.low_confidence}
+                "low_confidence": self.low_confidence,
+                "case_restored": self.case_restored}
 
 
 def parse_engine_output(raw) -> OcrResult:
@@ -632,6 +637,24 @@ def tight_ink_rect(page: pymupdf.Page, rect: pymupdf.Rect,
     return tight & page.rect
 
 
+def _ink_in(page, clip, only=None, exclude=None):
+    """Stroke rects the crop shows: case-geometry evidence.
+
+    Mirrors render_ink_png's selection (only-list, else strokes
+    intersecting the clip) minus anything centred in *exclude*
+    (the checkbox column), so geometry judges the same ink the
+    engine read.
+    """
+    rects = list(only) if only is not None else [
+        r for r in stroke_rects(page) if not (r & clip).is_empty]
+    if exclude is not None:
+        rects = [r for r in rects
+                 if not (exclude.x0 <= (r.x0 + r.x1) / 2 <= exclude.x1
+                         and exclude.y0 <= (r.y0 + r.y1) / 2
+                         <= exclude.y1)]
+    return rects
+
+
 def ocr_row_result(page: pymupdf.Page, row: HourRow,
                    ocr_fn: OcrFn | None = None) -> OcrResult | None:
     if ocr_fn is None and ocr_disabled():
@@ -639,7 +662,8 @@ def ocr_row_result(page: pymupdf.Page, row: HourRow,
     clip = tight_block_rect(page, row)
     if clip.is_empty:
         return None
-    return _run_ocr(render_ink_png(page, clip), ocr_fn)
+    return _run_ocr(render_ink_png(page, clip), ocr_fn,
+                    ink_rects=_ink_in(page, clip))
 
 
 def ocr_row(page: pymupdf.Page, row: HourRow, ocr_fn: OcrFn | None = None) -> str | None:
@@ -648,7 +672,8 @@ def ocr_row(page: pymupdf.Page, row: HourRow, ocr_fn: OcrFn | None = None) -> st
     return result.text if result else None
 
 
-def _run_ocr(png: bytes, ocr_fn: OcrFn | None) -> OcrResult | None:
+def _run_ocr(png: bytes, ocr_fn: OcrFn | None,
+             ink_rects: list | None = None) -> OcrResult | None:
     # Stats for nerds: every crop funnels through here (schedule,
     # notes, checklist, index), so one hook counts them all.
     t0 = time.monotonic()
@@ -665,6 +690,11 @@ def _run_ocr(png: bytes, ocr_fn: OcrFn | None) -> OcrResult | None:
                           time.monotonic() - t0)
         return None
     result = _finalize(parse_engine_output(raw))
+    if result.text and ink_rects:
+        restored = restore_case(result.text, ink_rects)
+        if restored != result.text:
+            result.text = restored
+            result.case_restored = True
     _stats.record_ocr(result.text, result.confidence,
                       result.raw_confidence, result.low_confidence,
                       result.weakest_token, time.monotonic() - t0)
@@ -673,13 +703,17 @@ def _run_ocr(png: bytes, ocr_fn: OcrFn | None) -> OcrResult | None:
 
 def ocr_rect_result(page: pymupdf.Page, rect: pymupdf.Rect,
                     ocr_fn: OcrFn | None = None,
-                    only: list[pymupdf.Rect] | None = None) -> OcrResult | None:
+                    only: list[pymupdf.Rect] | None = None,
+                    exclude: pymupdf.Rect | None = None
+                    ) -> OcrResult | None:
     if ocr_fn is None and ocr_disabled():
         return None
     clip = rect & page.rect
     if clip.is_empty:
         return None
-    return _run_ocr(render_ink_png(page, clip, only=only), ocr_fn)
+    return _run_ocr(render_ink_png(page, clip, only=only), ocr_fn,
+                    ink_rects=_ink_in(page, clip, only=only,
+                                      exclude=exclude))
 
 
 def ocr_rect(page: pymupdf.Page, rect: pymupdf.Rect, ocr_fn: OcrFn | None = None) -> str | None:
@@ -709,7 +743,8 @@ def ocr_ink_rect_result(page: pymupdf.Page, rect: pymupdf.Rect,
     tight = tight_ink_rect(page, rect, exclude=exclude)
     if tight is None or tight.is_empty:
         return None
-    return ocr_rect_result(page, tight, ocr_fn=ocr_fn)
+    return ocr_rect_result(page, tight, ocr_fn=ocr_fn,
+                           exclude=exclude)
 
 
 def ocr_page(

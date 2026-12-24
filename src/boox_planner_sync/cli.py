@@ -113,6 +113,13 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("graph-status", help="resolve Graph calendar/tasks target (env config)")
 
     sub.add_parser("caldav-status", help="check CalDAV task-list collection (env config)")
+    p_cs = sub.add_parser("checklist-status", help="read-only running checklist report")
+    p_cs.add_argument("--state", default="state/state.json")
+    p_co = sub.add_parser("carryover", help="Saturday carry-over (dry-run default)")
+    p_co.add_argument("--state", default="state/state.json")
+    p_co.add_argument("--yes", action="store_true",
+                      help="actually render (still gated by merge test)")
+    p_co.add_argument("--date", default=None, help="YYYY-MM-DD override for testing")
     p_gui = sub.add_parser("gui", help="responsive LAN web GUI (status, pull+poll, logs)")
     p_gui.add_argument("--host", default=None, help="default: BPS_GUI_HOST or 0.0.0.0")
     p_gui.add_argument("--port", type=int, default=None, help="default: BPS_GUI_PORT or 8766")
@@ -274,6 +281,31 @@ def main(argv: list[str] | None = None) -> int:
             print(status_line(message, config.log_format))
         else:
             poller.run_forever()
+        return 0
+
+    if args.command == "checklist-status":
+        state = State(Path(args.state))
+        cs = state.data.get("checklist") or {}
+        tasks = cs.get("tasks") or {}
+        print(f"checklist tasks: {len(tasks)}")
+        print(f"open: {sum(1 for t in tasks.values() if t.get('state')=='open')}")
+        print(f"done: {sum(1 for t in tasks.values() if t.get('state')=='done')}")
+        print(f"mismatches: {len(cs.get('mismatches') or [])}")
+        print(f"baseline_adopted: {bool(cs.get('baseline_adopted'))}")
+        print(f"merge_test_passed: {bool(cs.get('merge_test_passed'))}")
+        return 0
+
+    if args.command == "carryover":
+        from datetime import datetime as _dt
+        from .carryover import run_carryover
+        from .checklist import ChecklistConfig
+        state = State(Path(args.state))
+        now = _dt.fromisoformat(args.date + "T21:30:00") if args.date else _dt.now()
+        result = run_carryover(state, ChecklistConfig.from_env(),
+                               now=now, dry_run=not args.yes)
+        print(json.dumps(result, default=str, indent=2))
+        if args.yes:
+            state.save()
         return 0
 
     if args.command == "gui":

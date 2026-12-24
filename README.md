@@ -654,3 +654,14 @@ timestamp (cover, unrecognised) fall back to today's date with
 `source: fallback-today`, and extract name
 `extracts/undated/YYYY-MM-DD-<kind>-<page>-undated.pdf` -- never
 silently dated by sync date.
+
+
+### Checklist running list (staged, TODO - not live yet)
+
+Square-checkbox tasks from Top Priorities and the to-do PDF, synced
+to CalDAV/Google Tasks with a plain-text mirror, per
+`docs/checklist-functional-spec.md`. Implemented behind
+`BPS_CHECKLIST=off` (default); not yet verified end to end on live
+services or real ink. Carry-over annotation writes and confirmation
+marks are gated off until the NeoReader merge test passes on a
+planner copy. Do not enable expecting a finished feature yet.

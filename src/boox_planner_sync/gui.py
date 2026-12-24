@@ -173,6 +173,34 @@ class GuiApp:
             return True
         return bool(supplied) and hmac.compare_digest(supplied, expected)
 
+    def checklist_mismatches(self) -> dict:
+        """FR-11: server vs Google mismatches, out-of-whack view."""
+        state = self.load_state()
+        # checklist may live top-level or per-planner scoped
+        scopes = [state] + list((state.get("planners") or {}).values()) \
+            if isinstance(state.get("planners"), dict) else [state]
+        mismatches, tasks = [], {}
+        for scope in scopes:
+            cs = scope.get("checklist") or {}
+            mismatches += cs.get("mismatches") or []
+            tasks.update(cs.get("tasks") or {})
+        return {"mismatches": mismatches,
+                "open": sum(1 for t in tasks.values() if t.get("state")=="open"),
+                "done": sum(1 for t in tasks.values() if t.get("state")=="done"),
+                "fuzzy_threshold": self.config().get(
+                    "BPS_CHECKLIST_FUZZY_THRESHOLD", "0.75")}
+
+    def resolve_checklist_mismatch(self, task_uid: str, choice: str) -> dict:
+        """Per-item decision: server | google:<title> | dismiss.
+        Prioritize-all is choice applied per item by the caller/UI."""
+        from .checklist_sync import resolve_mismatch
+        from .state import State
+        state = State(self.state_path)
+        ok = resolve_mismatch(state, task_uid, choice)
+        if ok:
+            state.save()
+        return {"ok": ok, "task_uid": task_uid, "choice": choice}
+
     def load_state(self) -> dict:
         try:
             data = json.loads(self.state_path.read_text())
@@ -736,7 +764,9 @@ def make_handler(app: GuiApp) -> type[BaseHTTPRequestHandler]:
                 self._json(500, {"error": f"{type(exc).__name__}: {exc}"})
 
         def _api_get(self, parsed) -> None:
-            if parsed.path == "/api/status":
+            if parsed.path == "/api/checklist-mismatches":
+                self._json(200, app.checklist_mismatches())
+            elif parsed.path == "/api/status":
                 self._json(200, app.status())
             elif parsed.path == "/api/files":
                 from urllib.parse import parse_qs
@@ -762,6 +792,18 @@ def make_handler(app: GuiApp) -> type[BaseHTTPRequestHandler]:
                 return
             if not self._authorized():
                 self._json(401, {"error": "token required"})
+                return
+            if parsed.path == "/api/checklist/resolve":
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                    payload = json.loads(self.rfile.read(length) or b"{}")
+                except (ValueError, TypeError):
+                    self._json(400, {"ok": False, "error": "invalid JSON body"})
+                    return
+                result = app.resolve_checklist_mismatch(
+                    str(payload.get("task_uid") or ""),
+                    str(payload.get("choice") or "dismiss"))
+                self._json(200 if result["ok"] else 404, result)
                 return
             if parsed.path == "/api/settings/work-email-only":
                 try:

@@ -1,0 +1,290 @@
+"""Checklist wiring: read ink -> state -> CalDAV/Google -> mirrors.
+
+Matched points of truth (OQ-2): server list cloned from Google,
+fuzzy OCR->Google adoption at adjustable threshold (FR-26),
+mismatches queued for GUI decision (FR-11), never auto-merged.
+rm2md safety rule (MIT): only add/complete; deleted never recreated
+(sole exception: Saturday Google clearing, FR-12).
+Flood guard: first enablement adopts baseline (existing ink recorded
+without delivery) unless backfill explicitly allowed; per-poll cap.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pymupdf
+
+from .checklist import (ChecklistConfig, classify_slots, is_own_annotation,
+                        planner_slots, todo_slots)
+from .glyphs import stroke_polylines, stroke_rects
+from .ocr import ocr_rect
+from .pagemap import derive_page_map
+from .tasklist import donelog_line, fuzzy_title_match, render_mirror, task_record
+from .zones import derive_zones
+
+UTC = timezone.utc
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def checklist_state(state) -> dict:
+    return state.data.setdefault("checklist", {
+        "tasks": {}, "mismatches": [], "carryover": {},
+        "baseline_adopted": False, "donelogged": [], "google_order": [],
+    })
+
+
+def _page_ink(page):
+    rects, lines = [], []
+    all_rects, all_lines = stroke_rects(page), stroke_polylines(page)
+    for annot, rect, line in zip(page.annots() or [], all_rects, all_lines):
+        if is_own_annotation(annot):
+            continue  # never read own confirmation/carry-over marks
+        rects.append(rect)
+        lines.append(line)
+    return rects, lines
+
+
+def read_planner_checklist(doc, config: ChecklistConfig, ocr_fn=None,
+                           changed_pages=None) -> list[dict]:
+    """Observations from Top Priorities slots on day pages."""
+    page_map = derive_page_map(doc)
+    observations = []
+    for info in page_map.pages.values():
+        if info.kind != "day" or info.date is None:
+            continue
+        if changed_pages is not None and info.page not in changed_pages:
+            continue
+        page = doc[info.page]
+        zones = derive_zones(page, "day")
+        slots = planner_slots(info.date, page, info.page + 1, zones)
+        if not slots:
+            continue
+        rects, lines = _page_ink(page)
+        states = classify_slots(slots, rects, config.box_margin,
+                                config.done_min_ink, lines)
+        for slot in slots:
+            st = states[slot.task_uid]
+            if st == "empty":
+                continue
+            text = ocr_rect(page, slot.row, ocr_fn) if st != "ambiguous" else None
+            observations.append({"slot": slot, "state": st, "ocr_text": text})
+    return observations
+
+
+def read_todo_checklist(doc, file_stem: str, config, ocr_fn=None) -> list[dict]:
+    observations = []
+    for i, page in enumerate(doc):
+        slots = todo_slots(page, i + 1, file_stem)
+        rects, lines = _page_ink(page)
+        states = classify_slots(slots, rects, config.box_margin,
+                                config.done_min_ink, lines)
+        for slot in slots:
+            st = states[slot.task_uid]
+            if st == "empty":
+                continue
+            observations.append({"slot": slot, "state": st,
+                                 "ocr_text": ocr_rect(page, slot.row, ocr_fn)})
+    return observations
+
+
+def apply_observations(state, observations, config, google_titles=(),
+                       now=None, allow_backfill=False) -> dict:
+    """Merge observations into state. Returns summary counts.
+    First run: baseline adoption, no delivery flag on tasks."""
+    cs = checklist_state(state)
+    now = now or _now()
+    baseline = not cs.get("baseline_adopted") and not allow_backfill
+    summary = {"new": 0, "updated": 0, "done": 0, "ambiguous": 0,
+               "mismatches": 0, "baseline": baseline}
+    for obs in observations:
+        slot, st = obs["slot"], obs["state"]
+        uid = slot.task_uid
+        if st == "ambiguous":
+            summary["ambiguous"] += 1
+            continue
+        existing = cs["tasks"].get(uid)
+        if existing and existing.get("deleted"):
+            continue  # rm2md rule: deleted never recreated
+        ocr_text = obs.get("ocr_text")
+        if existing is None:
+            title, source = ocr_text, "ocr"
+            if ocr_text and google_titles:
+                cand, score = fuzzy_title_match(ocr_text, google_titles,
+                                                config.fuzzy_threshold)
+                if cand:
+                    title, source = cand, "google-fuzzy"
+                elif score > 0:
+                    cs["mismatches"].append({
+                        "task_uid": uid, "ocr_text": ocr_text,
+                        "best_score": round(score, 3),
+                        "candidates": list(google_titles)[:10],
+                        "reason": "below-threshold-or-ambiguous", "at": now})
+                    summary["mismatches"] += 1
+            if not title:
+                prov = slot.provenance
+                title = (f"Planner task {prov.get('date','')} item {prov.get('slot','')}"
+                         if slot.source == "planner-top-priorities"
+                         else f"To-do p{prov.get('page')} r{prov.get('row')}")
+                source = "generic-fallback"
+            rec = task_record(task_uid=uid, title=title, state=st,
+                              source=slot.source, provenance=slot.provenance,
+                              now=now, title_source=source, ocr_text=ocr_text)
+            rec["baseline"] = baseline
+            cs["tasks"][uid] = rec
+            summary["new"] += 1
+        else:
+            # One-way: done never reverts on erasure (FR-4).
+            if st == "done" and existing.get("state") != "done":
+                existing["state"] = "done"
+                existing["completed_at"] = existing.get("completed_at") or now
+                summary["done"] += 1
+            summary["updated"] += 1
+    cs["baseline_adopted"] = True
+    return summary
+
+
+def sync_tasks(state, config, caldav_client=None, google_client=None) -> dict:
+    """Push non-baseline tasks to CalDAV + Google; read back manual
+    completion (OQ-8). Failures recorded, never raise to poller."""
+    cs = checklist_state(state)
+    result = {"caldav": 0, "google": 0, "errors": [], "manual_done": 0}
+    google_titles = []
+    if google_client is not None:
+        try:
+            items = google_client.list_checklist_tasks()
+            google_titles = [i.get("title", "") for i in items
+                             if i.get("status") != "completed"]
+            cs["google_order"] = [i.get("title", "") for i in items]
+        except Exception as exc:
+            result["errors"].append(f"google list: {exc}")
+    for task in cs["tasks"].values():
+        if task.get("baseline") or task.get("deleted"):
+            continue
+        if caldav_client is not None:
+            try:
+                before = task.get("state")
+                updated = caldav_client.upsert_checklist_task(task)
+                if updated.get("state") == "done" and before != "done":
+                    task["state"] = "done"
+                    task["completed_at"] = updated.get("completed_at") or _now()
+                    result["manual_done"] += 1
+                result["caldav"] += 1
+            except Exception as exc:
+                result["errors"].append(f"caldav {task['task_uid']}: {exc}")
+        if google_client is not None:
+            try:
+                task["google_task_id"] = google_client.upsert_checklist_task(task)
+                result["google"] += 1
+            except Exception as exc:
+                result["errors"].append(f"google {task['task_uid']}: {exc}")
+    return result
+
+
+def write_mirrors(state, config, dav_client, work_dir: Path) -> dict:
+    """Text mirror + append-only done-log via WebDAV upload."""
+    cs = checklist_state(state)
+    result = {"mirror": False, "donelog": 0, "errors": []}
+    done = [t for t in cs["tasks"].values() if t.get("state") == "done"]
+    order = None
+    if cs.get("google_order"):
+        by_title = {t["title"]: t["task_uid"] for t in cs["tasks"].values()}
+        order = [by_title[t] for t in cs["google_order"] if t in by_title]
+    text = render_mirror(cs["tasks"], datetime.now(UTC), done=done, order=order)
+    try:
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as fh:
+            fh.write(text)
+            tmp = Path(fh.name)
+        dav_client.upload(tmp, config.text_path)
+        tmp.unlink(missing_ok=True)
+        result["mirror"] = True
+    except Exception as exc:
+        result["errors"].append(f"mirror: {exc}")
+    # Done-log: append lines for completions not yet logged (idempotent).
+    logged = set(cs.get("donelogged") or [])
+    new_lines = []
+    for task in done:
+        key = hashlib.sha256(
+            f"{task['task_uid']}|{task.get('completed_at')}".encode()).hexdigest()
+        if key not in logged:
+            new_lines.append(donelog_line(task))
+            logged.add(key)
+    if new_lines:
+        try:
+            existing = ""
+            dest = Path(work_dir) / "checklist-done-existing.txt"
+            try:
+                dav_client.download(config.donelog_path, dest)
+                existing = dest.read_text(errors="replace")
+            except Exception:
+                existing = ""
+            with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as fh:
+                fh.write(existing + "".join(new_lines))
+                tmp = Path(fh.name)
+            dav_client.upload(tmp, config.donelog_path)
+            tmp.unlink(missing_ok=True)
+            cs["donelogged"] = sorted(logged)
+            result["donelog"] = len(new_lines)
+        except Exception as exc:
+            result["errors"].append(f"donelog: {exc}")
+    return result
+
+
+def resolve_mismatch(state, task_uid: str, choice: str) -> bool:
+    """GUI decision: prioritize-server|prioritize-google|per-item title.
+    choice is 'server', 'google:<title>', or 'dismiss'."""
+    cs = checklist_state(state)
+    task = cs["tasks"].get(task_uid)
+    if task is None:
+        return False
+    if choice.startswith("google:"):
+        task["title"] = choice[len("google:"):]
+        task["title_source"] = "google-fuzzy"
+    cs["mismatches"] = [m for m in cs["mismatches"]
+                        if m.get("task_uid") != task_uid]
+    cs.setdefault("decisions", []).append(
+        {"task_uid": task_uid, "choice": choice, "at": _now()})
+    return True
+
+
+def saturday_clearing(state, google_client=None, now=None) -> dict:
+    """FR-12: delete done from Google, retain server-side, idempotent."""
+    cs = checklist_state(state)
+    result = {"deleted_google": 0, "errors": []}
+    for task in cs["tasks"].values():
+        if task.get("state") != "done" or task.get("cleared"):
+            continue
+        if google_client is not None:
+            try:
+                if google_client.delete_checklist_task(task["task_uid"]):
+                    result["deleted_google"] += 1
+            except Exception as exc:
+                result["errors"].append(f"clear {task['task_uid']}: {exc}")
+                continue
+        task["cleared"] = True
+        task["cleared_at"] = now or _now()
+    return result
+
+
+def confirmation_annotation_id(task_uid: str, action: str) -> str:
+    digest = hashlib.sha256(task_uid.encode()).hexdigest()[:12]
+    return f"bps-confirm-{action}-{digest}"
+
+
+def add_confirmation_mark(page, rect, task_uid: str, action: str = "synced"):
+    """Stamp a small check annotation after verified delivery.
+    Gated: caller must check config.confirm_marks + merge-test sign-off.
+    Deterministic ID; pipeline ignores own marks (is_own_annotation)."""
+    annot = page.add_freetext_annot(
+        pymupdf.Rect(rect.x1 + 2, rect.y0, rect.x1 + 14, rect.y1),
+        "✓", fontsize=8, text_color=(0, 0.5, 0))
+    annot.set_info(title=confirmation_annotation_id(task_uid, action),
+                   content=confirmation_annotation_id(task_uid, action))
+    annot.update()
+    return annot

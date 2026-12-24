@@ -787,6 +787,60 @@ class Poller:
         merged.days.sort(key=lambda d: d.date)
         return merged
 
+    def _checklist_poll(self, staging, pstate) -> None:
+        """Checklist reading+sync rides the poll (BPS_CHECKLIST=on).
+        Never blocks planner delivery; failures log and retry next poll."""
+        from .checklist import ChecklistConfig
+        cfg = ChecklistConfig.from_env()
+        if not cfg.enabled:
+            return
+        try:
+            import pymupdf as _pm
+            from .caldav_adapter import CaldavClient
+            from .checklist_sync import (apply_observations, read_planner_checklist,
+                                         read_todo_checklist, sync_tasks, write_mirrors)
+            from .google_adapter import GoogleClient
+            google = self.google_client or (
+                GoogleClient(self.config.google)
+                if self.config.google and self.config.google.enabled else None)
+            caldav = self.caldav_client or (
+                CaldavClient(self.config.caldav)
+                if self.config.caldav and self.config.caldav.enabled else None)
+            titles = []
+            if google is not None:
+                try:
+                    titles = [i.get("title","") for i in google.list_checklist_tasks()
+                              if i.get("status") != "completed"]
+                except Exception:
+                    titles = []
+            doc = _pm.open(staging)
+            try:
+                obs = read_planner_checklist(doc, cfg)
+            finally:
+                doc.close()
+            if cfg.todo_path:
+                todo_local = self.work_dir / "staging" / "todo-checklist.pdf"
+                try:
+                    self.client.download(cfg.todo_path, todo_local)
+                    stem = cfg.todo_path.rsplit("/",1)[-1].rsplit(".",1)[0]
+                    tdoc = _pm.open(todo_local)
+                    try:
+                        obs += read_todo_checklist(tdoc, stem, cfg)
+                    finally:
+                        tdoc.close()
+                except Exception as exc:
+                    self._status(f"checklist to-do PDF read failed: {exc}", level="error")
+            summary = apply_observations(
+                pstate, obs, cfg, google_titles=titles,
+                allow_backfill=self.config.allow_backfill)
+            synced = sync_tasks(pstate, cfg, caldav, google)
+            mirrors = write_mirrors(pstate, cfg, self.client, self.work_dir)
+            self.state.save()
+            self._status(f"checklist: {summary} sync={synced} mirrors={mirrors}")
+        except Exception as exc:
+            self._status(f"checklist poll failed (planner unaffected): {exc}",
+                         level="error")
+
     def _poll_planner(
         self,
         planner_path: str,
@@ -854,6 +908,7 @@ class Poller:
                 f"ignoring non-planner PDF in planner folder: {planner_path} ({exc})"
             )
             return None
+        self._checklist_poll(staging, pstate)
         # No duplicate same date/UID/route delivery in one poll:
         # several planner variants carrying the same ink deliver
         # once (the 99-email/66-date second-pass flood). First

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Checklist wiring, staged (not live).** Poll integration reading
+  Top Priorities + to-do PDF square checkboxes (ink-length tick test,
+  rmocr MIT approach), OCR titles, adjustable fuzzy threshold
+  (`BPS_CHECKLIST_FUZZY_THRESHOLD`, default 0.75), CalDAV/Google
+  matched-points-of-truth sync, GUI mismatch view, WebDAV text
+  mirror + done-log, Saturday clearing and carry-over scheduling.
+  Default OFF (`BPS_CHECKLIST=off`). Annotation writes (carry-over,
+  confirmation marks) remain gated off until the NeoReader merge
+  test passes on a planner copy. Not yet verified on live services.
+
+
 - **Work-email-only checkbox.** GUI Routes card checkbox
   "Work email only (don't deliver to Gmail inbox)", persisted as
   `BPS_EMAIL_WORK_ONLY=on|off` in `.env` (other lines preserved,

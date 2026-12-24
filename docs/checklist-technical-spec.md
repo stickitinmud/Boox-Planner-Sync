@@ -6,7 +6,7 @@ OQ-n) refer to the FS. Written 2026-12-24 for Sean Stockemer's review
 before implementation. The implementer (Copilot or anyone) must not
 invent behaviour where this spec is silent: stop and ask Sean, or
 record the question in the PR/commit description.
-Updated 2026-12-24 with Sean's decisions on OQ-1..OQ-8 (OQ-5 open,
+Updated 2026-12-24 with Sean's decisions on OQ-1..OQ-8 (OQ-5 (decided 2026-12-24: if Sean is actively writing, postpone and retry hourly until successful; if device is offline, run on next Wi-Fi/Nextcloud connection) open,
 OQ-7 deferred monthly/quarterly).
 
 ## 1. Existing system constraints (do not break)
@@ -309,7 +309,7 @@ Same idempotency and overflow rules.
 ### 7.3 Scheduling
 
 - systemd user timer on Klopper, Saturday 9:00 PM Europe/Berlin
-  default (config `BPS_CARRYOVER_TIME`, confirm OQ-5), with
+  default (config `BPS_CARRYOVER_TIME`, confirm OQ-5 (decided 2026-12-24: if Sean is actively writing, postpone and retry hourly until successful; if device is offline, run on next Wi-Fi/Nextcloud connection)), with
   `Persistent=true` so a missed run (host asleep) fires on wake -
   but if it wakes after Sunday noon, skip rendering onto Sunday and
   log; stale injection is worse than none.
@@ -406,7 +406,7 @@ stage (section 12). No secret values in repo, docs, or examples;
 ## 12. Rollout and rollback
 
 1. Stage 0: specs approved by Sean. OQ-1..OQ-4, OQ-6, OQ-8 decided
-   2026-12-24; OQ-5 (Saturday-night time/deferral) still open;
+   2026-12-24; OQ-5 (decided 2026-12-24: if Sean is actively writing, postpone and retry hourly until successful; if device is offline, run on next Wi-Fi/Nextcloud connection) (Saturday-night time/deferral) still open;
    OQ-7 deferred (monthly/quarterly to-do PDF).
 2. Stage 1: checklist reading + state + `checklist-status`, no
    delivery. Verify against real ink (AC-1, AC-2, AC-4).

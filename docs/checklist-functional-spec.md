@@ -6,7 +6,7 @@ Written 2026-12-24 for Sean Stockemer's review before implementation
 (by Copilot or anyone else). Implementation must not start until Sean
 approves this spec and the companion technical spec
 (`docs/checklist-technical-spec.md`).
-Updated 2026-12-24 with Sean's decisions on OQ-1..OQ-8 (OQ-5 still open).
+Updated 2026-12-24 with Sean's decisions on OQ-1..OQ-8 (OQ-5 (decided 2026-12-24: if Sean is actively writing, postpone and retry hourly until successful; if device is offline, run on next Wi-Fi/Nextcloud connection) still open).
 
 ## 1. Purpose
 
@@ -204,7 +204,7 @@ by the write-back.
 ### Weekly carry-over
 
 - **FR-15** Once a week, Saturday night (local time Europe/Berlin,
-  configurable; exact time OQ-5, still open), the job collects all
+  configurable; exact time OQ-5 (decided 2026-12-24: if Sean is actively writing, postpone and retry hourly until successful; if device is offline, run on next Wi-Fi/Nextcloud connection), still open), the job collects all
   tasks still open - after Saturday clearing (FR-12) - and renders
   them onto Sunday's planner day page as typed text with an empty
   square box per item. Placement (OQ-4, decided 2026-12-24): Top
@@ -336,7 +336,7 @@ by the write-back.
 - **OQ-4 DECIDED 2026-12-24:** If Sunday Top Priorities has
   handwriting, carry-over goes in the notes area on the Sunday page
   itself, never the separate Sunday notes page (FR-15).
-- **OQ-5 OPEN:** Saturday-night time/timezone confirmation, and
+- **OQ-5 (decided 2026-12-24: if Sean is actively writing, postpone and retry hourly until successful; if device is offline, run on next Wi-Fi/Nextcloud connection) OPEN:** Saturday-night time/timezone confirmation, and
   deferral if Sean is actively writing Saturday night.
 - **OQ-6 DECIDED 2026-12-24:** Done items remain everywhere until
   Saturday; Saturday clearing deletes from Google, retains marked

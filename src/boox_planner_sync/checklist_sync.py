@@ -21,7 +21,7 @@ import pymupdf
 from .checklist import (ChecklistConfig, checkbox_report, classify_slots,
                         is_own_annotation, planner_slots, todo_slots)
 from .glyphs import stroke_polylines, stroke_rects
-from .ocr import ocr_rect
+from .ocr import ocr_ink_rect
 from .pagemap import derive_page_map
 from .tasklist import donelog_line, fuzzy_title_match, render_mirror, task_record
 from .zones import derive_zones
@@ -76,7 +76,9 @@ def read_planner_checklist(doc, config: ChecklistConfig, ocr_fn=None,
             st = states[slot.task_uid]
             if st == "empty":
                 continue
-            text = ocr_rect(page, slot.row, ocr_fn) if st != "ambiguous" else None
+            text = (ocr_ink_rect(page, slot.row, ocr_fn,
+                                 exclude=slot.checkbox)
+                    if st != "ambiguous" else None)
             observations.append({"slot": slot, "state": st, "ocr_text": text,
                                  "box_source": slot.box_source,
                                  "mark": marks.get(slot.task_uid)})
@@ -95,7 +97,9 @@ def read_todo_checklist(doc, file_stem: str, config, ocr_fn=None) -> list[dict]:
             if st == "empty":
                 continue
             observations.append({"slot": slot, "state": st,
-                                 "ocr_text": ocr_rect(page, slot.row, ocr_fn)})
+                                 "ocr_text": ocr_ink_rect(
+                                     page, slot.row, ocr_fn,
+                                     exclude=slot.checkbox)})
     return observations
 
 

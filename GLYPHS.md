@@ -32,6 +32,24 @@ implemented behaviour to rely on. Remap any of them with
 `BPS_GLYPH_ACTIONS=kind=action,...` - e.g. `square=attach-existing`
 makes a square behave exactly like a minus.
 
+## OCR exclude marker
+
+Writing `OCR` at the top-left of the day page's notes section and
+drawing a big X over the letters excludes that notes block from
+OCR: no notes OCR section in the email, engine never invoked for
+it. Detection is geometry (two long crossing diagonals, or one
+self-crossing stroke, in the notes top-left corner, over other
+ink) -- the crossed-out letters are not OCR'd to decide. Letters
+without the X, a plain X with nothing under it, or an X elsewhere
+in the notes do not exclude. Top Priorities / bracket OCR are not
+affected; this marker is notes-block only.
+
+OCR crops are ink-only and per row/line: annotation strokes are
+re-drawn on white, printed planner furniture (labels, ruled
+lines, checkbox outlines) never reaches the engine, checklist
+rows crop tight to the writing right of the checkbox, and a row
+with no writing invokes no OCR at all.
+
 ## Transcription tags
 
 Every registered glyph **except the bracket** is transcribed into

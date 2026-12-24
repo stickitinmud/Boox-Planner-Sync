@@ -71,7 +71,8 @@ from .ics import (
     route_event_uid,
     work_variant_uid,
 )
-from .ocr import OcrFn, default_ocr, ocr_bracket_rows, ocr_disabled, ocr_page, ocr_rect, ocr_row
+from .ocr import (OcrFn, default_ocr, ocr_bracket_rows, ocr_disabled,
+                  ocr_ink_rect, ocr_page, ocr_rect, ocr_row)
 from .pagemap import PageMap, derive_page_map, derive_planner_profile, planner_fingerprint
 from .provenance import (
     Provenance,
@@ -1208,8 +1209,9 @@ def process(
                         _slot = _by_uid.get(_rec.get("task_uid"))
                         if _slot is not None:
                             try:
-                                _rec["text"] = (ocr_rect(
-                                    page, _slot.row, notes_ocr_fn) or "").strip() or None
+                                _rec["text"] = (ocr_ink_rect(
+                                    page, _slot.row, notes_ocr_fn,
+                                    exclude=_slot.checkbox) or "").strip() or None
                             except Exception:
                                 _rec["text"] = None
                 # Action-keyed, kind-agnostic: any glyph mapped to

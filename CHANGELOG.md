@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **OCR exclude marker + ink-only per-row OCR.** Writing `OCR` at
+  the top-left of the notes section with a big X over the letters
+  excludes that notes block from OCR (geometry detection; letters
+  alone, plain X alone, or X elsewhere do not). All OCR crops now
+  render annotation ink only on white -- printed labels, ruled
+  lines and checkbox outlines no longer reach the engine -- and
+  checklist rows crop tight to the writing right of the checkbox,
+  with no OCR call for a row without writing. Notes lines already
+  cropped per line; they now get the ink-only render too. OCR
+  engine/quality itself unchanged.
+
 - **Top Priorities glyph false positives + notes OCR.** Handwritten
   letters in Top Priorities rows no longer read as circle/triangle/
   square: those glyphs must now be glyph-sized and isolated from

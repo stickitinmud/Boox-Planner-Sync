@@ -32,6 +32,7 @@ from .glyphs import (
     configured_ocr_glyph,
     page_glyphs,
     parse_time_labels,
+    stroke_polylines,
     stroke_rects,
 )
 
@@ -154,6 +155,76 @@ def tight_block_rect(page: pymupdf.Page, row: HourRow) -> pymupdf.Rect:
     return tight & page.rect
 
 
+INK_PAD = 6.0  # pt of white border around ink-only crops
+
+
+def render_ink_png(page: pymupdf.Page, clip: pymupdf.Rect, dpi: int = OCR_DPI) -> bytes:
+    """PNG of annotation ink inside *clip* only -- no printed page.
+
+    Printed planner furniture (hour labels, ruled lines, checkbox
+    outlines, headings) inside a crop reads as garbage characters to
+    a handwriting engine, so crops are re-drawn from stroke
+    polylines on white instead of rasterising the page. Strokes
+    without recovered vertices fall back to their tight rect outline.
+    """
+    clip = clip & page.rect
+    doc = pymupdf.open()
+    try:
+        out = doc.new_page(width=clip.width + 2 * INK_PAD,
+                           height=clip.height + 2 * INK_PAD)
+        shape = out.new_shape()
+        rects = stroke_rects(page)
+        lines = stroke_polylines(page)
+        for rect, points in zip(rects, lines, strict=True):
+            if (rect & clip).is_empty:
+                continue
+            if points and len(points) >= 2:
+                pts = [(x - clip.x0 + INK_PAD, y - clip.y0 + INK_PAD)
+                       for x, y in points]
+            else:
+                r = rect & clip
+                pts = [(r.x0 - clip.x0 + INK_PAD, r.y0 - clip.y0 + INK_PAD),
+                       (r.x1 - clip.x0 + INK_PAD, r.y0 - clip.y0 + INK_PAD),
+                       (r.x1 - clip.x0 + INK_PAD, r.y1 - clip.y0 + INK_PAD),
+                       (r.x0 - clip.x0 + INK_PAD, r.y1 - clip.y0 + INK_PAD),
+                       (r.x0 - clip.x0 + INK_PAD, r.y0 - clip.y0 + INK_PAD)]
+            shape.draw_polyline(pts)
+            shape.finish(color=(0, 0, 0), width=1.5, closePath=False,
+                         lineCap=1, lineJoin=1)
+        shape.commit()
+        return out.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY).tobytes("png")
+    finally:
+        doc.close()
+
+
+def tight_ink_rect(page: pymupdf.Page, rect: pymupdf.Rect,
+                   exclude: pymupdf.Rect | None = None) -> pymupdf.Rect | None:
+    """*rect* tightened to ink inside it; None when there is no ink.
+
+    Ink whose centre falls in *exclude* (e.g. a checkbox and its
+    tick, left of the writing) does not count and does not widen
+    the crop. Per-row crops: one checklist row / notes line at a
+    time, tight to that row's writing, never the whole block.
+    """
+    ink = []
+    for r in stroke_rects(page):
+        cx, cy = (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2
+        if not (rect.x0 <= cx <= rect.x1 and rect.y0 <= cy <= rect.y1):
+            continue
+        if exclude is not None and exclude.x0 <= cx <= exclude.x1 \
+                and exclude.y0 <= cy <= exclude.y1:
+            continue
+        ink.append(r)
+    if not ink:
+        return None
+    pad = 3.0
+    tight = pymupdf.Rect(min(r.x0 for r in ink) - pad,
+                         min(r.y0 for r in ink) - pad,
+                         max(r.x1 for r in ink) + pad,
+                         max(r.y1 for r in ink) + pad)
+    return tight & page.rect
+
+
 def ocr_row(page: pymupdf.Page, row: HourRow, ocr_fn: OcrFn | None = None) -> str | None:
     """Render *row*'s block at 300 dpi and OCR it; None if unavailable.
 
@@ -165,8 +236,7 @@ def ocr_row(page: pymupdf.Page, row: HourRow, ocr_fn: OcrFn | None = None) -> st
     clip = tight_block_rect(page, row)
     if clip.is_empty:
         return None
-    pix = page.get_pixmap(dpi=OCR_DPI, clip=clip, colorspace=pymupdf.csGRAY)
-    png = pix.tobytes("png")
+    png = render_ink_png(page, clip)
     if ocr_fn is not None:
         try:
             text = ocr_fn(png)
@@ -191,8 +261,7 @@ def ocr_rect(page: pymupdf.Page, rect: pymupdf.Rect, ocr_fn: OcrFn | None = None
     clip = rect & page.rect
     if clip.is_empty:
         return None
-    pix = page.get_pixmap(dpi=OCR_DPI, clip=clip, colorspace=pymupdf.csGRAY)
-    png = pix.tobytes("png")
+    png = render_ink_png(page, clip)
     if ocr_fn is not None:
         try:
             text = ocr_fn(png)
@@ -204,6 +273,21 @@ def ocr_rect(page: pymupdf.Page, rect: pymupdf.Rect, ocr_fn: OcrFn | None = None
     if text is None:
         return None
     return " ".join(str(text).split()) or None
+
+
+def ocr_ink_rect(page: pymupdf.Page, rect: pymupdf.Rect,
+                 ocr_fn: OcrFn | None = None,
+                 exclude: pymupdf.Rect | None = None) -> str | None:
+    """OCR one row: crop tight to its ink, ink-only render.
+
+    No ink in the row (outside *exclude*) -> None without invoking
+    the engine, so empty checklist rows cost no OCR call and cannot
+    hallucinate text from printed furniture.
+    """
+    tight = tight_ink_rect(page, rect, exclude=exclude)
+    if tight is None or tight.is_empty:
+        return None
+    return ocr_rect(page, tight, ocr_fn=ocr_fn)
 
 
 def ocr_page(

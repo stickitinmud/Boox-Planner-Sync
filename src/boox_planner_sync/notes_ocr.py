@@ -16,6 +16,11 @@ and structure is recovered from stroke geometry + OCR text:
 Config: BPS_NOTES_OCR=work (default, work-route email only) | on
 (both routes) | off. BPS_NOTES_OCR_MARKERS=on|off (default on).
 Best-effort like all OCR here: failure yields "" and never raises.
+
+Opt-out glyph: writing ``OCR`` at the top-left of the notes section
+and drawing a big X over the letters excludes that notes block
+from OCR (see ocr_excluded). Geometry only -- the crossed-out
+letters are not themselves OCR'd to decide.
 """
 
 from __future__ import annotations
@@ -27,7 +32,7 @@ from dataclasses import dataclass, field
 
 import pymupdf
 
-from .glyphs import stroke_rects
+from .glyphs import stroke_polylines, stroke_rects
 from .ocr import OcrFn, ocr_disabled, ocr_rect
 from .zones import PageZones, derive_zones
 
@@ -66,6 +71,84 @@ def notes_rect(page: pymupdf.Page, zones: PageZones | None = None) -> pymupdf.Re
     else:
         return None
     return rect if not rect.is_empty and rect.width > 40 and rect.height > 20 else None
+
+
+# OCR-exclude marker zone: top-left corner of the notes section.
+EXCLUDE_ZONE_W = 96.0
+EXCLUDE_ZONE_H = 48.0
+
+
+def _diagonal_sign(points) -> int:
+    """+1 for a \\ stroke, -1 for /, 0 when not a long diagonal."""
+    if not points or len(points) < 2:
+        return 0
+    xs = [p[0] for p in points]
+    ys = [p[1] for p in points]
+    if max(xs) - min(xs) < 18 or max(ys) - min(ys) < 12:
+        return 0
+    # End-to-end direction; a letter stroke ends near where it began.
+    dx = points[-1][0] - points[0][0]
+    dy = points[-1][1] - points[0][1]
+    if abs(dx) < 14 or abs(dy) < 9:
+        return 0
+    return 1 if dx * dy > 0 else -1
+
+
+def ocr_excluded(page: pymupdf.Page, rect: pymupdf.Rect) -> bool:
+    """True for ``OCR`` + big X at the top-left of the notes block.
+
+    Two long crossing diagonals (or one self-crossing stroke) in
+    the corner zone, over other ink -- the letters underneath.
+    A plain X with nothing under it, letters without the X, or an
+    X elsewhere in the notes do not exclude: position is part of
+    the glyph, same as everywhere else in this project.
+    """
+    zone = pymupdf.Rect(rect.x0, rect.y0,
+                        min(rect.x1, rect.x0 + EXCLUDE_ZONE_W),
+                        min(rect.y1, rect.y0 + EXCLUDE_ZONE_H))
+    rects = stroke_rects(page)
+    lines = stroke_polylines(page)
+    corner = [(r, pts) for r, pts in zip(rects, lines, strict=True)
+              if zone.x0 <= (r.x0 + r.x1) / 2 <= zone.x1
+              and zone.y0 <= (r.y0 + r.y1) / 2 <= zone.y1]
+    diagonals = [(r, _diagonal_sign(pts)) for r, pts in corner]
+    diagonals = [(r, s) for r, s in diagonals if s]
+    x_rects: list[pymupdf.Rect] = []
+    for r1, s1 in diagonals:
+        for r2, s2 in diagonals:
+            if s1 != -s2 or r1 is r2:
+                continue
+            overlap = r1 & r2
+            if not overlap.is_empty and overlap.width >= 10 \
+                    and overlap.height >= 7:
+                x_rects = [r1, r2]
+                break
+        if x_rects:
+            break
+    if not x_rects:
+        # One-stroke X: long segments of both diagonal signs.
+        for r, pts in corner:
+            if r.width < 24 or r.height < 16 or not pts:
+                continue
+            signs = {_diagonal_sign([pts[i], pts[j]])
+                     for i in range(len(pts)) for j in range(i + 1, len(pts))
+                     if abs(pts[j][0] - pts[i][0]) >= 18}
+            if signs >= {1, -1}:
+                x_rects = [r]
+                break
+    if not x_rects:
+        return False
+    union = pymupdf.Rect(x_rects[0])
+    for r in x_rects[1:]:
+        union |= r
+    if union.width < 24 or union.height < 16:
+        return False
+    # Letters under the X: other ink inside its bounds.
+    under = [r for r, _pts in corner
+             if r not in x_rects
+             and union.x0 - 4 <= (r.x0 + r.x1) / 2 <= union.x1 + 4
+             and union.y0 - 4 <= (r.y0 + r.y1) / 2 <= union.y1 + 4]
+    return len(under) >= 2
 
 
 @dataclass
@@ -147,6 +230,8 @@ def structure_lines(
     use_markers: bool | None = None,
 ) -> list[NoteLine]:
     """OCR ink lines inside *rect* and recover outline structure."""
+    if ocr_excluded(page, rect):
+        return []
     if use_markers is None:
         use_markers = markers_enabled()
     ink = [r for r in stroke_rects(page)
@@ -263,6 +348,8 @@ def notes_markdown(
     rect = notes_rect(page, zones)
     if rect is None:
         return "", ""
+    if ocr_excluded(page, rect):
+        return "", ""  # OCR+X marker: this block stays un-OCR'd
     try:
         lines = structure_lines(page, rect, ocr_fn=ocr_fn)
     except Exception:  # OCR is best-effort, never crash the poll

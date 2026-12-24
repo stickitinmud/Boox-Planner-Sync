@@ -86,7 +86,9 @@ def test_email_notes_markdown_work_default(tmp_path):
     msg = build_message(cfg, _day(tmp_path), route="work")
     bodies = [p.get_content() for p in msg.walk()
               if p.get_content_type() in ("text/plain", "text/html")]
-    assert any("Notes (OCR):" in b and "- call bank" in b for b in bodies)
+    # HTML is primary by default (Sean 2026-12-24): plain part is
+    # clean readable text, Markdown syntax only in markdown/both.
+    assert any("Notes (OCR):" in b and "\u2022 call bank" in b for b in bodies)
     assert any("<li>call bank</li>" in b for b in bodies)
     # attachment unchanged
     assert any(p.get_content_type() == "application/pdf" for p in msg.walk())

@@ -28,6 +28,23 @@ under Tuesday), and emits for each touched day:
   unconfigured adapters are skipped and failed deliveries queue in
   an outbox for the next poll.
 
+Sent ICS/invite objects are logged (local state authoritative,
+plain-text mirror `sent-objects.txt` on WebDAV): an unchanged
+object never resends on later polls, changed content sends as a new
+revision. A resend glyph beside a schedule block can deliberately
+resend one appointment once (`BPS_RESEND_MODE=report` by default --
+report-only, nothing resends until triggering is enabled;
+`BPS_RESEND_GLYPH` selects the glyph, default `circled-asterisk`
+-- a circle with a three-line asterisk inside, spokes may
+protrude through the circle; alternatives
+return-arrow/double-asterisk/circled-r/any). Hierarchy: a glyph
+inside a smaller appointment nested in a bigger one counts for
+both -- report and trigger list all containing appointments,
+innermost first. Email body format is
+`BPS_EMAIL_FORMAT=html` by default (HTML rendered, clean plain
+part), or `markdown`/`both`. `boox-planner-sync verify` cross-checks
+extract PDF, ICS and OCR text for date/time/UID mismatches.
+
 Notes-section ink (under Top Priorities, right of the hourly
 schedule) is OCR'd into the email body as Markdown + HTML with
 bullets, numbered lists, underlined headings and indent outline

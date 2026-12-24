@@ -73,6 +73,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .extract import windows_unique_name
+from .sent_log import is_unchanged, parse_ics_object, record_sent
 from .notes_ocr import notes_ocr_mode
 from .ics import (
     PROJECT_TAG,
@@ -144,6 +145,12 @@ class SmtpConfig:
     # BPS_NOTES_OCR: work (default) | on | off -- notes-section OCR
     # Markdown in the email body (notes_ocr.py).
     notes_ocr: str = "work"
+    # BPS_EMAIL_FORMAT: html (default) | markdown | both. Sean does
+    # not love raw text: html = HTML part is the rendered body and
+    # the plain part is clean readable text (no Markdown syntax);
+    # markdown = plain part carries Markdown, no HTML alternative;
+    # both = Markdown plain + HTML alternative (previous behaviour).
+    email_format: str = "html"
 
     @property
     def implicit_ssl(self) -> bool:
@@ -239,7 +246,37 @@ class SmtpConfig:
             work_only=(get("BPS_EMAIL_WORK_ONLY") or "").strip().lower()
             in ("1", "true", "yes", "on"),
             notes_ocr=notes_ocr_mode(env),
+            email_format=email_format_mode(env),
         )
+
+
+def email_format_mode(env=None) -> str:
+    """html (default) | markdown | both."""
+    import os as _os
+    env = _os.environ if env is None else env
+    raw = (env.get("BPS_EMAIL_FORMAT") or "html").strip().lower()
+    return raw if raw in ("html", "markdown", "both") else "html"
+
+
+def markdown_to_plain(md: str) -> str:
+    """Clean readable plain text from notes Markdown: bullets as
+    bullet chars, headings bare, emphasis markers stripped, indent
+    preserved. No raw Markdown syntax for Sean's eyes."""
+    import re as _re
+    out = []
+    for line in md.splitlines():
+        stripped = line.lstrip()
+        indent = line[:len(line) - len(stripped)]
+        if stripped.startswith("#"):
+            stripped = stripped.lstrip("#").strip()
+            out.append(indent + stripped)
+            continue
+        if stripped.startswith(("- ", "* ")):
+            stripped = "\u2022 " + stripped[2:]
+        stripped = _re.sub(r"\*\*(.+?)\*\*", r"\1", stripped)
+        stripped = _re.sub(r"(?<!\w)__(.+?)__(?!\w)", r"\1", stripped)
+        out.append(indent + stripped)
+    return "\n".join(out)
 
 
 def extract_url_for(config: SmtpConfig, day: DayResult, base_url: str | None = None) -> str | None:
@@ -343,6 +380,13 @@ def recognition_report_lines(day) -> list[str]:
             f"hour={rec.get('hour')} position={rec.get('position')} "
             f"nearby={rec.get('nearby_text')!r}; triggered: "
             f"{rec.get('would_trigger')}")
+    for rec in getattr(day, "resend_reports", []) or []:
+        lines.append(
+            f"- Resend glyph seen ({rec.get('resend_glyph')}): "
+            f"hour={rec.get('hour')} position={rec.get('position')}; "
+            f"would trigger: {rec.get('would_trigger')}; "
+            f"mode={rec.get('mode')}"
+            + ("" if rec.get("triggered") else " (report-only, not triggered)"))
     for rec in getattr(day, "checkbox_reports", []) or []:
         lines.append(
             f"- Checkbox slot {rec.get('slot')}: {rec.get('box_source')} "
@@ -364,6 +408,7 @@ def build_message(
     extract_pdf: bytes | None = None,
     extract_base_url: str | None = None,
     route: str = "personal",
+    include_all_day: bool = True,
 ) -> EmailMessage:
     """Build the invitation email for one touched day.
 
@@ -408,7 +453,9 @@ def build_message(
         or (config.notes_ocr == "work" and route == "work"))
     body_lines = list(body_before)
     if include_notes:
-        body_lines += ["Notes (OCR):", "", notes_md, ""]
+        plain_notes = (notes_md if config.email_format in ("markdown", "both")
+                       else markdown_to_plain(notes_md))
+        body_lines += ["Notes (OCR):", "", plain_notes, ""]
     body_after: list[str] = []
     body_after += recognition_report_lines(day)
     if url:
@@ -422,7 +469,7 @@ def build_message(
     ics_name = windows_unique_name(f"{d.isoformat()}.ics", taken_names)
     timed_names = [windows_unique_name(Path(t).name, taken_names) for t in timed_paths]
     extract_name = windows_unique_name(extract_name, taken_names)
-    attached = [f"{ics_name} (calendar invite)"]
+    attached = [f"{ics_name} (calendar invite)"] if include_all_day else []
     attached += [f"{name} (timed block invite)" for name in timed_names]
     attached.append(extract_name)
     body_after.append("Attached: " + ", ".join(attached) + ".")
@@ -454,12 +501,16 @@ def build_message(
     if config.email_folder and not config.work_only:
         msg["X-Planner-Folder"] = config.email_folder
     msg.set_content("\n".join(body_lines) + "\n")
-    if (include_notes and notes_html) or recognition_report_lines(day):
+    if config.email_format in ("html", "both"):
         import html as _html
-        html_body = "<html><body><pre>" + _html.escape(
-            "\n".join(body_before)) + "</pre>"
-        if include_notes and notes_html:
-            html_body += "<h3>Notes (OCR)</h3>" + notes_html
+        html_body = "<html><body><p>" + _html.escape(
+            "\n".join(body_before)).replace("\n", "<br>") + "</p>"
+        if include_notes:
+            html_body += "<h3>Notes (OCR)</h3>" + (
+                notes_html or "<pre>" + _html.escape(
+                    markdown_to_plain(notes_md)) + "</pre>")
+        if day.ocr_lines:
+            pass  # already in body_before
         html_body += "<pre>" + _html.escape(
             "\n".join(body_after)) + "</pre></body></html>"
         msg.add_alternative(html_body, subtype="html")
@@ -477,13 +528,14 @@ def build_message(
         provenance=_route_provenance(day, route) or None,
         uid=uid,
     )
-    msg.add_attachment(
-        ics_text.encode(),
-        maintype="text",
-        subtype="calendar",
-        filename=ics_name,
-        params={"method": "REQUEST"},
-    )
+    if include_all_day:
+        msg.add_attachment(
+            ics_text.encode(),
+            maintype="text",
+            subtype="calendar",
+            filename=ics_name,
+            params={"method": "REQUEST"},
+        )
     for timed, timed_name in zip(timed_paths, timed_names, strict=True):
         payload = _timed_ics_for_email(
             Path(timed),
@@ -645,6 +697,7 @@ def deliver_day(
     route: str = "personal",
     cancellation: bool = False,
     graph_sender=None,
+    include_all_day: bool = True,
 ) -> bool:
     """Email one day on one route. False when disabled/no recipient.
 
@@ -658,7 +711,8 @@ def deliver_day(
     msg = (
         build_cancellation_message(config, day, route)
         if cancellation
-        else build_message(config, day, extract_base_url=extract_base_url, route=route)
+        else build_message(config, day, extract_base_url=extract_base_url, route=route,
+                           include_all_day=include_all_day)
     )
     if route == "work" and config.graph_token_file:
         if graph_sender is not None:
@@ -685,6 +739,8 @@ def _pending_record(day: DayResult, extract_base_url=None, route="personal", con
         "notes_markdown": getattr(day, "notes_markdown", "") or "",
         "notes_html": getattr(day, "notes_html", "") or "",
         "envelope_reports": list(getattr(day, "envelope_reports", []) or []),
+        "resend_reports": list(getattr(day, "resend_reports", []) or []),
+        "output_prefix": getattr(day, "output_prefix", "") or "",
         "checkbox_reports": list(getattr(day, "checkbox_reports", []) or []),
         "email_addresses": list(getattr(day, "email_addresses", []) or []),
         "extract_path": str(day.extract_path) if day.extract_path else None,
@@ -726,6 +782,8 @@ def _day_from_record(record: dict) -> DayResult:
         notes_markdown=record.get("notes_markdown") or "",
         notes_html=record.get("notes_html") or "",
         envelope_reports=record.get("envelope_reports") or [],
+        resend_reports=record.get("resend_reports") or [],
+        output_prefix=record.get("output_prefix") or "",
         checkbox_reports=record.get("checkbox_reports") or [],
         email_addresses=record.get("email_addresses") or [],
         provenance=record.get("provenance") or {},
@@ -822,6 +880,13 @@ def retry_pending_deliveries(
                 graph_sender=graph_sender,
             ):
                 sent += 1
+                for entry in _objects_for_day(
+                        retry_config, day, record.get("route", "personal"),
+                        bool(record.get("cancellation"))):
+                    record_sent(state, entry["planner"],
+                                record.get("route", "personal"),
+                                day.date.isoformat(), entry["obj"],
+                                kind=entry["kind"])
         except Exception as exc:
             print(
                 f"email delivery retry failed for {record['date']} "
@@ -831,6 +896,101 @@ def retry_pending_deliveries(
             _queue_pending(state, record)
     return sent
 
+
+# -- sent-object dedupe -------------------------------------------------
+# Sean 2026-12-24: identical ICS objects must never resend on later
+# polls. Local state (sent_log.py) is authoritative; unchanged
+# objects are dropped from the email, and a day/route with nothing
+# changed sends no email at all. Changed content sends. A fresh
+# resend-glyph sighting (BPS_RESEND_MODE=on only) bypasses the log
+# for the appointment at that hour, once per sighting.
+
+def _objects_for_day(config, day, route, cancellation=False):
+    """[{kind, obj, path}] for everything this email would carry."""
+    planner = getattr(day, "output_prefix", "") or "default"
+    if cancellation:
+        msg_ics = build_cancellation_message(config, day, route)
+        for part in msg_ics.walk():
+            if part.get_content_type() == "text/calendar":
+                obj = parse_ics_object(part.get_payload(decode=True).decode())
+                return [{"kind": "cancel", "obj": obj, "path": None,
+                         "planner": planner}]
+        return []
+    objects = []
+    # All-day object: same build build_message uses (hash excludes
+    # organizer/attendees/sequence/dtstamp).
+    extract_path = (getattr(day, "work_extract_path", None)
+                    if route == "work" else day.extract_path)
+    kinds = (getattr(day, "work_kinds", None) or day.kinds) if route == "work" \
+        else day.kinds
+    url = None if route == "work" else extract_url_for(config, day)
+    ics_text = build_ics(
+        day.date, day.sequence,
+        Path(extract_path).name if extract_path else f"{day.date.isoformat()}.pdf",
+        kinds, extract_url=url,
+        ocr_lines=day.ocr_lines if route == "personal" else [],
+        method="REQUEST", provenance=_route_provenance(day, route) or None,
+        uid=_route_uid(day, route))
+    objects.append({"kind": "invite", "obj": parse_ics_object(ics_text),
+                    "path": None, "planner": planner})
+    for timed in _timed_paths_for_route(day, route):
+        try:
+            text = Path(timed).read_text()
+        except OSError:
+            continue
+        objects.append({"kind": "invite", "obj": parse_ics_object(text),
+                        "path": Path(timed), "planner": planner})
+    return objects
+
+
+def _resend_targets(state, day, objects):
+    """UIDs a fresh resend-glyph sighting asks to resend, plus the
+    sighting keys to mark triggered after a successful send.
+    Report-only mode never targets anything."""
+    targets, sightings = set(), []
+    root = getattr(state, "_root", state) if state is not None else {}
+    triggered = set(root.get("resend_triggered") or [])
+    for rec in getattr(day, "resend_reports", []) or []:
+        if rec.get("mode") != "on" or not rec.get("triggered"):
+            continue
+        if rec.get("sighting") in triggered:
+            continue
+        # Hierarchy: glyph inside a nested appointment also counts
+        # for every outer appointment containing it, innermost
+        # first. Prefer the report's attributed appointments (UIDs);
+        # fall back to time containment over the ICS objects.
+        timed = [o for o in objects
+                 if o["path"] is not None and not o["obj"]["is_date"]
+                 and len(o["obj"]["dtstart"]) >= 13]
+        attributed = [a.get("uid") for a in rec.get("appointments") or []
+                      if a.get("uid")]
+        matched = []
+        for uid in attributed:  # already innermost-first
+            matched += [o for o in timed
+                        if o["obj"]["uid"] == uid
+                        or o["obj"]["uid"].startswith(uid + "-")]
+        if not matched:
+            t = (rec.get("hour_value") or 0) * 60 + \
+                (rec.get("minute_value") or 0)
+
+            def _mins(v):
+                return int(v[9:11]) * 60 + int(v[11:13]) \
+                    if len(v or "") >= 13 else None
+
+            matched = [o for o in timed
+                       if _mins(o["obj"]["dtstart"]) is not None
+                       and _mins(o["obj"]["dtend"]) is not None
+                       and _mins(o["obj"]["dtstart"]) <= t
+                       < _mins(o["obj"]["dtend"])]
+            matched.sort(key=lambda o: _mins(o["obj"]["dtend"])
+                         - _mins(o["obj"]["dtstart"]))
+        if not matched:  # no containing timed block: all-day copy
+            matched = [o for o in objects if o["path"] is None]
+        for o in matched:
+            targets.add(o["obj"]["uid"])
+        if matched:
+            sightings.append(rec.get("sighting"))
+    return targets, sightings
 
 def deliver_days_detailed(
     config: SmtpConfig | None,
@@ -896,18 +1056,61 @@ def _deliver_days(
             if not config.recipients_for(route):
                 continue
             detail_key = f"cancel:{route}" if cancellation else route
+            # Sent-object dedupe: drop unchanged objects; skip the
+            # email entirely when nothing changed and no fresh
+            # resend-glyph sighting asks for it again.
+            send_day, include_all_day, to_record, sightings = day, True, [], []
+            if state is not None:
+                try:
+                    objects = _objects_for_day(config, day, route, cancellation)
+                except Exception:
+                    objects = []
+                if objects:
+                    targets, sightings = _resend_targets(state, day, objects)
+                    keep = [o for o in objects
+                            if o["obj"]["uid"] in targets
+                            or not is_unchanged(state, o["planner"], route,
+                                                o["obj"], o["kind"])]
+                    if not keep:
+                        detail.setdefault(day.date.isoformat(), {})[detail_key] = True
+                        suppressed = getattr(day, "sent_suppressed", None)
+                        if suppressed is None:
+                            day.sent_suppressed = suppressed = []
+                        suppressed.append({
+                            "route": route, "cancellation": cancellation,
+                            "uids": [o["obj"]["uid"] for o in objects]})
+                        continue
+                    to_record = keep
+                    include_all_day = any(o["path"] is None for o in keep)
+                    kept_paths = [o["path"] for o in keep if o["path"] is not None]
+                    if len(kept_paths) != len(_timed_paths_for_route(day, route)):
+                        from dataclasses import replace as _rep
+                        send_day = _rep(day, timed_ics_paths=kept_paths)
             try:
                 if deliver_day(
                     config,
-                    day,
+                    send_day,
                     smtp_factory=smtp_factory,
                     extract_base_url=extract_base_url,
                     imap_factory=imap_factory,
                     route=route,
                     cancellation=cancellation,
                     graph_sender=graph_sender,
+                    include_all_day=include_all_day,
                 ):
                     sent += 1
+                    if state is not None:
+                        root = getattr(state, "_root", state)
+                        for entry in to_record:
+                            record_sent(
+                                state, entry["planner"], route,
+                                day.date.isoformat(), entry["obj"],
+                                kind=entry["kind"],
+                                resend=entry["obj"]["uid"] in
+                                _resend_targets(state, day, to_record)[0])
+                        if sightings:
+                            done = root.setdefault("resend_triggered", [])
+                            done.extend(k for k in sightings if k not in done)
                     detail.setdefault(day.date.isoformat(), {})[detail_key] = True
             except Exception as exc:  # email must never fail the poll
                 print(

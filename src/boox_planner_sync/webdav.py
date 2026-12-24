@@ -69,6 +69,7 @@ from .outbox import (
 )
 from .pagemap import PAGEMAP_VERSION, PageMapError
 from .pipeline import DEFAULT_MAX_DAYS_PER_RUN, FloodGuardError, RunResult, process
+from .sent_log import mirror_sent_log
 from .retention import RetentionConfig, parse_propfind, prune_history, prune_local, prune_webdav
 from .state import State
 
@@ -669,6 +670,17 @@ class Poller:
             self._status(f"outbox: cleared {cleared} delivered object(s)")
         return cleared
 
+    def _mirror_sent_log(self) -> None:
+        """Append sent-object lines to the WebDAV plain-text log.
+        Mirror only; local state is authoritative for dedupe."""
+        try:
+            n = mirror_sent_log(self.state, self.client,
+                                self.config.output_path, self.work_dir)
+            if n:
+                self._status(f"sent-object log: mirrored {n} line(s)")
+        except Exception as exc:
+            print(f"sent-object log mirror failed: {exc}", file=sys.stderr)
+
     def poll_once(self) -> RunResult | None:
         """One check of every configured planner.
 
@@ -685,6 +697,7 @@ class Poller:
             retry_pending_graph(self.config.graph, self.state, self.graph_client)
             retry_pending_caldav(self.config.caldav, self.state, self.caldav_client)
             self._clear_outbox()
+            self._mirror_sent_log()
             prune_history(self.state, retention.log_days)
             self.state.save()
         except Exception as exc:
@@ -1175,6 +1188,7 @@ class Poller:
                         f"conflict {day.date.isoformat()}: {day.conflict} ({planner_path})",
                         level="warning",
                     )
+        self._mirror_sent_log()
         # Advance the trigger only after everything above succeeded.
         pstate.data["webdav_etag"] = etag
         self.state.save()

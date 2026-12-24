@@ -79,6 +79,7 @@ from .provenance import (
     undated_fallback,
     undated_stroke_or_fallback,
 )
+from .resend import page_resend_glyphs, resend_glyph_choice, resend_mode, resend_report
 from .routing import explicit_glyph_routes, resolve_routes
 from .sections import (
     CALENDAR_KINDS,
@@ -125,6 +126,11 @@ class DayResult:
     # Recognition reports (report-only): email glyph sightings,
     # per-checkbox evaluation (printed/hand-drawn), OCR addresses.
     envelope_reports: list[dict] = field(default_factory=list)
+    # Resend glyph sightings (report-only by default, resend.py);
+    # resend_hours = (hour, minute) starts a fresh sighting asks to
+    # resend despite the sent-object log (only acted on when
+    # BPS_RESEND_MODE=on; dedupe layer enforces once-per-sighting).
+    resend_reports: list[dict] = field(default_factory=list)
     checkbox_reports: list[dict] = field(default_factory=list)
     email_addresses: list[dict] = field(default_factory=list)
     # [{"glyph": ..., "hour": "1:00 PM", "action": ...}] for the day page
@@ -1112,6 +1118,8 @@ def process(
             ocr_path: Path | None = None
             glyph_records: list[dict] = []
             envelope_reports: list[dict] = []
+            resend_reports: list[dict] = []
+            _resend_glyphs = []
             checkbox_reports: list[dict] = []
             email_addresses: list[dict] = []
             tasks: list[dict] = []
@@ -1139,6 +1147,22 @@ def process(
                         for g in glyphs
                         if not any(r.intersects(c) for r in g.rects for c in claimed)
                     ] + draft_glyphs
+                # Resend glyph (report-only default): claim its
+                # strokes so a return-arrow shaft is not also a minus.
+                if resend_mode() != "off":
+                    _resend = page_resend_glyphs(
+                        page, rows, choice=resend_glyph_choice(),
+                        exclude_rects=[t.checkbox_rect for t in day_zones.tasks])
+                    if _resend:
+                        _resend_glyphs = _resend
+                        resend_reports = resend_report(
+                            _resend, mode=resend_mode(), date_iso=d.isoformat())
+                        claimed = [r for g in _resend for r in g.rects]
+                        glyphs = [
+                            g for g in glyphs
+                            if not any(r.intersects(c) for r in g.rects
+                                       for c in claimed)
+                        ]
                 glyph_records = glyph_action_records(glyphs, actions_map)
                 tasks = task_records(
                     stroke_rects(page), glyphs, day_zones, actions_map
@@ -1274,6 +1298,12 @@ def process(
                 }
                 for g in attach_glyphs
             ]
+            if _resend_glyphs:
+                # Hierarchy: glyph inside a nested appointment also
+                # counts for every outer appointment containing it.
+                resend_reports = resend_report(
+                    _resend_glyphs, mode=resend_mode(),
+                    date_iso=d.isoformat(), blocks=timed_specs)
             current_events = _current_events(d, _routes, timed_specs)
             # Timed UID actually emitted per glyph+route (work copy
             # suffixed when the base UID spans both routes).
@@ -1569,6 +1599,7 @@ def process(
                     notes_markdown=notes_md,
                     notes_html=notes_html,
                     envelope_reports=envelope_reports,
+                    resend_reports=resend_reports,
                     checkbox_reports=checkbox_reports,
                     email_addresses=email_addresses,
                     glyph_actions=glyph_records,
@@ -1611,6 +1642,7 @@ def process(
                     "pages": [p + 1 for p in page_numbers],
                     "ocr_lines": ocr_lines,
                     "envelope_reports": envelope_reports,
+                    "resend_reports": resend_reports,
                     "checkbox_reports": checkbox_reports,
                     "email_addresses": email_addresses,
                     "glyph_actions": glyph_records,
@@ -1861,6 +1893,7 @@ def _write_manifest(out_dir: Path, result: RunResult) -> None:
                 "conflict": d.conflict,
                 "ocr_lines": d.ocr_lines,
                 "envelope_reports": d.envelope_reports,
+                "resend_reports": d.resend_reports,
                 "checkbox_reports": d.checkbox_reports,
                 "email_addresses": d.email_addresses,
                 "glyph_actions": d.glyph_actions,

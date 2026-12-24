@@ -158,7 +158,12 @@ def test_email_multipart_report_and_notes_same_structure():
         assert "Email glyph seen" in text and "not triggered" in text
         assert "printed" in text and "a@gmail.com" in text
         assert "one" in text and "nested" in text
-    assert "- one" in plain and "<li>one" in html
+    # HTML primary by default: clean plain bullets, HTML list.
+    assert "\u2022 one" in plain and "<li>one" in html
+    cfg.email_format = "both"
+    plain = build_message(cfg, day, extract_pdf=b"%PDF-fake",
+                          route="personal").get_body(("plain",)).get_content()
+    assert "- one" in plain
     # No duplication: report heading once per part.
     assert plain.count("Recognition report") == 1
     assert html.count("Recognition report") == 1

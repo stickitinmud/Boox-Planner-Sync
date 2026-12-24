@@ -115,6 +115,11 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("caldav-status", help="check CalDAV task-list collection (env config)")
     p_cs = sub.add_parser("checklist-status", help="read-only running checklist report")
     p_cs.add_argument("--state", default="state/state.json")
+    p_v = sub.add_parser("verify", help="cross-check extract PDF vs ICS vs OCR")
+    p_v.add_argument("--extract", default=None)
+    p_v.add_argument("--ics", action="append", default=[])
+    p_v.add_argument("--ocr", default=None, help="OCR text file")
+    p_v.add_argument("--date", default=None, help="expected YYYY-MM-DD")
     p_co = sub.add_parser("carryover", help="Saturday carry-over (dry-run default)")
     p_co.add_argument("--state", default="state/state.json")
     p_co.add_argument("--yes", action="store_true",
@@ -294,6 +299,18 @@ def main(argv: list[str] | None = None) -> int:
         print(f"baseline_adopted: {bool(cs.get('baseline_adopted'))}")
         print(f"merge_test_passed: {bool(cs.get('merge_test_passed'))}")
         return 0
+
+    if args.command == "verify":
+        from .verify import verify_objects
+        ocr_lines = (Path(args.ocr).read_text().splitlines()
+                     if args.ocr else [])
+        problems = verify_objects(args.extract, args.ics, ocr_lines,
+                                  expected_date=args.date)
+        for problem in problems:
+            print(f"MISMATCH: {problem}")
+        print("verify: consistent" if not problems
+              else f"verify: {len(problems)} mismatch(es)")
+        return 0 if not problems else 1
 
     if args.command == "carryover":
         from datetime import datetime as _dt

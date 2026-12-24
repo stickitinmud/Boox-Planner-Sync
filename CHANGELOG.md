@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+- **Circled-asterisk resend glyph (Sean's choice).** Default
+  `BPS_RESEND_GLYPH` is now `circled-asterisk`: a circle with a
+  three-line asterisk inside (six-spoked wagon wheel), asterisk
+  lines protruding through the circle tolerated. Three spokes
+  distinguish it from circled-X routing (two diagonals); the
+  circle distinguishes it from a plain work asterisk.
+  return-arrow/double-asterisk/circled-r/any remain configurable.
+  Report-only default mode unchanged; not yet tuned on real ink.
+  Hierarchy attribution: a glyph inside a nested appointment also
+  counts for every outer appointment containing it; report/trigger
+  list all containing appointments, innermost first.
+
+- **Sent-object log + dedupe, resend glyph (report-only), HTML email,
+  verify helper.** Every sent ICS/invite/cancellation is recorded in
+  local state (authoritative) keyed by planner + route + UID with a
+  content hash (SEQUENCE/DTSTAMP/method/organizer excluded): an
+  unchanged object is never attached again and a day/route with
+  nothing changed sends no email; changed times/title send as a new
+  revision. Plain-text mirror appended on WebDAV
+  (`BPS_SENT_LOG_PATH`, default `sent-objects.txt` under the output
+  path). Resend glyph detection beside schedule blocks is
+  **report-only by default** (`BPS_RESEND_MODE=report|on|off`,
+  `BPS_RESEND_GLYPH=circled-asterisk|return-arrow|double-asterisk|circled-r|any`;
+  plain asterisk conflicts with work usage);
+  with `on`, a fresh sighting resends that appointment once despite
+  the log. Email body format `BPS_EMAIL_FORMAT=html` (default: HTML
+  rendered body, clean readable plain part without Markdown syntax)
+  | `markdown` | `both`. `boox-planner-sync verify` cross-checks
+  extract PDF vs ICS objects vs OCR text (dates/times/UIDs) and
+  reports mismatches. Not yet tuned on real handwriting; resend
+  triggering not enabled by default.
+
 - **Half-hour brackets, report-only email glyph, hand-drawn
   checkboxes, address OCR.** Bracket endpoints round to 30-minute
   increments by default (`BPS_BRACKET_INCREMENT_MINUTES`; rounding

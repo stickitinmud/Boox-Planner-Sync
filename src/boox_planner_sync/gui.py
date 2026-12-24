@@ -34,6 +34,7 @@ import re
 import subprocess
 import sys
 import threading
+import uuid
 from collections.abc import Callable, Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -182,6 +183,11 @@ class GuiApp:
         self.runner: Runner = runner or _run
         self._action_lock = threading.Lock()
         self.last_action: dict | None = None
+        # Identifies this GUI process. After a Pull+Poll restart the
+        # page waits for a *different* boot id before reloading, so
+        # it cannot reload into the old process still answering
+        # during the restart delay.
+        self.boot_id = uuid.uuid4().hex
         self._dav_client = dav_client
 
     # -- config / state -------------------------------------------------
@@ -554,6 +560,7 @@ class GuiApp:
         )
         return {
             "version": __version__,
+            "gui_boot": self.boot_id,
             "repo": str(self.repo),
             "git_head": self._git("rev-parse", "--short", "HEAD"),
             "git_branch": self._git("rev-parse", "--abbrev-ref", "HEAD"),
@@ -722,23 +729,34 @@ class GuiApp:
 
     GUI_UNIT = "boox-planner-sync-gui.service"
 
+    def _gui_unit_active(self) -> tuple[bool, str]:
+        active = self._systemctl("is-active", self.GUI_UNIT)
+        if active == "active":
+            return True, ""
+        return False, (
+            f"GUI unit not active ({active or 'unknown'}); "
+            "restart it manually to load new code"
+        )
+
     def schedule_gui_restart(self) -> dict:
         """Restart this GUI's systemd user service, delayed.
 
         The running process serves old code from memory after a
         pull+install, so Pull+Poll must restart it or new buttons
         never appear. A transient systemd-run timer lives outside
-        this process's cgroup, so it survives the restart and the
-        HTTP response flushes first. Manual (non-systemd) runs are
-        reported, not restarted into a duplicate instance.
+        this process's cgroup, so it survives the restart. The
+        HTTP handler only calls this *after* the action response
+        has been written and flushed (see run_action's
+        defer_gui_restart): scheduling it before responding raced
+        the restart against the response and the phone showed
+        "TypeError: Failed to fetch" for a poll that had actually
+        succeeded (Klopper, 2026-12-24 21:32). Manual
+        (non-systemd) runs are reported, not restarted into a
+        duplicate instance.
         """
-        active = self._systemctl("is-active", self.GUI_UNIT)
-        if active != "active":
-            return {
-                "scheduled": False,
-                "reason": f"GUI unit not active ({active or 'unknown'}); "
-                "restart it manually to load new code",
-            }
+        active, reason = self._gui_unit_active()
+        if not active:
+            return {"scheduled": False, "reason": reason}
         argv = [
             "systemd-run",
             "--user",
@@ -769,12 +787,19 @@ class GuiApp:
             return []
         raise ValueError(f"unknown action: {action}")
 
-    def run_action(self, action: str) -> dict:
+    def run_action(
+        self, action: str, *, defer_gui_restart: bool = False
+    ) -> dict:
         """Run pull/poll steps in order; stop at the first failure.
 
         Pull+Poll auto-restarts the GUI when pull+install succeeded
         (even if the poll step failed), so the page the user is
-        looking at picks up the new code without Termux.
+        looking at picks up the new code without Termux. With
+        defer_gui_restart the restart is only *decided* here
+        (gui_restart scheduled/deferred in the result) and the
+        caller must invoke schedule_gui_restart() after the HTTP
+        response is flushed -- restarting first can kill the
+        connection carrying the result.
         """
         commands = self.action_commands(action)
         if not self._action_lock.acquire(blocking=False):
@@ -798,7 +823,20 @@ class GuiApp:
         result = {"action": action, "ok": ok, "steps": steps}
         install_ok = action == "pull-poll" and len(steps) >= 2 and steps[1]["ok"]
         if action == "restart-gui" or install_ok:
-            result["gui_restart"] = self.schedule_gui_restart()
+            if defer_gui_restart:
+                active, reason = self._gui_unit_active()
+                result["gui_restart"] = {
+                    "scheduled": active,
+                    "deferred": active,
+                    "reason": (
+                        "GUI restarting after this response; "
+                        "page reloads itself"
+                        if active
+                        else reason
+                    ),
+                }
+            else:
+                result["gui_restart"] = self.schedule_gui_restart()
             if action == "restart-gui":
                 result["ok"] = bool(result["gui_restart"]["scheduled"])
         self.last_action = result
@@ -929,8 +967,10 @@ function renderStats(st){
     ['Errors',st.errors??0]];
   $('stats').innerHTML=rows.map(r=>`<b>${esc(r[0])}</b><span>${esc(r[1])}</span>`).join('');
 }
+let guiBoot='';
 async function refresh(){
   const s=await api('/api/status');
+  guiBoot=s.gui_boot||guiBoot;
   $('version').textContent='v'+(s.version||'');
   const rows=[['Git',(s.git_branch||'?')+' '+(s.git_head||'')+(s.git_dirty?' (dirty)':'')],
     ['Timer',s.timer_active],['Next',s.timer_next||'-'],
@@ -987,9 +1027,28 @@ async function copyLastError(){
   }
   setTimeout(()=>{btn.textContent=label},2000);
 }
+async function waitForGuiRestart(oldBoot){
+  // Wait for a *new* GUI process (different gui_boot) to answer,
+  // then reload so new buttons/code appear. The old process may
+  // still answer during the restart delay; reloading into it
+  // would keep serving the old page.
+  for(let i=0;i<45;i++){
+    await new Promise(res=>setTimeout(res,1000));
+    try{
+      const s=await fetch('/api/status',{headers:{'X-BPS-Token':token()}});
+      if(!s.ok)continue;
+      const body=await s.json();
+      if(!oldBoot||!body.gui_boot||body.gui_boot!==oldBoot){
+        location.reload();return true;
+      }
+    }catch(e){/* GUI down mid-restart: keep waiting */}
+  }
+  return false;
+}
 async function act(name,btn){
   document.querySelectorAll('button').forEach(b=>b.disabled=true);
   $('action').textContent='running '+name+'...';
+  const oldBoot=guiBoot;
   try{
     const r=await api('/api/'+name,{method:'POST'});
     $('action').textContent=(r.ok?'OK: ':'FAILED: ')+name+'\\n'+
@@ -997,17 +1056,24 @@ async function act(name,btn){
       (r.gui_restart?'\\nGUI restart: '+(r.gui_restart.scheduled?'scheduled, reloading...'
         :'not scheduled - '+r.gui_restart.reason):'');
     if(r.gui_restart&&r.gui_restart.scheduled){
-      // Wait for the restarted GUI to answer, then reload so new
-      // buttons/code appear without manual refresh or Termux.
-      for(let i=0;i<30;i++){
-        await new Promise(res=>setTimeout(res,1000));
-        try{const s=await fetch('/api/status',{headers:{'X-BPS-Token':token()}});
-          if(s.ok){location.reload();return}}catch(e){}
-      }
+      if(await waitForGuiRestart(oldBoot))return;
+      $('action').textContent+='\\nGUI did not come back; reload the page.';
     }
-  }catch(e){$('action').textContent='error: '+e}
+  }catch(e){
+    // Pull+Poll / Restart GUI restart the GUI itself, which can
+    // drop this very connection ("Failed to fetch") even though
+    // the poll succeeded. That is not an error to scare the user
+    // with: wait for the new GUI and reload. Only report a
+    // failure if it never comes back.
+    if(name==='pull-poll'||name==='restart-gui'){
+      $('action').textContent='GUI restarting, waiting for it to come back...';
+      if(await waitForGuiRestart(oldBoot))return;
+      $('action').textContent=
+        'error: GUI did not come back after restart ('+e+'). Reload the page.';
+    }else{$('action').textContent='error: '+e}
+  }
   document.querySelectorAll('button').forEach(b=>b.disabled=false);
-  refresh();
+  try{await refresh()}catch(e){/* page reload will sort it out */}
 }
 $('pullpoll').onclick=()=>act('pull-poll');
 $('poll').onclick=()=>act('poll');
@@ -1149,12 +1215,20 @@ def make_handler(app: GuiApp) -> type[BaseHTTPRequestHandler]:
             pass
 
         def _send(self, code: int, body: bytes, content_type: str) -> None:
-            self.send_response(code)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.send_response(code)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(body)
+                self.wfile.flush()
+            except (ConnectionResetError, BrokenPipeError):
+                # Phone browser went away / GUI restarting: not a
+                # server error, and a traceback in the journal for
+                # it just looks like one (2026-12-24 21:32).
+                self.close_connection = True
 
         def _json(self, code: int, payload: dict) -> None:
             self._send(code, json.dumps(payload).encode(), "application/json")
@@ -1253,8 +1327,18 @@ def make_handler(app: GuiApp) -> type[BaseHTTPRequestHandler]:
             if action not in ("poll", "pull-poll", "restart-gui"):
                 self._json(404, {"error": "not found"})
                 return
-            result = app.run_action(action)
-            self._json(200 if result["ok"] else 500, result)
+            # Defer the GUI restart until the response below has
+            # been written and flushed. Scheduling it inside
+            # run_action raced the restart against this response:
+            # the poll succeeded but the phone got "Failed to
+            # fetch" (Klopper, 2026-12-24 21:32).
+            result = app.run_action(action, defer_gui_restart=True)
+            try:
+                self._json(200 if result["ok"] else 500, result)
+            finally:
+                restart = result.get("gui_restart") or {}
+                if restart.get("scheduled") and restart.get("deferred"):
+                    app.schedule_gui_restart()
 
     return Handler
 

@@ -242,3 +242,52 @@ def test_page_script_has_no_literal_newline_in_js_strings():
     script = re.search(r"<script>(.*)</script>", PAGE, re.S).group(1)
     assert ".join('\n')" not in script
     assert ".join('\\n')" in script
+
+
+def test_pull_poll_deferred_restart_not_scheduled_until_after_response(tmp_path):
+    # Regression (Klopper 2026-12-24 21:32): scheduling the GUI
+    # restart inside run_action raced it against the HTTP
+    # response; the poll succeeded but the phone showed
+    # "TypeError: Failed to fetch". Deferred mode decides only.
+    calls = []
+    app = make_app(tmp_path, calls)
+    result = app.run_action("pull-poll", defer_gui_restart=True)
+    assert result["ok"] is True
+    assert result["gui_restart"]["scheduled"] is True
+    assert result["gui_restart"]["deferred"] is True
+    assert not any(c[0] == "systemd-run" for c in calls)
+    # The handler calls this after flushing the response.
+    assert app.schedule_gui_restart()["scheduled"] is True
+    assert any(c[0] == "systemd-run" and "restart" in c for c in calls)
+
+
+def test_http_pull_poll_responds_then_schedules_restart(tmp_path):
+    calls = []
+    app = make_app(tmp_path, calls)
+    server, base = serve(app)
+    try:
+        code, body = fetch(
+            base + "/api/pull-poll", {"X-BPS-GUI": "1"}, method="POST"
+        )
+        assert code == 200
+        result = json.loads(body)
+        assert result["ok"] is True
+        assert result["gui_restart"]["scheduled"] is True
+        # Restart scheduled (after the response above was read).
+        assert any(c[0] == "systemd-run" and "restart" in c for c in calls)
+        # Boot id lets the page wait for the new GUI process.
+        code, body = fetch(base + "/api/status")
+        assert json.loads(body)["gui_boot"] == app.boot_id
+    finally:
+        server.shutdown()
+
+
+def test_page_treats_restart_disconnect_as_restarting_not_error():
+    from boox_planner_sync.gui import PAGE
+
+    # A dropped connection during pull-poll/restart-gui waits for
+    # the new GUI (different gui_boot) and reloads instead of
+    # showing "error: TypeError: Failed to fetch".
+    assert "waitForGuiRestart" in PAGE
+    assert "GUI restarting, waiting for it to come back" in PAGE
+    assert "body.gui_boot!==oldBoot" in PAGE

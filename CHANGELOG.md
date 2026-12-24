@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **GUI Pull+Poll no longer races its own restart.** The GUI
+  restart was scheduled inside the action, before the HTTP
+  response was written, so the restart could drop the very
+  connection carrying the result: on Klopper (2026-12-24
+  21:32) the poll succeeded but the phone showed
+  "error: TypeError: Failed to fetch" and the journal got a
+  ConnectionResetError traceback. The restart is now only
+  decided during the action and scheduled after the response
+  is flushed; connection resets while responding are swallowed
+  quietly. The page also treats a dropped connection during
+  Pull+Poll / Restart GUI as "GUI restarting" and waits for a
+  new GUI process (status now carries a per-process `gui_boot`
+  id, so it cannot reload into the old process still answering
+  during the restart delay) instead of showing a scary error
+  for a poll that succeeded.
+
 - **Mismatch diagnosis: why queued, in plain language.**
   Every checklist mismatch now carries a diagnosis category
   and plain reason: correct reading with no existing Google

@@ -103,6 +103,11 @@ email path come first.
 
 ## Envelope glyph: handwriting to email
 
+**Status: planned / TODO - not implemented as described here.**
+The existing envelope detector maps to `email-draft` only when IMAP
+is configured and otherwise does nothing useful; the recipient
+design below is Phase 1 specification only, not working behaviour.
+
 - Draw a small envelope (rectangle with a triangle descending from
   the top edge) in the margin and the handwritten block beside it is
   OCR'd into an email.
@@ -113,26 +118,31 @@ email path come first.
   time; the interval in between is the window to review and fix the
   OCR. No auto-send without review.
 
-## Send a day's planner extract to a handwritten address (planned)
+### Envelope recipient, Phase 1 (planned only)
 
-- On a day-specific Notes page, an `@` in the handwriting signals
-  that the text may contain an email address; no `Email:` prefix is
-  required. OCR should extract a candidate address, then resolve it
-  against known contacts in the user's configured Gmail account
-  before any delivery. The Gmail contact list is a private runtime
-  source, not repository data.
-- Only a confirmed, unambiguous known address may receive mail. An
-  unreadable, unknown, or ambiguous address must not trigger a send;
-  the user should be asked to resolve it rather than guessing.
-- The message is scoped to that printed day and may attach only that
-  day's relevant extract PDF and ICS objects (all-day and applicable
-  timed objects). Never attach another day's outputs or send the
-  planner's unrelated notes/pages.
-- This remains a future feature: handwriting/OCR accuracy, least-
-  privilege Gmail contact lookup, privacy/retention, and delivery
-  review/retry behavior need design and testing before implementation.
-  Contact/address-book data, recipient addresses, and credentials
-  must not be committed to the repository or written to logs.
+- Phase 1 adds a recipient candidate, never a send: a name or
+  address handwritten on the same line/block as the envelope is
+  OCR'd (only when OCR is enabled) and recorded as a candidate
+  with its provenance (planner date, page, zone, OCR text).
+- A candidate resolves to a `To:` address only on an exact,
+  unambiguous match against a user-configured address book /
+  allowlist. No fuzzy guessing at recipients: no match, multiple
+  matches, low OCR confidence, or OCR off all leave `To:` blank
+  for manual completion during draft review.
+- Output stays a Drafts-only IMAP APPEND for review. Phase 1 has
+  no auto-send, no scheduled send, and no recipient inferred from
+  calendar attendees, routing glyphs, or prior mail.
+- Personal/work routing still applies to where the draft is
+  created; a resolved recipient never overrides route masking,
+  and reflect/journal ink is never addressed or drafted to a work
+  mailbox.
+- New delivery must respect the flood guard/baseline and the
+  per-poll cap, and re-syncing the same envelope must update the
+  same draft identity instead of creating duplicates.
+- Open questions before implementation: address-book source and
+  format, where the recipient is written relative to the envelope,
+  OCR confidence threshold, and draft-update identity on IMAP
+  servers that cannot replace a draft in place.
 
 ## Commercialization (maybe)
 

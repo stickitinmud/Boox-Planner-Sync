@@ -32,6 +32,21 @@ implemented behaviour to rely on. Remap any of them with
 `BPS_GLYPH_ACTIONS=kind=action,...` - e.g. `square=attach-existing`
 makes a square behave exactly like a minus.
 
+## Envelope recipient, Phase 1 (planned only)
+
+**TODO / planned - not implemented.** Today envelope maps to
+`email-draft` only if IMAP is configured, otherwise it is
+record-only, and no recipient is read from handwriting. Phase 1
+design: a name/address handwritten beside the envelope may be
+OCR'd as a recipient *candidate* and resolved only by exact,
+unambiguous match against a user-configured address book /
+allowlist. No match, multiple matches, low confidence, or OCR
+off leaves `To:` blank. The result is a Drafts-only draft for
+review - never auto-sent, never scheduled, and never addressed
+from calendar attendees or routing glyphs. See ROADMAP
+"Envelope recipient, Phase 1" for the full specification and
+open questions.
+
 ## Detectors registry
 
 `glyphs.DETECTORS` maps kind -> `GlyphDetector(kind, default_action,

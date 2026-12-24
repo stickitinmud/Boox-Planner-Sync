@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Dictionary-confidence OCR reranking (not a gate).** Near-miss
+  OCR words are corrected toward a unique dictionary neighbour
+  with a margin over the runner-up; OCR confusions (rn/m, 1/l,
+  0/o, cl/d) score best. Unknown words, names, numbers and
+  abbreviations pass through unchanged -- nothing is dropped or
+  blanked for lacking a dictionary entry. Bundled EN/DE common
+  words, extra lists via `BPS_OCR_WORDLIST`, off via
+  `BPS_OCR_DICTIONARY=off`.
+
 - **Plus-on-checkbox force-add; no tuple tasks.** A plus drawn
   on a Top Priorities printed checkbox force-adds the task even
   when an identical title already exists (and is no longer read

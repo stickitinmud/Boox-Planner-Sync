@@ -26,6 +26,7 @@ from dataclasses import dataclass
 
 import pymupdf
 
+from .wordrank import rerank_text
 from .glyphs import (
     Glyph,
     HourRow,
@@ -247,7 +248,7 @@ def ocr_row(page: pymupdf.Page, row: HourRow, ocr_fn: OcrFn | None = None) -> st
         text = default_ocr(png)
     if text is None:
         return None
-    return " ".join(str(text).split()) or None
+    return rerank_text(" ".join(str(text).split())) or None
 
 
 def ocr_rect(page: pymupdf.Page, rect: pymupdf.Rect, ocr_fn: OcrFn | None = None) -> str | None:
@@ -272,7 +273,7 @@ def ocr_rect(page: pymupdf.Page, rect: pymupdf.Rect, ocr_fn: OcrFn | None = None
         text = default_ocr(png)
     if text is None:
         return None
-    return " ".join(str(text).split()) or None
+    return rerank_text(" ".join(str(text).split())) or None
 
 
 def ocr_ink_rect(page: pymupdf.Page, rect: pymupdf.Rect,

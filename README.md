@@ -218,6 +218,15 @@ entirely with `BPS_OCR=off` (or `BPS_OCR_CMD=off`/`none`): no engine
 is invoked and no crop rendered, so polls stay fast; glyphs,
 extracts and timed/session ICS are still emitted, block events keep
 their generic title, and no OCR txt is written.
+OCR output is dictionary-confidence reranked: near-miss words
+("meting", "emial", "ca11") are corrected toward a unique
+dictionary neighbour, with OCR confusions (rn/m, 1/l, 0/o)
+scoring best. It is **not a gate** -- unknown words, names,
+numbers and abbreviations pass through unchanged, nothing is
+dropped for lacking a dictionary entry, and ambiguous
+near-misses stay as read. Bundled English/German common words;
+add more via `BPS_OCR_WORDLIST=/usr/share/dict/words` (colon-
+separated paths), disable with `BPS_OCR_DICTIONARY=off`.
 
 Calibrate against a real page without touching sync state:
 

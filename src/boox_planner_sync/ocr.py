@@ -71,41 +71,95 @@ DESCENDER_ALLOWANCE = 6.0
 OcrFn = Callable[[bytes], "str | dict | OcrResult | None"]
 
 
+def _threshold(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name) or default)
+    except ValueError:
+        return default
+
+
+def is_low_confidence(confidence, weakest_token=None) -> bool:
+    """Sequence confidence low, OR one token very unlikely.
+
+    A reading can average out fine while a single token is a coin
+    flip (the ``0`` in ``0ver``); that token is where it is wrong,
+    so it flags on its own. Thresholds: BPS_OCR_LOW_CONFIDENCE
+    (sequence, default 0.70), BPS_OCR_LOW_TOKEN_CONFIDENCE
+    (weakest token, default 0.50). No confidence data at all
+    (plain-text engine) is not low confidence, just unknown.
+    """
+    if confidence is not None and confidence < _threshold(
+            "BPS_OCR_LOW_CONFIDENCE", 0.70):
+        return True
+    prob = (weakest_token or {}).get("probability")
+    return (prob is not None and prob < _threshold(
+        "BPS_OCR_LOW_TOKEN_CONFIDENCE", 0.50))
+
+
+def _clean_token(raw, position: int) -> dict | None:
+    if not isinstance(raw, dict) or raw.get("text") is None:
+        return None
+    try:
+        prob = (max(0.0, min(1.0, float(raw["probability"])))
+                if raw.get("probability") is not None else None)
+    except (TypeError, ValueError):
+        prob = None
+    def _int(v, default):
+        try:
+            return int(v)
+        except (TypeError, ValueError):
+            return default
+    return {"text": str(raw["text"]), "probability": prob,
+            "position": _int(raw.get("position"), position),
+            "char_offset": _int(raw.get("char_offset"), 0)}
+
+
+def _weakest(tokens: list) -> dict | None:
+    scored = [t for t in tokens if t.get("probability") is not None]
+    return min(scored, key=lambda t: t["probability"]) if scored else None
+
+
 @dataclass
 class OcrResult:
     """One OCR reading with engine confidence, when the engine has any.
 
     Engines may print plain text (tesseract: confidence None) or one
     JSON object {"text", "confidence", "alternatives":
-    [{"text", "confidence"}]} (scripts/trocr_ocr.py: beam-search
-    sequence confidence + runner-up readings). ``confidence`` here
-    is calibrated against correction samples (calibration.py);
-    ``raw_confidence`` is what the engine claimed.
+    [{"text", "confidence"}], "tokens": [{"text", "probability",
+    "position", "char_offset"}], "weakest_token": {...}}
+    (scripts/trocr_ocr.py: beam-search sequence confidence,
+    runner-up readings, and the winning beam's per-token
+    probabilities). ``confidence`` here is calibrated against
+    correction samples (calibration.py); ``raw_confidence`` is what
+    the engine claimed. ``tokens``/``weakest_token`` describe the
+    engine's raw top reading, before dictionary/personal rerank.
     """
     text: str | None
     confidence: float | None = None
     raw_confidence: float | None = None
     alternatives: list = None
+    tokens: list = None
+    weakest_token: dict | None = None
 
     def __post_init__(self):
         if self.alternatives is None:
             self.alternatives = []
+        if self.tokens is None:
+            self.tokens = []
+        if self.weakest_token is None:
+            self.weakest_token = _weakest(self.tokens)
 
     @property
     def low_confidence(self) -> bool:
-        try:
-            threshold = float(os.environ.get(
-                "BPS_OCR_LOW_CONFIDENCE") or 0.70)
-        except ValueError:
-            threshold = 0.70
-        return (self.confidence is not None
-                and self.confidence < threshold)
+        return is_low_confidence(self.confidence, self.weakest_token)
 
     def report(self, context: str = "") -> dict:
         return {"context": context, "text": self.text,
                 "confidence": self.confidence,
                 "raw_confidence": self.raw_confidence,
                 "alternatives": self.alternatives,
+                "tokens": self.tokens,
+                "weakest_token": self.weakest_token,
                 "low_confidence": self.low_confidence}
 
 
@@ -139,10 +193,15 @@ def parse_engine_output(raw) -> OcrResult:
                          "confidence": _conf(a.get("confidence"))})
         elif isinstance(a, str) and a.strip():
             alts.append({"text": " ".join(a.split()), "confidence": None})
+    tokens = [t for i, raw_t in enumerate(data.get("tokens") or [])
+              if (t := _clean_token(raw_t, i)) is not None]
+    weakest = _clean_token(data.get("weakest_token"), 0) \
+        if isinstance(data.get("weakest_token"), dict) else None
     text = " ".join(str(data.get("text") or "").split()) or None
     return OcrResult(text, confidence=_conf(data.get("confidence")),
                      raw_confidence=_conf(data.get("confidence")),
-                     alternatives=alts)
+                     alternatives=alts, tokens=tokens,
+                     weakest_token=weakest)
 
 
 def _finalize(result: OcrResult) -> OcrResult:
@@ -155,7 +214,8 @@ def _finalize(result: OcrResult) -> OcrResult:
     """
     if not result.text:
         return OcrResult(None, result.confidence,
-                         result.raw_confidence, result.alternatives)
+                         result.raw_confidence, result.alternatives,
+                         result.tokens, result.weakest_token)
     words = dictionary_words() | personal_words()
     candidates = [{"text": result.text,
                    "confidence": result.raw_confidence}]
@@ -173,10 +233,17 @@ def _finalize(result: OcrResult) -> OcrResult:
         best = candidates[0]
     text = rerank_text(apply_personal(best["text"]), words=words)
     raw_conf = best["confidence"]
+    # Tokens describe the engine's top beam only. If a runner-up
+    # won the rerank they describe a discarded reading: drop them
+    # rather than attribute them to text they never produced.
+    top_won = best is candidates[0]
     return OcrResult(" ".join(text.split()) or None,
                      confidence=calibrated_confidence(raw_conf),
                      raw_confidence=raw_conf,
-                     alternatives=result.alternatives)
+                     alternatives=result.alternatives,
+                     tokens=result.tokens if top_won else [],
+                     weakest_token=(result.weakest_token
+                                    if top_won else None))
 
 
 @dataclass
@@ -187,10 +254,16 @@ class OcrEntry:
     confidence: float | None = None
     raw_confidence: float | None = None
     alternatives: list = None
+    tokens: list = None
+    weakest_token: dict | None = None
 
     def __post_init__(self):
         if self.alternatives is None:
             self.alternatives = []
+        if self.tokens is None:
+            self.tokens = []
+        if self.weakest_token is None:
+            self.weakest_token = _weakest(self.tokens)
 
     @property
     def line(self) -> str | None:
@@ -450,7 +523,9 @@ def ocr_page(
             text=res.text if res else None,
             confidence=res.confidence if res else None,
             raw_confidence=res.raw_confidence if res else None,
-            alternatives=res.alternatives if res else []))
+            alternatives=res.alternatives if res else [],
+            tokens=res.tokens if res else [],
+            weakest_token=res.weakest_token if res else None))
     entries.sort(key=lambda e: e.row.center_y)
     return entries
 

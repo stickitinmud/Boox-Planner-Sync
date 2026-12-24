@@ -235,7 +235,18 @@ plain text simply has no confidence). Alternatives are scored by
 engine confidence plus the dictionary/personal-lexicon prior.
 Low-confidence readings (below `BPS_OCR_LOW_CONFIDENCE`, default
 0.70) are flagged in the email recognition report with their
-alternatives; confident readings add no report pollution.
+alternatives; confident readings add no report pollution. The
+engine also emits per-token probabilities for the winning beam
+(`tokens`: text/probability/position/char_offset) and the
+`weakest_token` -- the single least probable token, where the
+reading is most likely wrong (the `0` in `0ver`). A weakest token
+below `BPS_OCR_LOW_TOKEN_CONFIDENCE` (default 0.50) flags the
+reading even when sequence confidence averages out fine, and
+`ocr-test` prints every token with its probability. Tokens
+describe the raw top reading before dictionary rerank; if a
+runner-up beam wins the rerank they are dropped rather than
+attributed to text they never produced. This surfaces numbers the
+model already computes -- it does not fine-tune or retrain it.
 
 Personal calibration learns from explicit corrections -- it does
 **not** fine-tune/retrain TrOCR on your handwriting:

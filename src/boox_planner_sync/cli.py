@@ -295,6 +295,18 @@ def main(argv: list[str] | None = None) -> int:
                     conf = (f" [confidence {entry.confidence:.0%}]"
                             if entry.confidence is not None else "")
                     print(f"OCR {entry.line}{conf}")
+                    if entry.tokens:
+                        print("  tokens: " + " ".join(
+                            f"{t['text']!r}="
+                            f"{t['probability']:.0%}"
+                            if t.get("probability") is not None
+                            else f"{t['text']!r}=?"
+                            for t in entry.tokens))
+                    weak = entry.weakest_token
+                    if weak and weak.get("probability") is not None:
+                        print(f"  weakest token (raw reading): {weak['text']!r} "
+                              f"{weak['probability']:.0%} at "
+                              f"position {weak.get('position')}")
                     for alt in entry.alternatives:
                         print(f"  alt: {alt.get('text')!r} "
                               f"{alt.get('confidence')}")

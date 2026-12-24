@@ -505,14 +505,26 @@ def recognition_report_lines(day, route: str = "personal") -> list[str]:
             f"box, state={rec.get('state')}, mark={rec.get('mark')}")
     for rec in getattr(day, "ocr_reports", []) or []:
         conf = rec.get("confidence")
-        if conf is None or not rec.get("low_confidence", conf < 0.70):
+        weakest = rec.get("weakest_token") or {}
+        wprob = weakest.get("probability")
+        low = rec.get("low_confidence")
+        if low is None:  # older records: sequence-only rule
+            low = conf is not None and conf < 0.70
+        if not low:
             continue
         alts = ", ".join(
             f"{a.get('text')!r}" for a in rec.get("alternatives") or []
             if a.get("text") and a.get("text") != rec.get("text"))
+        conf_txt = f"{conf:.0%}" if conf is not None else "unknown"
+        weak_txt = ""
+        if wprob is not None and weakest.get("text") is not None:
+            weak_txt = (f"; weakest token (raw reading) {weakest['text']!r} "
+                        f"{wprob:.0%} at position "
+                        f"{weakest.get('position')}")
         lines.append(
-            f"- OCR low confidence ({conf:.0%}) "
+            f"- OCR low confidence ({conf_txt}) "
             f"[{rec.get('context') or 'ocr'}]: {rec.get('text')!r}"
+            + weak_txt
             + (f"; alternatives: {alts}" if alts else "")
             + "; correct it with: boox-planner-sync ocr-learn "
               "--raw <reading> --corrected <text>")

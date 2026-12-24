@@ -1264,15 +1264,19 @@ def process(
                         page, glyph_kind=ocr_glyph, ocr_fn=ocr_fn, rows=rows, glyphs=glyphs
                     )
                     ocr_lines = [e.line for e in entries if e.line]
+                    from .ocr import is_low_confidence as _low
                     ocr_reports += [
                         {"context": f"schedule {e.row.display}",
                          "text": e.text, "confidence": e.confidence,
                          "raw_confidence": e.raw_confidence,
                          "alternatives": e.alternatives,
-                         "low_confidence": (e.confidence is not None
-                                            and e.confidence < 0.70)}
+                         "tokens": e.tokens,
+                         "weakest_token": e.weakest_token,
+                         "low_confidence": _low(e.confidence,
+                                                e.weakest_token)}
                         for e in entries if e.text
-                        and e.confidence is not None]
+                        and (e.confidence is not None
+                             or e.weakest_token)]
                 if notes_ocr_fn is not None or not ocr_off:
                     from .notes_ocr import notes_markdown as _notes_md
                     from .notes_ocr import notes_ocr_mode as _notes_mode

@@ -159,6 +159,8 @@ class NoteLine:
     number: int | None = None
     confidence: float | None = None
     alternatives: list = field(default_factory=list)
+    tokens: list = field(default_factory=list)
+    weakest_token: dict | None = None
 
 
 @dataclass
@@ -273,6 +275,8 @@ def structure_lines(
             continue
         conf = res.confidence if res else None
         alts = res.alternatives if res else []
+        toks = res.tokens if res else []
+        weak = res.weakest_token if res else None
         level = min(MAX_LEVEL, sum(1 for c in columns if start - c > 10))
         if use_markers:
             while True:
@@ -282,21 +286,21 @@ def structure_lines(
                 level = min(MAX_LEVEL, level + 1)
                 text = text[m.end():].strip()
         if line.underline:
-            out.append(NoteLine(text=text, level=0, kind="heading", confidence=conf, alternatives=alts))
+            out.append(NoteLine(text=text, level=0, kind="heading", confidence=conf, alternatives=alts, tokens=toks, weakest_token=weak))
             continue
         m = _NUMBERED.match(text)
         if m:
             out.append(NoteLine(text=m.group(2), level=level,
                                 kind="numbered", number=int(m.group(1)),
-                                confidence=conf, alternatives=alts))
+                                confidence=conf, alternatives=alts, tokens=toks, weakest_token=weak))
             continue
         m = _BULLET_TEXT.match(text)
         if m:
-            out.append(NoteLine(text=m.group(1), level=level, kind="bullet", confidence=conf, alternatives=alts))
+            out.append(NoteLine(text=m.group(1), level=level, kind="bullet", confidence=conf, alternatives=alts, tokens=toks, weakest_token=weak))
             continue
         out.append(NoteLine(text=text, level=level,
                             kind="bullet" if has_bullet else "text",
-                            confidence=conf, alternatives=alts))
+                            confidence=conf, alternatives=alts, tokens=toks, weakest_token=weak))
     return out
 
 
@@ -365,11 +369,15 @@ def notes_markdown(
     if not lines:
         return "", ""
     if reports is not None:
+        from .ocr import is_low_confidence
         for line in lines:
-            if line.confidence is not None:
+            if line.confidence is not None or line.weakest_token:
                 reports.append({
                     "context": "notes", "text": line.text,
                     "confidence": line.confidence,
                     "alternatives": line.alternatives,
-                    "low_confidence": line.confidence < 0.70})
+                    "tokens": line.tokens,
+                    "weakest_token": line.weakest_token,
+                    "low_confidence": is_low_confidence(
+                        line.confidence, line.weakest_token)})
     return render_markdown(lines), render_html(lines)

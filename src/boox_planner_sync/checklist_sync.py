@@ -102,6 +102,9 @@ def read_planner_checklist(doc, config: ChecklistConfig, ocr_fn=None,
                                  "force_add": plus_on_checkbox(slot, rects),
                                  "ocr_confidence": res.confidence if res else None,
                                  "ocr_alternatives": res.alternatives if res else [],
+                                 "ocr_tokens": res.tokens if res else [],
+                                 "ocr_weakest_token": (res.weakest_token
+                                                       if res else None),
                                  "leading": leading,
                                  "mark": marks.get(slot.task_uid)})
     return observations

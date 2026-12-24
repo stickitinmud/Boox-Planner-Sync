@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **TrOCR token-level confidence.** `scripts/trocr_ocr.py` now also
+  emits the winning beam's per-token probabilities
+  (`compute_transition_scores`, normalised) as `tokens`
+  (text/probability/position/char_offset) plus `weakest_token`.
+  Threaded through `OcrResult`, schedule/notes/checklist reports,
+  the email low-confidence flag (a weakest token below
+  `BPS_OCR_LOW_TOKEN_CONFIDENCE`, default 0.50, flags even when
+  sequence confidence averages out fine) and `ocr-test`. Tokens
+  describe the engine's raw top reading; if a runner-up beam wins
+  the dictionary rerank they are dropped, not misattributed.
+  Surfacing only -- **not** fine-tuning; the model is unchanged.
+  Real-ink verification pending.
+
 - **TrOCR confidence + personal calibration/lexicon.** The TrOCR
   engine script now emits JSON: beam sequence confidence plus
   runner-up alternatives (plain-text engines unchanged, no

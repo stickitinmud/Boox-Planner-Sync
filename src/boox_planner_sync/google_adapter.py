@@ -396,13 +396,43 @@ class GoogleClient:
         created=self._call("POST",f"{TASKS_BASE}/users/@me/lists",{"title":wanted})
         if not created.get("id"): raise GoogleError(f"could not create checklist list {wanted!r}")
         self._checklist_tasks_list_id=created["id"]; return created["id"]
+    def _list_tasks(self, lst):
+        """All tasks in a list, following pagination.
+
+        Google Tasks returns one page (default 20) unless
+        maxResults/pageToken are used. After the 2026-12-24
+        flood the Boox-Planner list held far more than a page,
+        so existing tasks (Jan 14 "123", "Task task task")
+        fell off page 1: known-id and title+due lookup missed
+        and upsert POSTed duplicates."""
+        items, token = [], None
+        while True:
+            url=(f"{TASKS_BASE}/lists/{lst}/tasks?showCompleted=true"
+                 f"&showHidden=true&maxResults=100")
+            if token:
+                url += "&pageToken=" + urllib.parse.quote(token, safe="")
+            data=self._call("GET",url)
+            items.extend(data.get("items") or [])
+            token=data.get("nextPageToken")
+            if not token:
+                return items
     def list_checklist_tasks(self):
         if self._checklist_cache is not None:
             return self._checklist_cache
         lst=urllib.parse.quote(self.checklist_tasks_list_id(),safe="")
-        data=self._call("GET",f"{TASKS_BASE}/lists/{lst}/tasks?showCompleted=true&showHidden=true")
-        self._checklist_cache=data.get("items") or []
+        self._checklist_cache=self._list_tasks(lst)
         return self._checklist_cache
+    def _delete_duplicate_tasks(self, lst, items, keeper, title, due):
+        """Delete exact title+due copies beyond *keeper* so
+        duplicates already in Google heal on next sync."""
+        for f in list(items):
+            if f is keeper or f.get("id")==keeper.get("id"):
+                continue
+            if (f.get("title") or "").strip()==title and \
+                    (not due or (f.get("due") or "")[:10]==due[:10]):
+                self._call("DELETE",
+                           f"{TASKS_BASE}/lists/{lst}/tasks/{f['id']}")
+                items.remove(f)
     def _find_task(self, items, title, due, known_id=None, legacy_marker=None):
         """Hidden dedupe: stored Google id first, then exact
         title+due. Legacy UID-in-notes tasks are adopted (and
@@ -415,7 +445,7 @@ class GoogleClient:
             for f in items:
                 if legacy_marker in (f.get("notes") or ""): return f
         for f in items:
-            if (f.get("title") or "")==title and (not due or (f.get("due") or "")[:10]==due[:10]):
+            if (f.get("title") or "").strip()==title and (not due or (f.get("due") or "")[:10]==due[:10]):
                 return f
         return None
     def upsert_checklist_task(self, task) -> str:
@@ -432,7 +462,9 @@ class GoogleClient:
                               f"UID: {task['task_uid']}")
         if found:
             self._call("PATCH",f"{TASKS_BASE}/lists/{lst}/tasks/{found['id']}",body)
-            found.update(body); return found["id"]
+            found.update(body)
+            self._delete_duplicate_tasks(lst,items,found,title,due)
+            return found["id"]
         created=self._call("POST",f"{TASKS_BASE}/lists/{lst}/tasks",body)
         if created.get("id"): items.append({**body,"id":created["id"]})
         return created.get("id","")
@@ -452,21 +484,21 @@ class GoogleClient:
         body={"title":title,"notes":"","due":due,
               "status":"completed" if task.get("checked") else "needsAction"}
         lst=urllib.parse.quote(self.tasks_list_id(),safe="")
-        existing=self._call("GET",f"{TASKS_BASE}/lists/{lst}/tasks?showCompleted=true&showHidden=true")
-        items=existing.get("items",[])
+        items=self._list_tasks(lst)
         legacy=f"UID: planner-{day.isoformat()}-task-{task.get('item','?')}@boox-planner-sync"
         found=self._find_task(items,title,due,task.get("google_task_id"),legacy)
         if found:
             self._call("PATCH",f"{TASKS_BASE}/lists/{lst}/tasks/{found['id']}",body)
+            found.update(body)
+            self._delete_duplicate_tasks(lst,items,found,title,due)
             return found["id"]
         created=self._call("POST",f"{TASKS_BASE}/lists/{lst}/tasks",body)
         return created.get("id","")
 
     def delete_task(self, day: date, item, title=None) -> bool:
         lst=urllib.parse.quote(self.tasks_list_id(),safe="")
-        existing=self._call("GET",f"{TASKS_BASE}/lists/{lst}/tasks?showCompleted=true&showHidden=true")
         legacy=f"UID: planner-{day.isoformat()}-task-{item}@boox-planner-sync"
-        found=self._find_task(existing.get("items",[]),title or "",day.isoformat(),None,legacy)
+        found=self._find_task(self._list_tasks(lst),title or "",day.isoformat(),None,legacy)
         if not found: return False
         self._call("DELETE",f"{TASKS_BASE}/lists/{lst}/tasks/{found['id']}")
         return True

@@ -73,3 +73,39 @@ def test_jan11_tall_writing_no_phantom_rows():
            pymupdf.Rect(220,145,250,170)]      # "an 11"
     states=classify_slots(slots,rects)
     assert [s for s in states.values() if s!="empty"]==["done"]
+
+def test_google_tasks_pagination_and_duplicate_heal(tmp_path):
+    # Jan 14 dupes: existing task beyond page 1 was invisible,
+    # so upsert POSTed a second "123". List must paginate, and
+    # exact title+due duplicates already present must heal.
+    calls=[]
+    page1=[{"id":f"x{i}","title":f"other {i}","due":"2027-01-14T00:00:00.000Z"}
+           for i in range(20)]
+    page2=[{"id":"g123","title":"123","due":"2027-01-14T00:00:00.000Z"},
+           {"id":"g123dup","title":"123","due":"2027-01-14T00:00:00.000Z"}]
+    def transport(method,url,headers,body):
+        calls.append((method,url,body))
+        if url.endswith("/users/@me/lists?maxResults=100"):
+            return 200,{"items":[{"id":"L1","title":"Boox-Planner"}]}
+        if method=="GET" and "pageToken=tok2" in url:
+            return 200,{"items":page2}
+        if method=="GET":
+            assert "maxResults=100" in url
+            return 200,{"items":page1,"nextPageToken":"tok2"}
+        return 200,{}
+    cfg=GoogleConfig(token_file=str(tmp_path/"t.json"),
+                     checklist_tasks_list="Boox-Planner")
+    client=GoogleClient(cfg,transport=transport)
+    client._access_token=lambda:"x"
+    task={"task_uid":"planner-task-2027-01-14-tp4@boox-planner-sync",
+          "title":"123","state":"open","google_task_id":None,
+          "provenance":{"date":"2027-01-14","slot":4}}
+    assert client.upsert_checklist_task(task)=="g123"
+    assert not [c for c in calls if c[0]=="POST" and "/tasks" in c[1]
+                and "lists?maxResults" not in c[1]]
+    deletes=[c for c in calls if c[0]=="DELETE"]
+    assert len(deletes)==1 and deletes[0][1].endswith("/tasks/g123dup")
+    # Second slot, same title+date: same Google task, no new POST.
+    task2=dict(task,task_uid="planner-task-2027-01-14-tp6@boox-planner-sync",
+               provenance={"date":"2027-01-14","slot":6})
+    assert client.upsert_checklist_task(task2)=="g123"

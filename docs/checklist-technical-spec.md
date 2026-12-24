@@ -6,6 +6,8 @@ OQ-n) refer to the FS. Written 2026-12-24 for Sean Stockemer's review
 before implementation. The implementer (Copilot or anyone) must not
 invent behaviour where this spec is silent: stop and ask Sean, or
 record the question in the PR/commit description.
+Updated 2026-12-24 with Sean's decisions on OQ-1..OQ-8 (OQ-5 open,
+OQ-7 deferred monthly/quarterly).
 
 ## 1. Existing system constraints (do not break)
 
@@ -26,8 +28,10 @@ record the question in the PR/commit description.
   All new delivery paths go through the same guard and outbox queue.
 - One-way sync: erasing ink never deletes/shrinks emitted objects.
 - Provenance on every emitted object. 12-hour time display in
-  user-facing output. OCR off by default (`BPS_OCR=off`); this feature
-  must work fully with OCR off.
+  user-facing output. OCR is off by default today (`BPS_OCR=off`),
+  but OQ-1 (decided 2026-12-24) makes task-text OCR a requirement
+  for the server list; checkbox open/done detection must still work
+  with OCR off, titles then fall back per FR-10.
 - Existing adapters: Google Calendar/Tasks (OAuth token file, chmod
   600), CalDAV tasks (VTODO, `BPS_CALDAV_*`, deterministic UIDs,
   checked = completed, due = planner date), SMTP email, IMAP drafts.
@@ -44,7 +48,13 @@ existing style:
 - `checklist.py` - checkbox slot extraction and open/done
   classification for planner Top Priorities and the to-do PDF.
 - `tasklist.py` - running-list state, identity, upsert logic,
-  plain-text mirror rendering.
+  plain-text mirror and done-log rendering, fuzzy OCR->Google
+  matching (FR-26).
+- GUI mismatch view (existing GUI extended): server vs Google
+  mismatches shown as out of whack, prioritize-server /
+  prioritize-Google control, per-item manual decision (FR-11).
+  Exact GUI surface to be confirmed with Sean; behaviour is spec'd,
+  layout is not.
 - `carryover.py` - Saturday-night job: collect open tasks, render
   annotation (or fallback PDF), idempotency checks.
 - Adapter extensions in the existing Google/CalDAV modules; no new
@@ -57,8 +67,11 @@ existing style:
   run concurrently against the planner file (section 8 locking).
 
 Data flow per poll: diff -> zone/glyph extraction (existing) ->
-checklist classification -> task upserts to CalDAV -> mirrors
-(Google Tasks, text file) via outbox -> state advance. Carry-over is
+checklist classification -> OCR of task text -> fuzzy match against
+Google items (FR-26) -> upserts to server list and Google (matched
+points of truth, FR-7) -> text mirror + done-log via outbox ->
+state advance. Mismatches below threshold are queued for GUI
+decision (FR-11), not auto-resolved. Carry-over is
 a separate weekly flow: read running list -> render -> write planner
 annotation via WebDAV -> record render in state -> next poll reads
 ticks on carried-over boxes as completions of known identities.
@@ -93,9 +106,10 @@ ticks on carried-over boxes as completions of known identities.
   text positions (checkbox squares are vector rects; column heads are
   text), validate count/geometry, refuse ambiguous layouts. The
   generator constants are a test fixture, not a contract.
-- Page identity: page number + "Week of" header ink presence. If OQ-7
-  chooses a fresh file per week, file identity joins the key
-  (section 4).
+- Page identity: page number + "Week of" header ink presence.
+  OQ-7 deferred 2026-12-24 (monthly or quarterly most intelligent);
+  file identity is part of the key regardless, so cadence can change
+  without identity collisions (section 4).
 - Priority/done-date columns: record ink presence only (FR-13).
 
 ### 3.3 Carried-over boxes
@@ -120,7 +134,8 @@ Task record (state + manifest):
 ```json
 {
   "task_uid": "planner-task-2026-12-21-tp2@boox-planner-sync",
-  "title": "Top priority 2 - 2026-12-21",
+  "title": "<OCR text, or Google text after FR-26 fuzzy match>",
+  "ocr_text": "<raw OCR, kept for tuning>", "title_source": "ocr|google-fuzzy|generic-fallback",
   "state": "open | done",
   "source": "planner-top-priorities | todo-pdf | carryover",
   "provenance": {"date": "2026-12-21", "page": 123, "kind": "day",
@@ -136,8 +151,8 @@ Task record (state + manifest):
 Identity rules (deterministic, no fuzzy merging, FR-5):
 
 - Planner Top Priorities: `planner-task-<printed-date>-tp<slot>`.
-- To-do PDF: `todo-task-<file-stem>-p<page>-r<row>` (plus week header
-  date if OQ-7 requires it).
+- To-do PDF: `todo-task-<file-stem>-p<page>-r<row>`. File stem is
+  always in the key (OQ-7 deferred; monthly/quarterly expected).
 - Carry-over renders reference the original `task_uid`; ticking the
   rendered box completes that UID. No new UID is minted.
 - Same UID reappearing with different ink is an update, not a new
@@ -153,22 +168,43 @@ rendered UIDs, timestamp, planner ETag at render), and outbox entries
 for mirror deliveries. State writes are atomic (existing pattern);
 corrupt/partial state refuses to run rather than guessing.
 
-## 5. CalDAV source of truth
+## 5. Server list (CalDAV) and Google: matched points of truth
 
+- OQ-2 decided 2026-12-24: master on server and in Google; two
+  points of truth that must be matched; server-side list cloned from
+  Google. Neither store silently overwrites a mismatch (FR-11).
 - Reuse existing CalDAV adapter config (`BPS_CALDAV_URL/USER/
-  PASSWORD/LIST`) but a dedicated list for the running list
+  PASSWORD/LIST`) with a dedicated list for the running list
   (proposed default `planner-checklist`), distinct from the existing
-  work-route list until OQ-2 is decided. Creating the list
-  automatically on first use follows existing behaviour.
+  work-route list. Creating the list automatically on first use
+  follows existing behaviour. Dedupe against existing routed Top
+  Priorities delivery so Google Tasks never holds the same item
+  twice under different identities.
 - VTODO per task: `UID` = task_uid, `SUMMARY` = title (FR-10),
   `STATUS:NEEDS-ACTION|COMPLETED`, `COMPLETED` timestamp when done,
   `DUE` = provenance date, `DESCRIPTION` = provenance lines only
   (no handwriting content, no paths beyond approved text, FR-9/23).
 - Upsert by UID with ETag/If-Match where the server supports it;
   on conflict, re-read and reconcile by state precedence:
-  done beats open, newer `completed_at` beats older, otherwise
-  server wins and the conflict is logged. Manual completion in
-  Nextcloud Tasks UI is honoured on next read if OQ-8 = yes.
+  done beats open, newer `completed_at` beats older. Text/state
+  mismatches between server and Google are NOT auto-resolved beyond
+  FR-26: they surface in the GUI with prioritize-server /
+  prioritize-Google and per-item manual decision (FR-11); the chosen
+  side then overwrites the other and the decision is logged.
+  Manual completion in Nextcloud Tasks UI is honoured on next read
+  and suppresses carry-over (OQ-8, decided 2026-12-24).
+- Fuzzy matching (FR-26): normalised similarity (e.g. ratio on
+  casefolded, punctuation-stripped text) between OCR text and open
+  Google item titles; threshold config
+  `BPS_CHECKLIST_FUZZY_THRESHOLD`, default 0.75, tunable - Sean
+  expects to experiment at 0.60/0.75/0.85 on real ink. Single
+  candidate >= threshold: adopt Google identity + text, record
+  `title_source: google-fuzzy` and raw OCR. Zero or multiple
+  candidates: mismatch queue for GUI, no merge.
+- Saturday clearing (FR-12): done items deleted from Google Tasks,
+  retained marked done server-side (VTODO STATUS:COMPLETED kept),
+  done-log appended (section 6.2). Clearing runs as part of the
+  Saturday-night job before carry-over collection, idempotently.
 - App password: separate Nextcloud app password for the pipeline,
   local `.env` only, mode 600, never logged (FR-23). Existing
   `caldav-status` extended to report the checklist list.
@@ -178,15 +214,20 @@ corrupt/partial state refuses to run rather than guessing.
 ### 6.1 Google Tasks
 
 - Existing OAuth token file; dedicated list (proposed
-  `BPS_GOOGLE_CHECKLIST_LIST`, default created if missing) to avoid
-  colliding with routed Top Priorities tasks until OQ-2.
+  `BPS_GOOGLE_CHECKLIST_LIST`, default created if missing). Google
+  is a point of truth (OQ-2), not a passive mirror: its text wins
+  fuzzy matches (FR-26) and its ordering wins in the text mirror
+  (OQ-3). Dedupe against routed Top Priorities tasks.
 - Upsert by deterministic mapping stored in state (`google_task_id`);
   Google Tasks has no client-chosen UID, so the mapping table is the
   identity bridge. If the mapping is lost, reconcile by exact title +
   notes containing the task_uid; ambiguous matches are reported, not
   guessed. Task notes carry `task_uid` for this purpose.
-- Checked = completed, due = provenance date (date only; Google Tasks
-  due times are ignored by the API). One-way (FR-11).
+- Checked = completed. No due date is required (Sean does not write
+  due dates on to-dos, OQ-3); provenance date may be stored in notes.
+  Saturday clearing deletes completed items from Google (FR-12).
+  Google-side edits are matched per FR-11, not silently overwritten,
+  except items deleted by Saturday clearing.
 
 ### 6.2 Plain-text mirror
 
@@ -194,15 +235,24 @@ corrupt/partial state refuses to run rather than guessing.
   `BooxCalendar/checklist.txt`, config `BPS_CHECKLIST_TEXT_PATH`),
   written atomically (upload temp + move, or overwrite with ETag
   check) after each running-list update.
-- Format (exact layout subject to OQ-3):
+- Ordering: Google priority order (OQ-3 decided 2026-12-24), not
+  due-date order.
+- Done-log (FR-12): separate basic plain-text file on Nextcloud
+  (proposed `BooxCalendar/checklist-done.txt`, config
+  `BPS_CHECKLIST_DONELOG_PATH`), append-only, one line per completion
+  with task text and completion day where known (actual annotated
+  day preferred; fallback "done this week, synced <Saturday date>").
+  No formatting requirements; emergency reference only. Appends are
+  idempotent by task_uid + completion timestamp.
+- Format:
 
 ```text
 Open tasks (updated 2026-12-24 9:00 PM)
-[ ] Top priority 2 - 2026-12-21
-[ ] To-do p.12 row 4 - week of 2026-12-21
+[ ] <task text, Google order>
+[ ] <task text>
 
 Done this week
-[x] Top priority 1 - 2026-12-21 (done 2026-12-23)
+[x] <task text> (done 2026-12-23)
 ```
 
 - Square brackets here are text characters in a .txt file only; they
@@ -229,10 +279,12 @@ apply to first-run mirror volume (FR-22).
   recorded in state. Re-render deletes/replaces only annotations with
   the `bps-carryover-` prefix for that week; Sean's ink annotations
   are never touched.
-- Placement: Sunday day page from the page map (printed date =
-  Sunday), Top Priorities zone geometry from `zones.derive_zones`;
-  if Sunday Top Priorities already has ink, behaviour per OQ-4
-  (default proposal: render on Sunday notes page and log it).
+- Placement (OQ-4 decided 2026-12-24): Sunday day page from the
+  page map (printed date = Sunday), Top Priorities zone geometry
+  from `zones.derive_zones`; if Sunday Top Priorities already has
+  handwriting, render in the notes area ON the Sunday page itself.
+  Never the separate Sunday notes page. If neither area fits,
+  overflow rule applies; never silently move to another page.
 - Font: a serif available to the PDF annotation appearance stream,
   size matched to Top Priorities row height; exact planner font
   (Latin Modern Roman) not required (FR-16). Appearance stream must
@@ -276,12 +328,14 @@ Same idempotency and overflow rules.
 | Tick erased after completion | Task stays done (FR-4) |
 | Whole page erased | Nothing deleted (existing rule) |
 | CalDAV/Google/text mirror down | Outbox queue, retry, no duplicates (section 6.3) |
-| Manual edit in Nextcloud Tasks | Honoured per OQ-8; conflicts logged, done beats open |
-| Manual edit in Google Tasks | Overwritten by mirror; documented (FR-11) |
+| Manual edit in Nextcloud Tasks | Honoured; completion suppresses carry-over (OQ-8); conflicts logged, done beats open |
+| Manual edit in Google Tasks | Matched point of truth: mismatch surfaced in GUI, prioritize-server/Google or per-item decision (FR-11); Saturday clearing still deletes done items from Google |
+| OCR misreads task text | Fuzzy match >= threshold adopts Google text (FR-26); below/multi-candidate -> GUI mismatch, no auto-merge |
+| Saturday clearing rerun | Idempotent: Google deletions and done-log appends keyed by task_uid, no duplicates |
 | Historical ink on first run | Baseline adoption + caps; no flood (FR-22) |
 | Ambiguous checkbox ink | Recorded `ambiguous`, no state change, surfaced in status |
 | Planner variant/year swap | Page map re-derived; checklist zones re-derived; identity uses printed dates, survives swap |
-| To-do PDF replaced with fresh file | New file stem = new identities unless OQ-7 defines otherwise; old tasks remain until done/pruned manually |
+| To-do PDF replaced with fresh file | New file stem = new identities (OQ-7 deferred, monthly/quarterly expected); old tasks remain until done/cleared |
 | Clock/timezone error | All scheduling Europe/Berlin; timestamps stored UTC ISO-8601, displayed 12-hour local |
 
 ## 9. Merge test protocol (gate before live write-back)
@@ -316,6 +370,8 @@ BPS_CHECKLIST_BOX_MARGIN=0.15
 BPS_CHECKLIST_DONE_MIN_INK=<tuned>
 BPS_CHECKLIST_TODO_PATH=<webdav path to to-do PDF>
 BPS_CHECKLIST_TEXT_PATH=BooxCalendar/checklist.txt
+BPS_CHECKLIST_DONELOG_PATH=BooxCalendar/checklist-done.txt
+BPS_CHECKLIST_FUZZY_THRESHOLD=0.75   # experiment 0.60/0.75/0.85
 BPS_CALDAV_CHECKLIST_LIST=planner-checklist
 BPS_GOOGLE_CHECKLIST_LIST=<name>
 BPS_CARRYOVER=off|annotation|fallback-pdf
@@ -349,8 +405,9 @@ stage (section 12). No secret values in repo, docs, or examples;
 
 ## 12. Rollout and rollback
 
-1. Stage 0: specs approved by Sean; OQ-1..OQ-8 answered or explicitly
-   deferred with defaults recorded here.
+1. Stage 0: specs approved by Sean. OQ-1..OQ-4, OQ-6, OQ-8 decided
+   2026-12-24; OQ-5 (Saturday-night time/deferral) still open;
+   OQ-7 deferred (monthly/quarterly to-do PDF).
 2. Stage 1: checklist reading + state + `checklist-status`, no
    delivery. Verify against real ink (AC-1, AC-2, AC-4).
 3. Stage 2: CalDAV running list + text mirror. Verify AC-3, AC-5,
@@ -372,11 +429,14 @@ stage (section 12). No secret values in repo, docs, or examples;
   fallback exists precisely for this.
 - Checkbox threshold tuning on real ink may need iteration; ambiguous
   state prevents confident wrong completions meanwhile.
-- Generic titles (no OCR) may make the running list less useful than
-  hoped (OQ-1); identity/provenance design must not block later OCR
-  titles replacing generic ones in place.
-- Two task systems (routed Top Priorities vs running list) confusing
-  Sean or duplicating in Google Tasks until OQ-2 is decided.
+- OCR quality on Sean's handwriting is unproven; FR-26 fuzzy matching
+  and GUI mismatch handling exist because OCR will misread. Threshold
+  tuning (0.60/0.75/0.85) on real ink is required before trusting
+  auto-adoption; wrong auto-merge is worse than a GUI prompt.
+- Two points of truth (server + Google, OQ-2) can drift; mismatch
+  GUI and Saturday clearing semantics must be verified, and dedupe
+  against routed Top Priorities delivery must hold, or Google Tasks
+  fills with duplicates.
 - Planner file growth and BOOX upload limits with annotations added
   weekly; monitor file size in `checklist-status`.
 - Copilot implementing beyond spec: mitigated by Sean's review gate,

@@ -6,6 +6,7 @@ Written 2026-12-24 for Sean Stockemer's review before implementation
 (by Copilot or anyone else). Implementation must not start until Sean
 approves this spec and the companion technical spec
 (`docs/checklist-technical-spec.md`).
+Updated 2026-12-24 with Sean's decisions on OQ-1..OQ-8 (OQ-5 still open).
 
 ## 1. Purpose
 
@@ -64,9 +65,11 @@ by the write-back.
 1. Square checkbox reading in two places: (a) Top Priorities zone of
    planner day pages (building on existing `checked-task`), and
    (b) the separate to-do list PDF synced via the same WebDAV folder.
-2. A running task list outside the planner, authoritative in CalDAV
-   (Nextcloud Tasks, VTODO), mirrored to Google Tasks and to a
-   plain-text file on Nextcloud after each update.
+2. A running task list outside the planner, maintained as text on the
+   server (Nextcloud, CalDAV VTODO) and in Sean's Google account -
+   two points of truth that must be matched (OQ-2, decided
+   2026-12-24). The server-side list is cloned from Google. A
+   plain-text mirror on Nextcloud is updated after each change.
 3. Weekly carry-over: Saturday-night collection of still-open items
    and rendering onto Sunday's planner page as a server-side text
    annotation with square boxes; fallback rendering into a separate
@@ -76,17 +79,23 @@ by the write-back.
 
 ### 4.2 Out of scope
 
-- OCR of task handwriting into titles (separate, later; titles stay
-  generic or date/slot based until then). See open question OQ-1.
+- Generic date/slot titles as the server list's text. Decided
+  2026-12-24 (OQ-1): the server-side to-do list is maintained as text,
+  so OCR of task handwriting into titles IS required for that list.
+  OCR quality limits are handled by fuzzy matching against Google
+  (FR-26), not by pretending generic titles are sufficient.
 - Embedded PDF text in the planner file. Explicitly forbidden: the
   planner's page content stream is never modified server-side.
 - Work/personal routing for checklist tasks. Routing glyphs do not
-  apply to this feature (see FR-14 and OQ-2 for the interaction with
-  the existing routed Top Priorities delivery).
+  apply to this feature (see FR-14). OQ-2 decided 2026-12-24: the
+  running list's masters are server + Google, matched per FR-7/11;
+  existing routed Top Priorities delivery must not create duplicates
+  of running-list items in Google Tasks (TS section 5/6).
 - Microsoft Graph / To Do / Outlook task sync.
-- Editing tasks from Google Tasks back into the planner (one-way
-  mirror; see FR-11). Completing a task in Google Tasks or Nextcloud
-  Tasks UI is not required to flow back in v1.
+- Editing task text in Google Tasks flowing back into ink in the
+  planner. Google is a point of truth for the list (OQ-2), but ink is
+  never rewritten. Completing a task in Nextcloud Tasks UI DOES flow
+  back as completion (OQ-8, decided 2026-12-24).
 - Corner-bracket `[ ]` / `[X]` checklist syntax. Sean explicitly wants
   square boxes, not corner brackets.
 - Any change to extract/ICS/email behaviour for non-checklist content.
@@ -128,37 +137,56 @@ by the write-back.
   Nextcloud Tasks (manual, outside this feature's automation).
 - **FR-5** The same physical item ticked in two places (e.g. planner
   Top Priorities and to-do PDF) is two tasks unless identity rules in
-  the TS prove they are the same carried-over item. No fuzzy merging,
-  no guessing (existing "never guess" principle).
+  the TS prove they are the same carried-over item. The one exception
+  is FR-26 fuzzy text matching between OCR output and Google items,
+  at Sean's explicit direction; identity merging beyond that is
+  forbidden (existing "never guess" principle).
 - **FR-6** Multi-line items follow the existing rule: one item spanning
   covered lines, never two tasks.
 
 ### Running list and mirrors
 
-- **FR-7** CalDAV (Nextcloud Tasks, VTODO) is the source of truth for
-  the running list. Every task exists there exactly once, with a
-  deterministic UID; updates upsert, never duplicate.
-- **FR-8** After each update to the running list, the same state is
-  mirrored to Google Tasks (its own API; Google Tasks has no CalDAV)
-  and to a plain-text file on Nextcloud. Mirror failure queues and
-  retries next poll, like existing adapters; it never blocks the
-  planner pipeline or advances state past undelivered work.
+- **FR-7** Two points of truth (OQ-2, decided 2026-12-24): the
+  master list lives on the server (Nextcloud CalDAV VTODO) and in
+  Sean's Google account (Google Tasks). They must be matched. The
+  server-side to-do list is cloned from Google. Every task exists
+  exactly once per store, with deterministic identity (TS section 4);
+  updates upsert, never duplicate.
+- **FR-8** After each update, server list, Google Tasks and the
+  plain-text mirror on Nextcloud are brought back into agreement.
+  Sync failure queues and retries next poll, like existing adapters;
+  it never blocks the planner pipeline or advances state past
+  undelivered work.
 - **FR-9** The plain-text mirror is human-readable without tooling:
-  one line per open task with an empty square box character, grouped
-  or ordered as in OQ-3, plus a done section. It must be forwardable
-  to a work email as-is: no reflect/journal content, no personal-page
-  extracts, no credentials, no internal file paths beyond what Sean
-  approves.
-- **FR-10** Task titles: until OCR exists, titles are generic but
-  distinguishable (date + source + slot, e.g. "Top priority 2 -
-  2026-12-21"). The spec does not pretend titles are the handwriting.
-- **FR-11** Mirrors are one-way. Changes made in Google Tasks do not
-  flow back and may be overwritten by the next mirror update; this is
-  documented in README when implemented, not discovered by surprise.
-- **FR-12** Done tasks remain visible in CalDAV/Google as completed;
-  the plain-text mirror shows done items for a retention window
-  (default: current week, configurable) and then drops them from the
-  text file only. Nothing is auto-deleted from CalDAV in v1.
+  one line per open task with an empty square box character, ordered
+  with Google as priority (OQ-3, decided 2026-12-24): Google's order
+  wins; Sean does not write due dates on to-dos, so ordering is not
+  due-date driven. Forwardable to a work email as-is: no
+  reflect/journal content, no personal-page extracts, no credentials,
+  no internal file paths beyond what Sean approves.
+- **FR-10** Task titles on the server list are real text (OQ-1,
+  decided 2026-12-24): OCR of the handwritten task text is required.
+  Where OCR text fuzzy-matches a Google item (FR-26), the Google text
+  is used. Generic date/slot titles are a temporary fallback only
+  when OCR fails entirely, and are marked as such, never presented
+  as the task text.
+- **FR-11** Mismatch handling (OQ-2): when server and Google disagree
+  (item on one side only, differing text/state), the GUI shows the
+  mismatch as out of whack and offers a priority control -
+  prioritize server or prioritize Google - plus per-item manual
+  decision when an item matches on both sides. No silent overwrite
+  of a mismatched item beyond the fuzzy-match rule in FR-26.
+- **FR-12** Done retention and Saturday clearing (OQ-6, decided
+  2026-12-24): once marked done, an item may remain on device,
+  server and Google until Saturday. At Saturday clearing: on the
+  Google side it is deleted; server-side text is marked done and
+  retained. A separate plain-text done-log on Nextcloud is amended
+  whenever items are marked done, recording when each got done -
+  ideally the actual day (checkbox annotated Tuesday -> log says
+  done Tuesday); acceptable fallback: done this week, synced
+  Saturday night, therefore not on Sunday's list. The done-log is
+  basic, no formatting required; Sean never intends to look at it
+  except in emergencies. It is distinct from the FR-9 mirror.
 - **FR-13** Priority and done-date columns of the to-do PDF are
   recorded when ink is present (presence only in v1; reading the
   handwritten values needs OCR and is out of scope).
@@ -167,18 +195,22 @@ by the write-back.
 
 - **FR-14** Checklist tasks are not work/personal routed. Circled-X,
   empty circle, or absence of a glyph beside a task does not change
-  where the task goes. (Existing routed delivery of Top Priorities
-  records is a separate path; whether this feature replaces it is
-  OQ-2. Until Sean decides, implementation must not silently change
-  existing routing behaviour.)
+  where the task goes. The running list is unrouted with server +
+  Google as matched points of truth (OQ-2). Implementation must not
+  silently change existing routing behaviour for non-checklist
+  content, and must dedupe against existing routed Top Priorities
+  delivery so no item appears twice in Google Tasks.
 
 ### Weekly carry-over
 
 - **FR-15** Once a week, Saturday night (local time Europe/Berlin,
-  configurable), the job collects all tasks still open and renders
+  configurable; exact time OQ-5, still open), the job collects all
+  tasks still open - after Saturday clearing (FR-12) - and renders
   them onto Sunday's planner day page as typed text with an empty
-  square box per item, in the Top Priorities area if space allows,
-  otherwise the location defined in the TS after layout measurement.
+  square box per item. Placement (OQ-4, decided 2026-12-24): Top
+  Priorities area; if that already has Sunday handwriting, the notes
+  area ON the Sunday page itself. Explicitly NOT the separate Sunday
+  notes page: Sean does not check a second page every Sunday.
 - **FR-16** Rendering is a server-side annotation (FreeText/Stamp),
   never embedded page text. Font close to the planner's serif is
   sufficient; exact font matching is not required.
@@ -187,8 +219,11 @@ by the write-back.
   annotation ID per week). If the open list changes after rendering
   but before Sunday, re-running updates the same annotation.
 - **FR-18** Ticking a carried-over square on Sunday completes the
-  original task (same identity) in CalDAV, Google Tasks and the text
-  mirror. It does not create a new task.
+  original task (same identity) on server, Google and the text
+  mirror, and appends to the done-log (FR-12). It does not create a
+  new task. Manual completion in Nextcloud Tasks UI likewise
+  completes the task and suppresses carry-over (OQ-8, decided
+  2026-12-24).
 - **FR-19** If more items are open than fit, the overflow is not
   silently dropped: render what fits, mark the remainder explicitly
   on the page (e.g. "+3 more in task list") and keep all items in the
@@ -217,17 +252,29 @@ by the write-back.
 - **FR-25** Every task and carry-over render carries provenance
   (source page/date/slot or carry-over week), consistent with the
   existing provenance rule.
+- **FR-26** Fuzzy matching OCR -> Google (OQ-2, decided 2026-12-24):
+  if OCR task text matches a Google item at or above a tunable
+  similarity threshold (default ~75%; experiment with 60/75/85%),
+  the items are treated as the same task and the Google text is
+  taken, disregarding OCR/handwriting errors of a character or two.
+  Below threshold, or multiple candidates above threshold, the item
+  is a mismatch for GUI decision (FR-11), never auto-merged. The
+  threshold is configuration, tuned on Sean's real ink.
 
 ## 7. User-visible behaviour (walkthrough)
 
 1. Monday: Sean writes three top priorities, ticks none. After sync,
-   three open tasks exist in Nextcloud Tasks, Google Tasks, and the
-   text mirror, titled generically by date/slot.
+   three open tasks exist on the server list, in Google Tasks, and in
+   the text mirror, titled by OCR text (fuzzy-corrected from Google
+   where FR-26 applies).
 2. Wednesday: Sean ticks item 2. After sync it is completed in all
    three places; items 1 and 3 remain open.
-3. Saturday night: items 1 and 3 (plus any other open items from the
-   week/to-do PDF) are rendered typed with empty squares on Sunday's
-   page. Sean does nothing.
+3. Saturday night: clearing runs (done item 2 deleted from Google,
+   retained marked-done server-side and in the done-log), then items
+   1 and 3 (plus any other open items) are rendered typed with empty
+   squares on Sunday's page - Top Priorities, or the notes area on
+   the same Sunday page if Top Priorities already has handwriting.
+   Sean does nothing.
 4. Sunday: Sean opens the planner, sees the carried-over list, ticks
    item 1 during the day. After sync, item 1 completes everywhere;
    item 3 remains open and will carry to next Sunday.
@@ -262,26 +309,42 @@ by the write-back.
 - **AC-10** No secret appears in repo, logs, task titles, or text
   mirror in any test (FR-23). README marks the feature TODO until
   AC-1..AC-9 pass on real data (FR-24).
+- **AC-11** OCR text with 1-2 character errors fuzzy-matching a
+  Google item at/above threshold adopts the Google text and identity;
+  below-threshold or multi-candidate cases surface as GUI mismatches,
+  never auto-merge (FR-26, FR-11).
+- **AC-12** Saturday clearing deletes done items from Google, retains
+  them marked done server-side, appends done-log entries with the
+  completion day where known, and excludes them from Sunday's
+  carry-over (FR-12). Manual Nextcloud completion suppresses
+  carry-over (FR-18).
 
-## 9. Open questions for Sean (decide before implementation)
+## 9. Open questions - decisions 2026-12-24
 
-- **OQ-1** Titles: accept generic date/slot titles until OCR, or is
-  task-text OCR a prerequisite for this feature to be useful?
-- **OQ-2** Does this running list replace the existing routed Top
-  Priorities delivery (personal -> Google, work -> CalDAV), or run
-  alongside it? Running both risks the same item appearing twice in
-  Google Tasks under different identities.
-- **OQ-3** Text mirror ordering/grouping: by due date, by source
-  (planner vs to-do PDF), or by priority column presence?
-- **OQ-4** Carry-over render location if Top Priorities already has
-  Sunday handwriting: overwrite area, notes page, or skip that week?
-- **OQ-5** Saturday-night time and timezone confirmation, and what
-  happens if Sean is actively writing Saturday night (defer to
-  Sunday early morning?).
-- **OQ-6** Retention: how long done tasks stay in the text mirror and
-  whether CalDAV done tasks are ever pruned.
-- **OQ-7** To-do PDF: one file reused all year (52 pages) or a fresh
-  file per week/month? Affects identity and page mapping.
-- **OQ-8** Should completing a task in Nextcloud Tasks UI (manual)
-  suppress it from the next carry-over even if the box is never
-  ticked in ink? (Recommended yes; needs TS support.)
+- **OQ-1 DECIDED 2026-12-24:** Server-side list maintained as text;
+  OCR of task text is required. Generic titles are fallback only
+  (FR-10).
+- **OQ-2 DECIDED 2026-12-24:** Master on server (Nextcloud) and in
+  Google account; two points of truth, must be matched; server list
+  cloned from Google. GUI shows mismatches with prioritize-server /
+  prioritize-Google control and per-item manual decision. Fuzzy
+  match ~75% (tunable 60/75/85%) OCR -> Google, Google text wins
+  (FR-7, FR-11, FR-26).
+- **OQ-3 DECIDED 2026-12-24:** Google is priority for ordering; no
+  due dates written on to-dos; server holds the text, written once a
+  week to Sunday (FR-9, FR-15).
+- **OQ-4 DECIDED 2026-12-24:** If Sunday Top Priorities has
+  handwriting, carry-over goes in the notes area on the Sunday page
+  itself, never the separate Sunday notes page (FR-15).
+- **OQ-5 OPEN:** Saturday-night time/timezone confirmation, and
+  deferral if Sean is actively writing Saturday night.
+- **OQ-6 DECIDED 2026-12-24:** Done items remain everywhere until
+  Saturday; Saturday clearing deletes from Google, retains marked
+  done server-side; separate basic plain-text done-log on Nextcloud
+  records completion day (fallback: done this week / synced Saturday
+  night) (FR-12).
+- **OQ-7 DEFERRED 2026-12-24:** To-do PDF cadence undecided; monthly
+  or quarterly most intelligent. Do not assume the 52-page all-year
+  file as the default design.
+- **OQ-8 DECIDED 2026-12-24:** Manual completion in Nextcloud Tasks
+  absolutely suppresses carry-over (FR-18).

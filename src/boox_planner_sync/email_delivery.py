@@ -145,6 +145,9 @@ class SmtpConfig:
     # BPS_NOTES_OCR: work (default) | on | off -- notes-section OCR
     # Markdown in the email body (notes_ocr.py).
     notes_ocr: str = "work"
+    # BPS_CHECKLIST_EMAIL: work (default) | on | off -- Top
+    # Priorities checklist (checked state per item) in email body.
+    checklist_email: str = "work"
     # BPS_EMAIL_FORMAT: html (default) | markdown | both. Sean does
     # not love raw text: html = HTML part is the rendered body and
     # the plain part is clean readable text (no Markdown syntax);
@@ -246,8 +249,17 @@ class SmtpConfig:
             work_only=(get("BPS_EMAIL_WORK_ONLY") or "").strip().lower()
             in ("1", "true", "yes", "on"),
             notes_ocr=notes_ocr_mode(env),
+            checklist_email=checklist_email_mode(env),
             email_format=email_format_mode(env),
         )
+
+
+def checklist_email_mode(env=None) -> str:
+    """work (default) | on | off. ``on`` means every route."""
+    import os as _os
+    env = _os.environ if env is None else env
+    raw = (env.get("BPS_CHECKLIST_EMAIL") or "work").strip().lower()
+    return raw if raw in ("work", "on", "off") else "work"
 
 
 def email_format_mode(env=None) -> str:
@@ -360,6 +372,55 @@ def _timed_ics_for_email(
     return text.encode()
 
 
+def checklist_items(day) -> list[dict]:
+    """Top Priorities items with checked state, for the email body.
+
+    Sourced from checkbox classification (printed + hand-drawn);
+    untouched empty printed slots are already excluded upstream.
+    Distinct from the notes-OCR section.
+    """
+    items = []
+    for rec in getattr(day, "checkbox_reports", []) or []:
+        state = rec.get("state") or "open"
+        text = (rec.get("text") or "").strip()
+        if not text:
+            slot = rec.get("slot")
+            text = f"Top priority {slot}" if slot else "Top priority item"
+        items.append({"state": state, "text": text,
+                      "box_source": rec.get("box_source"),
+                      "mark": rec.get("mark")})
+    return items
+
+
+def checklist_lines(day) -> list[str]:
+    items = checklist_items(day)
+    if not items:
+        return []
+    lines = ["Top Priorities checklist:", ""]
+    for it in items:
+        box = "[x]" if it["state"] == "done" else "[?]" if it["state"] == "ambiguous" else "[ ]"
+        suffix = " (check unclear)" if it["state"] == "ambiguous" else ""
+        lines.append(f"- {box} {it['text']}{suffix}")
+    lines.append("")
+    return lines
+
+
+def checklist_html(day) -> str:
+    import html as _html
+    items = checklist_items(day)
+    if not items:
+        return ""
+    lis = []
+    for it in items:
+        checked = " checked" if it["state"] == "done" else ""
+        suffix = " (check unclear)" if it["state"] == "ambiguous" else ""
+        lis.append(
+            f'<li><label><input type="checkbox" disabled{checked}> '
+            f'{_html.escape(it["text"])}{suffix}</label></li>')
+    return ("<h3>Top Priorities checklist</h3><ul>"
+            + "".join(lis) + "</ul>")
+
+
 def recognition_report_lines(day) -> list[str]:
     """Report-only recognition section for the email body.
 
@@ -452,6 +513,11 @@ def build_message(
         config.notes_ocr == "on"
         or (config.notes_ocr == "work" and route == "work"))
     body_lines = list(body_before)
+    include_checklist = bool(checklist_items(day)) and (
+        config.checklist_email == "on"
+        or (config.checklist_email == "work" and route == "work"))
+    if include_checklist:
+        body_lines += checklist_lines(day)
     if include_notes:
         plain_notes = (notes_md if config.email_format in ("markdown", "both")
                        else markdown_to_plain(notes_md))
@@ -505,6 +571,8 @@ def build_message(
         import html as _html
         html_body = "<html><body><p>" + _html.escape(
             "\n".join(body_before)).replace("\n", "<br>") + "</p>"
+        if include_checklist:
+            html_body += checklist_html(day)
         if include_notes:
             html_body += "<h3>Notes (OCR)</h3>" + (
                 notes_html or "<pre>" + _html.escape(

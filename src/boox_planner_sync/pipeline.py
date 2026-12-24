@@ -1172,9 +1172,21 @@ def process(
                 _rects, _lines = stroke_rects(page), stroke_polylines(page)
                 _slots = planner_slots(d, page, day_page.page + 1, day_zones,
                                        rects=_rects, polylines=_lines)
+                _states = classify_slots(_slots, _rects, polylines=_lines)
                 checkbox_reports = checkbox_report(
-                    _slots, classify_slots(_slots, _rects, polylines=_lines),
-                    _rects, _lines)
+                    _slots, _states, _rects, _lines)
+                # Item text OCR per checkbox row, for the work-email
+                # checklist section (and manifest). Best-effort.
+                if checkbox_reports and not ocr_off:
+                    _by_uid = {sl.task_uid: sl for sl in _slots}
+                    for _rec in checkbox_reports:
+                        _slot = _by_uid.get(_rec.get("task_uid"))
+                        if _slot is not None:
+                            try:
+                                _rec["text"] = (ocr_rect(
+                                    page, _slot.row, ocr_fn) or "").strip() or None
+                            except Exception:
+                                _rec["text"] = None
                 # Action-keyed, kind-agnostic: any glyph mapped to
                 # attach-existing / email-draft behaves the same.
                 attach_glyphs = [

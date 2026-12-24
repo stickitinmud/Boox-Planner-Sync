@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Top Priorities checklist in work email.** The work-route email
+  body now includes a checklist section (distinct from notes OCR):
+  every printed/hand-drawn Top Priorities checkbox with checked
+  state (`- [x]`/`- [ ]` plain, disabled HTML checkbox list;
+  ambiguous marks shown `[?]`), item text OCR'd from the row where
+  available. `BPS_CHECKLIST_EMAIL=work` (default), `on` = every
+  route, `off` disables. Independent of the checklist sync gate.
+
 - **Circled-asterisk resend glyph (Sean's choice).** Default
   `BPS_RESEND_GLYPH` is now `circled-asterisk`: a circle with a
   three-line asterisk inside (six-spoked wagon wheel), asterisk

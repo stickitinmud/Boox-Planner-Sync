@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Top Priorities glyph false positives + notes OCR.** Handwritten
+  letters in Top Priorities rows no longer read as circle/triangle/
+  square: those glyphs must now be glyph-sized and isolated from
+  neighbouring writing (printed text was never scanned -- annotation
+  strokes only). Recognition-report/tag lines are deduped. Explicit
+  `BPS_NOTES_OCR=on` now runs notes-section + Top Priorities OCR
+  into the email even when `BPS_OCR=off` (bracket/plus OCR stays
+  off), and work-email-only delivery includes the work-gated notes/
+  checklist sections in the personal-route copy it sends to work.
+
 - **Glyph transcription tags.** Every registered glyph except the
   bracket now transcribes into email (recognition report), ICS
   DESCRIPTION (all-day, timed block for glyphs inside the span,

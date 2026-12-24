@@ -334,8 +334,15 @@ def glyph_tag(record: dict) -> str | None:
 
 
 def glyph_tag_lines(records: list[dict]) -> list[str]:
-    """Tag lines for *records*, brackets excluded, order kept."""
-    return [tag for rec in records if (tag := glyph_tag(rec)) is not None]
+    """Tag lines for *records*, brackets excluded, order kept, deduped."""
+    seen: set[str] = set()
+    out = []
+    for rec in records:
+        tag = glyph_tag(rec)
+        if tag is not None and tag not in seen:
+            seen.add(tag)
+            out.append(tag)
+    return out
 
 
 def glyph_action_records(glyphs: list[Glyph], actions: dict[str, str]) -> list[dict]:
@@ -1911,18 +1918,53 @@ def detect_task_glyphs(rects, strokes, page_zones) -> tuple[list[Glyph], set[int
                 used.add(i)
                 add("checked-task", [rects[i]])
                 break
+    # Writing is not glyphs. Top Priorities rows hold handwriting, so
+    # a letter "o"/"a"/"D" must never read as circle/triangle/square:
+    # printed text is never scanned (annotation strokes only), the
+    # false positives were handwritten letters. A task glyph must be
+    # glyph-sized (>=11pt both ways; letters are smaller) AND isolated
+    # from neighbouring ink on its row (letters sit a few pt apart; a
+    # glyph beside/after the text has a clear gap). Circle-x is
+    # stronger evidence (loop + crossing diagonals) so it needs size
+    # only. Checked-task above is unaffected (anchored to the box).
+    def _isolated(combo, min_size=11.0):
+        u = _union([rects[i] for i in combo])
+        if u.width < min_size or u.height < min_size:
+            return False
+        for j in pool:
+            if j in combo or j in used:
+                continue
+            r = rects[j]
+            if r.y1 < u.y0 + 2 or r.y0 > u.y1 - 2:
+                continue  # different row band
+            gap = max(r.x0 - u.x1, u.x0 - r.x1)
+            if gap < 8:
+                return False
+        return True
+
     # Routing glyphs claim before triangle/square: a circle's strokes
     # must not be read as a square bullet.
     routing, routing_used = _find_routing_glyphs([i for i in pool if i not in used], rects, strokes)
-    used.update(routing_used)
     for kind, combo in routing:
+        if kind == "circle-x":
+            if not _isolated(combo, min_size=12.0) and _union(
+                [rects[i] for i in combo]
+            ).width < 12:
+                continue
+        elif not _isolated(combo):
+            continue
+        used.update(combo)
         add(kind, [rects[i] for i in combo])
     free = [i for i in pool if i not in used]
     for combo in _find_triangles(free, rects, strokes, max_height=3.2 * spacing):
+        if not _isolated(combo):
+            continue
         used.update(combo)
         add("triangle", [rects[i] for i in combo])
     free = [i for i in pool if i not in used]
     for combo in _find_squares(free, rects, strokes)[0]:
+        if not _isolated(combo):
+            continue
         used.update(combo)
         add("square", [rects[i] for i in combo])
     # Tall square/rectangle bullet spanning multiple lines: closed
@@ -1938,7 +1980,15 @@ def detect_task_glyphs(rects, strokes, page_zones) -> tuple[list[Glyph], set[int
         used.add(i)
         add("square", [r])
     glyphs.sort(key=lambda g: (g.item_index or 0, g.kind))
-    return glyphs, used
+    deduped, seen = [], set()
+    for g in glyphs:
+        u = g.extent
+        key = (g.kind, g.item_index, g.item_end_index,
+               None if u is None else (round(u.x0), round(u.y0), round(u.x1), round(u.y1)))
+        if key not in seen:
+            seen.add(key)
+            deduped.append(g)
+    return deduped, used
 
 
 def task_records(rects, glyphs, page_zones, actions) -> list[dict]:

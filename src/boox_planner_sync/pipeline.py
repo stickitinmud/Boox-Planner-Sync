@@ -822,10 +822,24 @@ def process(
         raise ValueError("max_days_per_run must be >= 1")
     today = today or date.today()
     ocr_off = ocr_enabled is False or ocr_disabled(cmd=ocr_cmd)
+    _given_ocr_fn = ocr_fn
     if ocr_off:
         ocr_fn = None  # never invoked; every OCR site checks ocr_off
     elif ocr_fn is None and ocr_cmd is not None:
         ocr_fn = lambda png: default_ocr(png, cmd=ocr_cmd)  # noqa: E731
+    # Explicit BPS_NOTES_OCR=on is an opt-in to notes-section +
+    # Top Priorities OCR into the email; it overrides a global
+    # BPS_OCR=off for those two sections only (bracket/plus OCR
+    # stays off). Without it, BPS_OCR=off silently ate the notes.
+    from .notes_ocr import notes_ocr_mode as _notes_mode_early
+    notes_ocr_on = _notes_mode_early() == "on"
+    if not ocr_off:
+        notes_ocr_fn = ocr_fn
+    elif notes_ocr_on:
+        notes_ocr_fn = _given_ocr_fn or (
+            lambda png: default_ocr(png, cmd=ocr_cmd, force=True))  # noqa: E731
+    else:
+        notes_ocr_fn = None
     actions_map = (
         parse_glyph_actions(glyph_actions)
         if glyph_actions is not None
@@ -1188,14 +1202,14 @@ def process(
                     _slots, _states, _rects, _lines)
                 # Item text OCR per checkbox row, for the work-email
                 # checklist section (and manifest). Best-effort.
-                if checkbox_reports and not ocr_off:
+                if checkbox_reports and notes_ocr_fn is not None:
                     _by_uid = {sl.task_uid: sl for sl in _slots}
                     for _rec in checkbox_reports:
                         _slot = _by_uid.get(_rec.get("task_uid"))
                         if _slot is not None:
                             try:
                                 _rec["text"] = (ocr_rect(
-                                    page, _slot.row, ocr_fn) or "").strip() or None
+                                    page, _slot.row, notes_ocr_fn) or "").strip() or None
                             except Exception:
                                 _rec["text"] = None
                 # Action-keyed, kind-agnostic: any glyph mapped to
@@ -1225,12 +1239,13 @@ def process(
                         page, glyph_kind=ocr_glyph, ocr_fn=ocr_fn, rows=rows, glyphs=glyphs
                     )
                     ocr_lines = [e.line for e in entries if e.line]
-                if not ocr_off:
+                if notes_ocr_fn is not None or not ocr_off:
                     from .notes_ocr import notes_markdown as _notes_md
                     from .notes_ocr import notes_ocr_mode as _notes_mode
                     if _notes_mode() != "off":
                         notes_md, notes_html = _notes_md(
-                            page, derive_zones(page, "day"), ocr_fn=ocr_fn)
+                            page, derive_zones(page, "day"),
+                            ocr_fn=notes_ocr_fn)
             # Email addresses from OCR text (report-only, never sent
             # to): two-line wraps joined, domain fuzzy-corrected.
             email_addresses = recognize_addresses(

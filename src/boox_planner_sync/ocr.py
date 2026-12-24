@@ -81,15 +81,17 @@ class OcrEntry:
         return f"{self.row.display} {self.text}"
 
 
-def default_ocr(png: bytes, cmd: str | None = None) -> str | None:
+def default_ocr(png: bytes, cmd: str | None = None, force: bool = False) -> str | None:
     """Run the configured OCR command over *png*; None on any failure.
 
     Returns None without invoking anything when OCR is switched off
     (BPS_OCR=off or BPS_OCR_CMD=off/none).
     """
-    if ocr_disabled(cmd=cmd):
+    if ocr_disabled(cmd=cmd) and not force:
         return None
     command = cmd or os.environ.get("BPS_OCR_CMD") or DEFAULT_OCR_CMD
+    if command.strip().lower() in OCR_OFF_VALUES:
+        command = DEFAULT_OCR_CMD
     try:
         argv = shlex.split(command)
     except ValueError as exc:

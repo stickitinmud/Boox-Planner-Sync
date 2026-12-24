@@ -508,6 +508,7 @@ def recognition_report_lines(day, route: str = "personal") -> list[str]:
             f"{rec.get('address')}"
             + (f" (domain corrected from {rec.get('raw')!r})"
                if rec.get("domain_corrected") else ""))
+    lines = list(dict.fromkeys(lines))  # dedupe, order kept
     if not lines:
         return []
     return ["Recognition report (report-only):", *lines, ""]
@@ -559,13 +560,16 @@ def build_message(
         body_before += ["OCR:", *day.ocr_lines, ""]
     notes_md = getattr(day, "notes_markdown", "") or ""
     notes_html = getattr(day, "notes_html", "") or ""
+    # work_only: the personal-route copy is delivered to the work
+    # mailbox, so work-gated sections belong in it too.
+    _work_dest = route == "work" or config.work_only
     include_notes = bool(notes_md) and (
         config.notes_ocr == "on"
-        or (config.notes_ocr == "work" and route == "work"))
+        or (config.notes_ocr == "work" and _work_dest))
     body_lines = list(body_before)
     include_checklist = bool(checklist_items(day)) and (
         config.checklist_email == "on"
-        or (config.checklist_email == "work" and route == "work"))
+        or (config.checklist_email == "work" and _work_dest))
     if include_checklist:
         body_lines += checklist_lines(day)
     if include_notes:

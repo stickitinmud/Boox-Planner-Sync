@@ -324,10 +324,66 @@ class GuiApp:
             raw += [m for m in cs.get("mismatches") or []
                     if isinstance(m, dict)]
             tasks.update(cs.get("tasks") or {})
+        try:
+            threshold = float(self.config().get(
+                "BPS_CHECKLIST_FUZZY_THRESHOLD", "0.75"))
+        except ValueError:
+            threshold = 0.75
+        from .checklist import normalize_task_title
+        from .tasklist import diagnose_title_match, plausible_floor
+        cumulative = {}
+        for scope in scopes:
+            counts = (scope.get("checklist") or {}).get(
+                "mismatch_diagnosis_counts") or {}
+            for k, v in counts.items():
+                if isinstance(v, int) and not isinstance(v, bool):
+                    cumulative[str(k)[:48]] = cumulative.get(str(k)[:48], 0) + v
         mismatches = []
         for m in raw:
             task = tasks.get(m.get("task_uid"))
             prov = _mismatch_provenance(m, task)
+            # Diagnosis: stored at queue time, else computed for
+            # pre-diagnosis entries so every card says why.
+            diag = m.get("diagnosis")
+            if not (isinstance(diag, dict) and diag.get("plain_reason")):
+                bleed = bool(
+                    prov.get("box_source") == "hand-drawn"
+                    and prov.get("date") and prov.get("slot") is not None
+                    and any(
+                        t is not task
+                        and (t.get("provenance") or {}).get("date")
+                        == prov["date"]
+                        and isinstance((t.get("provenance") or {}).get("slot"), int)
+                        and abs(t["provenance"]["slot"] - prov["slot"]) <= 1
+                        and normalize_task_title(t.get("title"))
+                        == normalize_task_title(m.get("ocr_text"))
+                        for t in tasks.values() if isinstance(t, dict)))
+                diag = diagnose_title_match(
+                    m.get("ocr_text") or "",
+                    [c for c in m.get("candidates") or []
+                     if isinstance(c, str)],
+                    threshold, slot_bleed=bleed)
+                stored_score = m.get("best_score")
+                if (isinstance(stored_score, (int, float))
+                        and stored_score < plausible_floor(threshold)
+                        and diag["action"] == "queue"):
+                    # Stored best score is authoritative for old
+                    # entries (candidate list was truncated).
+                    diag = {**diag, "category":
+                            "correct-no-existing-match",
+                            "action": "auto-create-new",
+                            "best_score": round(float(stored_score), 3),
+                            "candidates": [],
+                            "plain_reason":
+                            "OCR reading has no plausible existing "
+                            f"Google match (best score {stored_score:.3f}). "
+                            "It should not have been queued; it will "
+                            "auto-dismiss on the next poll."}
+            diag = {k: diag.get(k) for k in (
+                "category", "action", "plain_reason", "best_candidate",
+                "best_score", "second_candidate", "second_score",
+                "margin", "threshold", "plausible_floor",
+                "ocr_confidence", "candidates")}
             thumb = m.get("ink_thumbnail_b64")
             # PNG magic in base64 starts iVBOR; cap the payload.
             if not (isinstance(thumb, str)
@@ -339,9 +395,11 @@ class GuiApp:
                 "task_uid": m.get("task_uid"),
                 "ocr_text": m.get("ocr_text"),
                 "best_score": m.get("best_score"),
-                "candidates": [c for c in m.get("candidates") or []
-                               if isinstance(c, str)][:10],
-                "reason": m.get("reason"),
+                "candidates": [c["title"] for c in diag.get("candidates") or []
+                               if isinstance(c, dict) and c.get("title")],
+                "candidate_scores": diag.get("candidates") or [],
+                "diagnosis": diag,
+                "reason": diag.get("category") or m.get("reason"),
                 "at": m.get("at"),
                 "provenance": prov,
                 "provenance_known": bool(prov["date"]),
@@ -355,7 +413,13 @@ class GuiApp:
                 "open": sum(1 for t in tasks.values() if t.get("state")=="open"),
                 "done": sum(1 for t in tasks.values() if t.get("state")=="done"),
                 "fuzzy_threshold": self.config().get(
-                    "BPS_CHECKLIST_FUZZY_THRESHOLD", "0.75")}
+                    "BPS_CHECKLIST_FUZZY_THRESHOLD", "0.75"),
+                "diagnosis_counts": {
+                    k: sum(1 for m in mismatches
+                           if (m.get("diagnosis") or {}).get("category") == k)
+                    for k in sorted({(m.get("diagnosis") or {}).get("category")
+                                     for m in mismatches} - {None})},
+                "diagnosis_counts_cumulative": cumulative}
 
     def resolve_checklist_mismatch(self, task_uid: str, choice: str) -> dict:
         """Per-item decision: server | google:<title> | dismiss.
@@ -861,6 +925,7 @@ function renderStats(st){
     ['Deliveries retried',st.deliveries_retried??'-'],
     ['Checklist tasks synced (upserts)',(st.tasks_synced??'-')+
       ' (Google '+(st.tasks_synced_google??0)+', CalDAV '+(st.tasks_synced_caldav??0)+')'],
+    ['Mismatch diagnoses',Object.entries(st.mismatch_diagnoses||{}).map(([k,v])=>k+' x'+v).join(', ')||'-'],
     ['Errors',st.errors??0]];
   $('stats').innerHTML=rows.map(r=>`<b>${esc(r[0])}</b><span>${esc(r[1])}</span>`).join('');
 }
@@ -999,7 +1064,9 @@ async function loadChecklist(){
     'equally, or server/Google state conflicts. Everything else auto-merges.';
     return;
   }
-  $('checklist-items').innerHTML=items.map(m=>{
+  const agg=Object.entries(d.diagnosis_counts||{}).map(([k,v])=>k+' x'+v).join(', ');
+  const cum=Object.entries(d.diagnosis_counts_cumulative||{}).map(([k,v])=>k+' x'+v).join(', ');
+  $('checklist-items').innerHTML=(agg?`<div class="muted">Queued by diagnosis: ${esc(agg)}${cum?' - all-time: '+esc(cum):''}</div>`:'')+items.map(m=>{
     const p=m.provenance||{};
     // Date prominent first, bare score, no label fluff:
     // "2027-01-13 slot 4 - OCR: Let's . - 0.364 below threshold"
@@ -1008,6 +1075,8 @@ async function loadChecklist(){
       : 'origin unknown')
       +' - OCR: '+(m.ocr_text||'(none)')
       +(m.best_score!=null?' - '+m.best_score+' below threshold':'');
+    const diag=m.diagnosis||{};
+    const why=diag.plain_reason?`<div><b>Why queued:</b> ${esc(diag.plain_reason)}</div>`:'';
     const where=[p.section,
       p.page!=null?'planner page '+p.page
         :(m.provenance_known?'page unknown (old entry)':null),
@@ -1021,12 +1090,13 @@ async function loadChecklist(){
         `Open extract PDF (${esc(m.extract_name||p.date+'.pdf')})</button>`
       : '<span class="muted">extract PDF not on this box '+
         '(check email / WebDAV Extracts)</span>';
+    const scores={};(m.candidate_scores||[]).forEach(c=>scores[c.title]=c.score);
     const cands=(m.candidates||[]).map(c=>
       `<button class="secondary" data-resolve="${esc(m.task_uid)}" `+
       `data-choice="google:${esc(c)}">This is existing Google task: ${esc(c)}</button>`).join(' ');
     return `<div class="card" data-mismatch="${esc(m.task_uid)}">`+
       `<div><b>${esc(head)}</b></div>`+
-      (where?`<div class="muted">${esc(where)}</div>`:'')+thumb+
+      (where?`<div class="muted">${esc(where)}</div>`:'')+why+thumb+
       `<div class="row" style="margin-top:.5rem">`+
       `<button class="secondary" data-resolve="${esc(m.task_uid)}" data-choice="server">`+
       `Keep OCR text: ${esc(m.ocr_text||'(none)')}</button>`+

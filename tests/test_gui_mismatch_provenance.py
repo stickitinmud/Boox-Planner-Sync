@@ -34,7 +34,7 @@ def test_mismatch_record_carries_provenance_and_thumbnail(tmp_path):
     thumb = base64.b64encode(b"\x89PNG\r\n\x1a\nfake").decode()
     apply_observations(st, [_obs(thumb=thumb)],
                        ChecklistConfig(enabled=True),
-                       google_titles=["this is a task"],
+                       google_titles=["Lets go"],
                        allow_backfill=True)
     (m,) = checklist_state(st)["mismatches"]
     assert m["ocr_text"] == "Let's ."
@@ -98,7 +98,9 @@ def test_gui_unknown_origin_and_junk_thumbnail_dropped(tmp_path):
     (m,) = app.checklist_mismatches()["mismatches"]
     assert m["provenance_known"] is False
     assert m["ink_thumbnail_b64"] is None
-    assert m["candidates"] == ["Call Steve"]
+    # Implausible candidate filtered; diagnosis says why.
+    assert m["candidates"] == []
+    assert m["diagnosis"]["category"] == "correct-no-existing-match"
     assert "secret" not in m
 
 
@@ -158,7 +160,7 @@ def test_dismiss_scoped_mismatch_persists_and_never_requeues(tmp_path):
     scope = st.for_planner("BooxCalendar/2027x.pdf")
     cfg = ChecklistConfig(enabled=True)
     apply_observations(scope, [_obs()], cfg,
-                       google_titles=["this is a task"],
+                       google_titles=["Lets go"],
                        allow_backfill=True)
     cs = checklist_state(scope)
     (m,) = cs["mismatches"]
@@ -169,18 +171,18 @@ def test_dismiss_scoped_mismatch_persists_and_never_requeues(tmp_path):
     # even if it were recreated the dismissal key suppresses
     # re-queueing the same reading.
     apply_observations(scope, [_obs()], cfg,
-                       google_titles=["this is a task"],
+                       google_titles=["Lets go"],
                        allow_backfill=True)
     assert cs["mismatches"] == []
     del cs["tasks"][m["task_uid"]]
     apply_observations(scope, [_obs()], cfg,
-                       google_titles=["this is a task"],
+                       google_titles=["Lets go"],
                        allow_backfill=True)
     assert cs["mismatches"] == []
     # A different reading of the same slot may queue again.
     del cs["tasks"][m["task_uid"]]
-    apply_observations(scope, [_obs(text="Zebra quantum")], cfg,
-                       google_titles=["this is a task"],
+    apply_observations(scope, [_obs(text="Go lets")], cfg,
+                       google_titles=["Lets go"],
                        allow_backfill=True)
     assert len(cs["mismatches"]) == 1
 

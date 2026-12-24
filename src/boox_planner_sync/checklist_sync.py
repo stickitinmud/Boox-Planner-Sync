@@ -27,7 +27,9 @@ from .checklist import (ChecklistConfig, apply_leading_glyph,
 from .glyphs import stroke_polylines, stroke_rects
 from .ocr import ocr_ink_rect_result, render_ink_png
 from .pagemap import derive_page_map
-from .tasklist import donelog_line, fuzzy_title_match, render_mirror, task_record
+from . import stats as _stats
+from .tasklist import (diagnose_title_match, donelog_line,
+                       plausible_floor, render_mirror, task_record)
 from .zones import derive_zones
 
 UTC = timezone.utc
@@ -35,7 +37,7 @@ UTC = timezone.utc
 # once even on a no-change poll (Pull+Poll with no new ink):
 # duplicate suppression + whitespace-insensitive Google healing
 # (2026-12-24). The poller stores it in checklist state.
-CHECKLIST_HEAL_VERSION = 1
+CHECKLIST_HEAL_VERSION = 2
 _GENERIC_TITLE = re.compile(r"^Planner task \d{4}-\d{2}-\d{2} item \d+$")
 
 
@@ -198,7 +200,68 @@ def apply_observations(state, observations, config, google_titles=(),
     baseline = not cs.get("baseline_adopted") and not allow_backfill
     summary = {"new": 0, "updated": 0, "done": 0, "ambiguous": 0,
                "mismatches": 0, "baseline": baseline,
-               "skipped_no_text": 0, "skipped_duplicate": 0}
+               "skipped_no_text": 0, "skipped_duplicate": 0,
+               "mismatch_diagnoses": {}, "auto_created_no_match": 0,
+               "auto_dismissed_mismatches": 0}
+
+    def _diagnosed(category):
+        summary["mismatch_diagnoses"][category] = \
+            summary["mismatch_diagnoses"].get(category, 0) + 1
+        counts = cs.setdefault("mismatch_diagnosis_counts", {})
+        counts[category] = counts.get(category, 0) + 1
+        _stats.record_mismatch_diagnosis(category)
+
+    # Heal: queued entries with no plausible candidate (best
+    # score under the plausibility floor, e.g. Jan 13 "Let's ."
+    # at 0.364) never needed a human decision -- the task was
+    # already created from OCR. Auto-dismiss, persist the
+    # dismissal key so the same reading never re-queues.
+    floor = plausible_floor(config.fuzzy_threshold)
+    kept = []
+    for m in cs.get("mismatches") or []:
+        score = m.get("best_score") if isinstance(m, dict) else None
+        diag = m.get("diagnosis") if isinstance(m, dict) else None
+        if isinstance(m, dict) and (
+                (isinstance(score, (int, float)) and score < floor)
+                or (isinstance(diag, dict)
+                    and diag.get("action") == "auto-create-new")):
+            dismissed = cs.setdefault("dismissed_mismatches", [])
+            key = mismatch_key(m.get("task_uid"), m.get("ocr_text"))
+            if key not in {d.get("key") for d in dismissed
+                           if isinstance(d, dict)}:
+                dismissed.append({"key": key, "choice": "auto-dismiss",
+                                  "at": now})
+            summary["auto_dismissed_mismatches"] += 1
+            _diagnosed("correct-no-existing-match")
+        else:
+            kept.append(m)
+    cs["mismatches"] = kept
+    # Slot-bleed/phantom signal: a hand-drawn box whose reading
+    # duplicates an adjacent printed slot on the same page.
+    _by_text = {}
+    for o in observations:
+        prov = o["slot"].provenance
+        _by_text.setdefault(
+            (prov.get("date"), normalize_task_title(o.get("ocr_text"))),
+            []).append(o)
+
+    def _slot_bleed(obs):
+        slot = obs["slot"]
+        if slot.box_source != "hand-drawn":
+            return False
+        prov = slot.provenance
+        for other in _by_text.get(
+                (prov.get("date"),
+                 normalize_task_title(obs.get("ocr_text"))), []):
+            if other is obs:
+                continue
+            oprov = other["slot"].provenance
+            if (other["slot"].box_source == "printed"
+                    and isinstance(prov.get("slot"), int)
+                    and isinstance(oprov.get("slot"), int)
+                    and abs(prov["slot"] - oprov["slot"]) <= 1):
+                return True
+        return False
     # Flood guard: a whole-planner scan surfacing dozens of new
     # tasks at once is historical ink, not today's writing.
     # Adopt as baseline (no delivery) unless backfill opted in.
@@ -241,31 +304,47 @@ def apply_observations(state, observations, config, google_titles=(),
                      and not is_generic_task(t)}
             known |= {normalize_task_title(t) for t in google_titles}
             if key_title and key_title in known:
+                _diagnosed("duplicate-tuple-exists")
                 summary["skipped_duplicate"] += 1
                 continue
         if existing is None:
             title, source = ocr_text, "ocr"
             if ocr_text and google_titles:
-                cand, score = fuzzy_title_match(ocr_text, google_titles,
-                                                config.fuzzy_threshold)
-                if cand:
-                    title, source = cand, "google-fuzzy"
-                elif score > 0 and mismatch_key(uid, ocr_text) not in {
+                diag = diagnose_title_match(
+                    ocr_text, google_titles, config.fuzzy_threshold,
+                    ocr_confidence=obs.get("ocr_confidence"),
+                    slot_bleed=_slot_bleed(obs))
+                _diagnosed(diag["category"])
+                if diag["action"] == "auto-adopt":
+                    title, source = diag["best_candidate"], "google-fuzzy"
+                elif diag["action"] == "auto-create-new":
+                    # No plausible candidate: new task, no queue,
+                    # Sean is not bothered (Jan 13 "Let's .").
+                    summary["auto_created_no_match"] += 1
+                elif diag["action"] == "suppress-duplicate":
+                    if not force:
+                        summary["skipped_duplicate"] += 1
+                        continue
+                    # Plus on checkbox: deliberate tuple, create
+                    # it, never queue the duplicate decision.
+                elif mismatch_key(uid, ocr_text) not in {
                         d.get("key")
                         for d in cs.get("dismissed_mismatches") or []
                         if isinstance(d, dict)} and not any(
                         isinstance(m, dict)
                         and m.get("task_uid") == uid
                         for m in cs.get("mismatches") or []):
-                    # Not dismissed/resolved before (persisted
-                    # dismissal key) and not already queued.
+                    # Plausible/ambiguous/bleed only. Candidates
+                    # are the scored plausible ones, never an
+                    # arbitrary slice of the Google list.
                     cs["mismatches"].append({
                         "task_uid": uid, "ocr_text": ocr_text,
-                        "best_score": round(score, 3),
-                        "candidates": list(google_titles)[:10],
-                        "reason": "below-threshold-or-ambiguous", "at": now,
-                        # Where the ink is, so the GUI decision is
-                        # informed (date/page/section/slot + crop).
+                        "best_score": diag["best_score"],
+                        "candidates": [c["title"]
+                                       for c in diag["candidates"]],
+                        "candidate_scores": diag["candidates"],
+                        "diagnosis": diag,
+                        "reason": diag["category"], "at": now,
                         "provenance": obs.get("provenance")
                         or slot_provenance(slot),
                         "ink_thumbnail_b64":

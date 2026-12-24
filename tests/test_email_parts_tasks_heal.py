@@ -330,7 +330,7 @@ def test_no_change_heal_runs_once(tmp_path, monkeypatch):
     poller._status = lambda *a, **k: None
     poller._checklist_heal(st)
     assert deleted == ["g15"]
-    assert checklist_state(st)["heal_version"] == 1
+    assert checklist_state(st)["heal_version"] == 2
     poller._checklist_heal(st)  # gated: no second pass
     assert deleted == ["g15"]
 

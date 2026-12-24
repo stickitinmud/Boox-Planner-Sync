@@ -77,6 +77,7 @@ class RunStats:
     tasks_synced_google: int = 0
     tasks_synced_caldav: int = 0
     errors: int = 0
+    mismatch_diagnoses: dict = field(default_factory=dict)
 
     def snapshot(self, outcome: str | None = None) -> dict:
         if outcome is not None:
@@ -123,6 +124,7 @@ class RunStats:
             "tasks_synced_google": self.tasks_synced_google,
             "tasks_synced_caldav": self.tasks_synced_caldav,
             "errors": self.errors,
+            "mismatch_diagnoses": dict(sorted(self.mismatch_diagnoses.items())),
         }
 
 
@@ -242,6 +244,14 @@ def record_tasks(google: int = 0, caldav: int = 0) -> None:
     run.tasks_synced_caldav += int(caldav or 0)
 
 
+def record_mismatch_diagnosis(category) -> None:
+    """Aggregate mismatch-diagnosis counts for threshold tuning."""
+    run = _current
+    if run is not None and category:
+        key = str(category)[:48]
+        run.mismatch_diagnoses[key] = run.mismatch_diagnoses.get(key, 0) + 1
+
+
 def record_error() -> None:
     if _current is not None:
         _current.errors += 1
@@ -287,6 +297,12 @@ def sanitize(raw) -> dict | None:
             out[key] = round(float(value), 4)
         elif value is None and key in raw:
             out[key] = None
+    diags = raw.get("mismatch_diagnoses")
+    if isinstance(diags, dict):
+        out["mismatch_diagnoses"] = {
+            str(k)[:48]: v for k, v in diags.items()
+            if isinstance(v, int) and not isinstance(v, bool)
+        }
     kinds = raw.get("glyph_kinds")
     if isinstance(kinds, dict):
         out["glyph_kinds"] = {

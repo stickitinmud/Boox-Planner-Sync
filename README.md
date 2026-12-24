@@ -59,7 +59,15 @@ levels (`BPS_NOTES_OCR=work` default, `on`, or `off`; not yet tuned
 on real handwriting). The GUI checklist mismatch card is hidden
 unless `BPS_CHECKLIST=on` or toggled on; confident fuzzy matches
 auto-merge, only ambiguous items need a decision. Each mismatch
-shows its provenance (planner date, section, slot, page), an
+carries a plain-language diagnosis of why it queued (likely OCR
+misread, fuzzy below threshold, ambiguous near-tie,
+case/punctuation-only, duplicate/tuple, possible slot
+bleed/phantom); a reading with no plausible existing Google
+candidate (best score below threshold - 0.25, min 0.45) is
+created as a new task and never queued, and stale no-plausible
+entries auto-dismiss on the next poll. Aggregate diagnosis
+counts appear on the card and in Stats for nerds for threshold
+tuning. Each mismatch shows its provenance (planner date, section, slot, page), an
 ink-crop thumbnail captured at read time, and a link to the
 day's extract PDF when the local copy is still on the poller
 box (served by date from the local out dir only; old entries
@@ -253,6 +261,21 @@ dropped for lacking a dictionary entry, and ambiguous
 near-misses stay as read. Bundled English/German common words;
 add more via `BPS_OCR_WORDLIST=/usr/share/dict/words` (colon-
 separated paths), disable with `BPS_OCR_DICTIONARY=off`.
+
+Case comes from ink geometry, not the engine's sentence-case
+prior: block capitals written `TASK TASK TASK` were read back as
+"Task task task", so stroke-cluster heights are measured
+against the line's own cap line/baseline/x-height. A word or
+line whose letters uniformly span cap line to baseline is
+uppercased; a capital first letter with a mixed rest is
+capitalised (`poop` -> `Poop` where the P is cap-height);
+everything else passes through as read. Restoration only adds
+case, never lowercases -- an ALL-CAPS reading (the handwritten
+email-address signal) is never downgraded, and dictionary
+rerank skips ALL-CAPS cores. Limits: connected cursive gives
+no per-letter clusters and is refused, and a uniform lowercase
+line with no cap reference stays lowercase. Disable with
+`BPS_OCR_CASE_GEOMETRY=off`.
 
 TrOCR confidence is surfaced, not discarded: `scripts/trocr_ocr.py`
 prints JSON with beam-search sequence confidence and runner-up

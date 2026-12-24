@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+- **Mismatch diagnosis: why queued, in plain language.**
+  Every checklist mismatch now carries a diagnosis category
+  and plain reason: correct reading with no existing Google
+  match, likely OCR misread, fuzzy below threshold, ambiguous
+  near-tie (never auto-merged, even above threshold),
+  case/punctuation-only (auto-adopted), duplicate/tuple
+  already exists, or possible slot-bleed/phantom (hand-drawn
+  box duplicating an adjacent printed slot). A candidate
+  below the plausibility floor (threshold - 0.25, min 0.45)
+  is not a merge target: the task is created as new and never
+  queued -- Jan 13 "Let's ." at 0.364 no longer needs a
+  decision, and already-queued no-plausible entries
+  auto-dismiss on the next poll. Queued candidates are the
+  scored plausible ones, not an arbitrary slice of the Google
+  list. Aggregate diagnosis counts are logged in the
+  checklist summary, kept cumulatively in state, shown on the
+  GUI card, and in Stats for nerds for threshold tuning.
+
+- **OCR case from ink geometry.** TrOCR's sentence-case prior
+  flattened block capitals (`TASK TASK TASK` -> "Task task
+  task"). Stroke-cluster heights are now measured against the
+  line's cap line/baseline/x-height: uniform cap-height words
+  or lines are uppercased, a cap-height first letter with a
+  mixed rest is capitalised (`Let's`, `Poop`), everything else
+  passes through. Restoration only adds case -- ALL-CAPS
+  readings (the handwritten email signal) are never
+  lowercased, and dictionary rerank already skips ALL-CAPS
+  cores. Connected cursive is refused (no per-letter
+  clusters); `BPS_OCR_CASE_GEOMETRY=off` disables.
+
 - **GUI checklist mismatch card shows the original.** A
   mismatch was a bare OCR string + score ("Let's ." 0.364,
   Jan 13 page, 2026-12-24) with confusing "Use Google: this

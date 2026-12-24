@@ -42,7 +42,9 @@ def test_fuzzy_adopt_and_mismatch_queue(tmp_path):
     task = list(checklist_state(st)["tasks"].values())[0]
     assert task["title"] == "Call Steve" and task["title_source"] == "google-fuzzy"
     st2 = make_state(tmp_path / "b")
-    apply_observations(st2, [obs(text="Zebra quantum")], cfg,
+    # Plausible but below a strict threshold: queued, not merged.
+    apply_observations(st2, [obs(text="Call Ste")],
+                       ChecklistConfig(enabled=True, fuzzy_threshold=0.95),
                        google_titles=["Call Steve"], allow_backfill=True)
     assert checklist_state(st2)["mismatches"]
     uid = list(checklist_state(st2)["tasks"])[0]

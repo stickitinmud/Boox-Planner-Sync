@@ -38,7 +38,8 @@ def main(argv: list[str] | None = None) -> int:
     p_map.add_argument("--toc", action="store_true", help="print full meta table of contents JSON")
     p_map.add_argument("--summary", action="store_true", help="print TOC summary only")
     p_map.add_argument(
-        "--webdav", action="store_true",
+        "--webdav",
+        action="store_true",
         help="download planner from configured WebDAV (.env) first",
     )
 
@@ -49,11 +50,14 @@ def main(argv: list[str] | None = None) -> int:
     p_proc.add_argument("--state", default="state/state.json")
     p_proc.add_argument("--extract-base-url")
     p_proc.add_argument(
-        "--backfill", action="store_true",
+        "--backfill",
+        action="store_true",
         help="explicit opt-in: emit historical ink on swap/registration diff",
     )
     p_proc.add_argument(
-        "--max-days", type=int, default=DEFAULT_MAX_DAYS_PER_RUN,
+        "--max-days",
+        type=int,
+        default=DEFAULT_MAX_DAYS_PER_RUN,
         help=f"flood-guard cap on days emitted in one run (default {DEFAULT_MAX_DAYS_PER_RUN})",
     )
 
@@ -70,13 +74,24 @@ def main(argv: list[str] | None = None) -> int:
     p_poll.add_argument("--state", default="state/state.json")
     p_poll.add_argument("--work-dir", default="state/work")
     p_poll.add_argument(
-        "--backfill", action="store_true",
+        "--backfill",
+        action="store_true",
         help="explicit opt-in for this run: emit historical ink (see BPS_ALLOW_BACKFILL)",
     )
     p_poll.add_argument(
-        "--max-days", type=int, default=None,
+        "--max-days",
+        type=int,
+        default=None,
         help="flood-guard cap for this run (default BPS_MAX_DAYS_PER_POLL or 10)",
     )
+
+    p_checklist = sub.add_parser("checklist-status", help="read-only running checklist status")
+    p_checklist.add_argument("--state", default="state/state.json")
+    p_carry = sub.add_parser("carryover", help="manual weekly carry-over")
+    p_carry.add_argument("--dry-run", action="store_true", help="render nothing (default)")
+    p_carry.add_argument("--yes", action="store_true", help="confirm rendering")
+    p_carry.add_argument("--date", help="Saturday date YYYY-MM-DD")
+    p_carry.add_argument("--state", default="state/state.json")
 
     p_gauth = sub.add_parser(
         "google-auth", help="OAuth installed-app flow -> token file for Google adapter"
@@ -149,9 +164,7 @@ def main(argv: list[str] | None = None) -> int:
             summary = {
                 "fingerprint": page_map.fingerprint,
                 "dates": [d.isoformat() for d in page_map.dates()],
-                "mapped_pages": sum(
-                    1 for p in page_map.pages.values() if p.date is not None
-                ),
+                "mapped_pages": sum(1 for p in page_map.pages.values() if p.date is not None),
                 "total_pages": len(page_map.pages),
                 "toc": page_map.toc_summary(),
             }
@@ -336,6 +349,59 @@ def main(argv: list[str] | None = None) -> int:
             print(f"graph-status failed: {exc}")
             return 2
         return 0
+
+    if args.command == "checklist-status":
+        state = State(Path(args.state))
+        checklist = state.checklist
+        tasks = checklist.get("tasks") or {}
+        open_tasks = [t for t in tasks.values() if t.get("state") != "done"]
+        done_tasks = [t for t in tasks.values() if t.get("state") == "done"]
+        mismatches = checklist.get("mismatches") or {}
+        print(f"open tasks: {len(open_tasks)}")
+        print(f"done tasks retained: {len(done_tasks)}")
+        print(f"mismatches: {len(mismatches)}")
+        for task in open_tasks:
+            print(f"[ ] {task.get('title') or 'Generic task'}")
+        return 0
+
+    if args.command == "carryover":
+        from datetime import date
+
+        from .carryover import CarryoverConfig, sunday_for_week
+
+        config = CarryoverConfig.from_env()
+        if not config.enabled:
+            print("carry-over off: set BPS_CHECKLIST=on and BPS_CARRYOVER=annotation|fallback-pdf")
+            return 2
+        if not args.dry_run and not args.yes:
+            print("refusing: pass --dry-run (default preview) or --yes to confirm")
+            return 2
+        saturday = date.fromisoformat(args.date) if args.date else date.today()
+        if saturday.weekday() != 5:
+            print("carry-over date must be a Saturday (YYYY-MM-DD)")
+            return 2
+        state = State(Path(args.state))
+        tasks = [
+            task
+            for task in state.checklist.get("tasks", {}).values()
+            if task.get("state") == "open"
+        ]
+        sunday = sunday_for_week(saturday)
+        week = saturday.isocalendar()
+        week_label = f"{week.year}-W{week.week:02d}"
+        if args.dry_run:
+            print(f"dry-run: {len(tasks)} open task(s) would carry to Sunday {sunday.isoformat()}")
+            print(f"week: {week_label}; max items: {config.max_items}; mode: {config.mode}")
+            for task in tasks[: config.max_items]:
+                print(f"[ ] {task.get('title') or 'Generic task'}")
+            if len(tasks) > config.max_items:
+                print(f"+{len(tasks) - config.max_items} more in task list")
+            return 0
+        print(
+            "live carry-over requires a downloaded live/copy planner and merge test; "
+            "state-only trigger is not a write"
+        )
+        return 2
 
     if args.command == "caldav-status":
         from .caldav_adapter import CaldavClient, CaldavConfig, CaldavError

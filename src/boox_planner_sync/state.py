@@ -162,6 +162,40 @@ class State:
     def record(self, entry: dict) -> None:
         self._root.setdefault("history", []).append(entry)
 
+    # -- checklist state -------------------------------------------------
+    @property
+    def checklist(self) -> dict:
+        return self._root.setdefault(
+            "checklist",
+            {
+                "tasks": {},
+                "carryover": {},
+                "mismatches": {},
+                "done_log": [],
+                "pending_delivery": [],
+            },
+        )
+
+    def checklist_task(self, task_uid: str) -> dict:
+        return dict((self.checklist.get("tasks") or {}).get(task_uid) or {})
+
+    def upsert_checklist_task(self, record: dict) -> dict:
+        tasks = self.checklist.setdefault("tasks", {})
+        uid = str(record["task_uid"])
+        existing = tasks.get(uid)
+        if existing:
+            merged = dict(existing)
+            merged.update(record)
+            if existing.get("state") == "done":
+                merged["state"] = "done"
+            tasks[uid] = merged
+        else:
+            tasks[uid] = dict(record)
+        return tasks[uid]
+
+    def record_carryover(self, week: str, record: dict) -> None:
+        self.checklist.setdefault("carryover", {})[week] = dict(record)
+
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=self.path.parent, suffix=".tmp")

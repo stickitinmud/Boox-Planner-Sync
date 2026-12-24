@@ -37,15 +37,14 @@ makes a square behave exactly like a minus.
 **TODO / planned - not implemented.** Today envelope maps to
 `email-draft` only if IMAP is configured, otherwise it is
 record-only, and no recipient is read from handwriting. Phase 1
-design: a name/address handwritten beside the envelope may be
-OCR'd as a recipient *candidate* and resolved only by exact,
-unambiguous match against a user-configured address book /
-allowlist. No match, multiple matches, low confidence, or OCR
-off leaves `To:` blank. The result is a Drafts-only draft for
-review - never auto-sent, never scheduled, and never addressed
-from calendar attendees or routing glyphs. See ROADMAP
-"Envelope recipient, Phase 1" for the full specification and
-open questions.
+design, superseding Copilot PR #4: the envelope glyph is the
+only trigger - no `@`-sign trigger - and a recipient handwritten
+beside it may be OCR'd into the draft `To:` as read. There is
+no Gmail-contacts or address-book gate and no known-contact
+requirement; the user checks/corrects the recipient in review.
+Phase 1 never sends: Drafts-only, no auto-send, no scheduled
+send. See ROADMAP "Envelope recipient, Phase 1" for the full
+specification and open questions.
 
 ## Detectors registry
 

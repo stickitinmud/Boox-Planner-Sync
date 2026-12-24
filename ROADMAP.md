@@ -120,29 +120,34 @@ design below is Phase 1 specification only, not working behaviour.
 
 ### Envelope recipient, Phase 1 (planned only)
 
-- Phase 1 adds a recipient candidate, never a send: a name or
+This supersedes the Copilot PR #4 design (`@`-sign trigger on a
+Notes page, Gmail-contacts lookup gate, then send). That design
+is **not** adopted: no `@` trigger, no contacts lookup, no send.
+
+- The envelope glyph is the only trigger. A recipient name or
   address handwritten on the same line/block as the envelope is
   OCR'd (only when OCR is enabled) and recorded as a candidate
   with its provenance (planner date, page, zone, OCR text).
-- A candidate resolves to a `To:` address only on an exact,
-  unambiguous match against a user-configured address book /
-  allowlist. No fuzzy guessing at recipients: no match, multiple
-  matches, low OCR confidence, or OCR off all leave `To:` blank
-  for manual completion during draft review.
-- Output stays a Drafts-only IMAP APPEND for review. Phase 1 has
-  no auto-send, no scheduled send, and no recipient inferred from
-  calendar attendees, routing glyphs, or prior mail.
+- No contacts gate: Phase 1 does not look the candidate up in
+  Gmail contacts or any address book, and does not require a
+  known-contact match. The candidate is placed in the draft
+  `To:` as read, or left blank when OCR is off/unreadable, for
+  the user to check and correct during review. No recipient is
+  inferred from calendar attendees, routing glyphs, or prior mail.
+- Phase 1 never sends: output is a Drafts-only IMAP APPEND for
+  review. No auto-send and no scheduled send in Phase 1; sending
+  is a separate, later decision.
 - Personal/work routing still applies to where the draft is
-  created; a resolved recipient never overrides route masking,
+  created; a handwritten recipient never overrides route masking,
   and reflect/journal ink is never addressed or drafted to a work
   mailbox.
 - New delivery must respect the flood guard/baseline and the
   per-poll cap, and re-syncing the same envelope must update the
   same draft identity instead of creating duplicates.
-- Open questions before implementation: address-book source and
-  format, where the recipient is written relative to the envelope,
-  OCR confidence threshold, and draft-update identity on IMAP
-  servers that cannot replace a draft in place.
+- Open questions before implementation: where the recipient is
+  written relative to the envelope, OCR confidence handling, and
+  draft-update identity on IMAP servers that cannot replace a
+  draft in place.
 
 ## Commercialization (maybe)
 

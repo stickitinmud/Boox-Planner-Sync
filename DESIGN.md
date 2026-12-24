@@ -94,23 +94,15 @@ work-routed (per-section policy is an open question).
 - Changed index/note/overview pages emit a flattened extract under
   `extracts/pages/<kind>-<page>.pdf` and a manifest `pages` record.
 
-## Future: address-directed email from day Notes
+## Future: envelope recipient (planned, Phase 1)
 
-This is a planned capability, not implemented behavior. On a
-day-specific Notes page, a handwritten `@` signals an email-address
-candidate. OCR may read the candidate, but the system must resolve it
-against known contacts in the user's configured Gmail account before
-sending; it must not require an `Email:` prefix or guess when the text
-is unreadable, unknown, or ambiguous. Unresolved candidates should be
-presented for user correction, not delivered.
-
-When resolved, send only that printed day's relevant extract PDF and
-ICS objects (the all-day event and applicable timed events). Keep the
-delivery isolated from other days and unrelated planner content.
-Gmail contact/address-book data is private runtime data: do not copy
-it into the repository, persist a contacts dump, or expose addresses
-or credentials in logs. Design the least-privilege Gmail lookup and
-user-confirmation boundary before implementation.
+Planned only, not implemented. This supersedes the Copilot PR #4
+`@`-sign / Gmail-contacts / send design, which is not adopted.
+The envelope glyph is the only trigger; a recipient handwritten
+beside it may be OCR'd into a Drafts-only draft `To:` as read,
+with no contacts/address-book gate, for user review. Phase 1
+never sends. See ROADMAP "Envelope recipient, Phase 1" and
+GLYPHS.md.
 
 ## Multi-day events
 

@@ -77,8 +77,9 @@ def test_snap_to_quarter_hour_deadband():
     assert snap_to_quarter_hour(17 * 60 + 50) == 18 * 60
 
 
-def test_long_bracket_quarter_hour_endpoints():
-    # 4:30 PM (midpoint 4-5) to 5:45 PM, tall vertical with caps.
+def test_long_bracket_half_hour_rounded_endpoints():
+    # Measured 4:30 PM to ~5:45 PM rounds to 4:30-5:30 PM at the
+    # default 30-minute increment (Sean, 2026-12-24: no quarters).
     y0, y1 = 294.15 - 10, 329.5 - 10  # caps above the quarter heights
     rects = [
         pymupdf.Rect(14, y0, 16.5, y1),
@@ -87,7 +88,7 @@ def test_long_bracket_quarter_hour_endpoints():
     ]
     glyphs = detect_glyphs(rects, ROWS)
     assert [(g.kind, g.row.display, g.end_row.display) for g in glyphs] == [
-        ("bracket", "4:30 PM", "5:45 PM")
+        ("bracket", "4:30 PM", "5:30 PM")
     ]
 
 
@@ -143,7 +144,7 @@ def _rh_bracket(rows, start_min, end_min):
 def test_bracket_extrapolates_730am_to_10pm_right_hand_gutter():
     rows = _rh_rows()
     assert _rh_bracket(rows, 450, 540) == [("bracket", "7:30 AM", "9:00 AM")]
-    assert _rh_bracket(rows, 480, 1275) == [("bracket", "8:00 AM", "9:15 PM")]
+    assert _rh_bracket(rows, 480, 1275) == [("bracket", "8:00 AM", "9:30 PM")]  # 9:15 measured rounds to half hour
     assert _rh_bracket(rows, 480, 1290) == [("bracket", "8:00 AM", "9:30 PM")]
     assert _rh_bracket(rows, 480, 1320) == [("bracket", "8:00 AM", "10:00 PM")]
     assert _rh_bracket(rows, 450, 1320) == [("bracket", "7:30 AM", "10:00 PM")]

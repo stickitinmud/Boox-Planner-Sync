@@ -475,12 +475,43 @@ def hour_rows_from_map(row_map: list[dict] | None) -> list[HourRow]:
     return sorted(rows, key=lambda r: r.center_y)
 
 
-def snap_to_quarter_hour(total_minutes: float) -> int:
-    """Nearest quarter hour, with a deadband around the hour.
+def bracket_increment_minutes(env=None) -> int:
+    """Configured bracket rounding increment (default 30 minutes).
 
-    Bracket caps enclose a row rather than marking an exact minute,
-    so an endpoint landing within 14 minutes of an hour means that
-    hour; further out it means the nearest :15/:30/:45.
+    Sean, 2026-12-24: bracket appointments stay on half-hour
+    increments -- a quarter hour is too easy to create by accident.
+    This rounds the *measured* endpoint time to a clean increment;
+    it is NOT snapping the bracket to printed grid lines (endpoint
+    measurement accuracy stays geometric, per his earlier ruling).
+    """
+    env = os.environ if env is None else env
+    try:
+        value = int(env.get("BPS_BRACKET_INCREMENT_MINUTES") or 30)
+    except (TypeError, ValueError):
+        return 30
+    return value if value in (5, 10, 15, 30, 60) else 30
+
+
+def round_to_increment(total_minutes: float, increment: int = 30) -> int:
+    """Nearest *increment* minutes; exact ties round up.
+
+    Caps enclose a row rather than marking an exact minute, so an
+    endpoint within 14 minutes of an hour still means that hour
+    when the increment is 30 (the historical deadband); the result
+    is then rounded to the increment, so no :15/:45 survives at
+    the default setting.
+    """
+    if increment == 30:
+        hour = round(total_minutes / 60) * 60
+        if abs(total_minutes - hour) <= 14:
+            total_minutes = hour
+    return int(math.floor(total_minutes / increment + 0.5) * increment)
+
+
+def snap_to_quarter_hour(total_minutes: float) -> int:
+    """Legacy quarter-hour rounding (routing-glyph centres only).
+
+    Bracket endpoints use :func:`round_to_increment` instead.
     """
     hour = round(total_minutes / 60) * 60
     if abs(total_minutes - hour) <= 14:
@@ -517,11 +548,12 @@ def _row_at_minutes(anchor: HourRow, minutes: int, spacing: float) -> HourRow:
 
 
 def _snap_bracket_endpoint(y: float, rows: list[HourRow]) -> HourRow | None:
-    """Quarter-hour row for a bracket's endpoint at height *y*.
+    """Increment-rounded row for a bracket's endpoint at height *y*.
 
     Time is interpolated linearly between row centres (extrapolated
     past the ends at the row spacing, inside the bracket window),
-    then quarter-snapped. The returned row's centre is the snapped
+    then rounded to the configured increment (default 30 min).
+    The returned row's centre is the rounded
     time's height, so masking and OCR row selection stay consistent
     with the event times. Per-page rows carry any month shift
     (May/August print 2.36 pt higher), so extrapolation from them
@@ -535,13 +567,25 @@ def _snap_bracket_endpoint(y: float, rows: list[HourRow]) -> HourRow | None:
         return None
     minutes_per_pt = 60.0 / spacing
     anchor = min(rows, key=lambda r: abs(r.center_y - y))
+    if abs(y - anchor.center_y) <= 4:
+        return anchor  # cap drawn at the row centre: that hour, exact
     # Caps sit above the row centre they enclose (~0.35 spacing on
     # the real device), so correct for that before reading a minute.
     raw = anchor.hour * 60 + anchor.minute + (y + 0.35 * spacing - anchor.center_y) * minutes_per_pt
-    snapped = snap_to_quarter_hour(raw)
-    if abs(raw - snapped) > 5:
-        return None  # endpoint carries no clear quarter signal
+    increment = bracket_increment_minutes()
+    snapped = round_to_increment(raw, increment)
+    # Clear signal only: measured endpoint near a quarter hour
+    # (deliberate placement, then rounded to the increment) or
+    # near the increment itself. Ambiguous endpoints reject, and
+    # the caller falls back to nearest-row snapping.
+    quarter = round(raw / 15) * 15
+    if abs(raw - quarter) > 5 and abs(raw - snapped) > 5:
+        return None
     earliest, latest = _bracket_window(rows)
+    # Raw endpoint must be inside the window: rounding must not
+    # pull an out-of-window endpoint (7:15 AM) into it.
+    if not earliest - 5 <= raw <= latest + 5:
+        return None
     if not earliest <= snapped <= latest:
         return None  # outside the extrapolation window: not a bracket
     return _row_at_minutes(anchor, snapped, spacing)
@@ -938,20 +982,18 @@ def _find_brackets(
             return
         start = _nearest_row(rows, r.y0)
         end = _nearest_row(rows, r.y1)
-        # Quarter-hour endpoints decide whenever row snapping cannot:
-        # a long bracket (endpoints are deliberate, 4:30-5:45 works),
+        # Increment-rounded endpoints decide whenever row snapping
+        # cannot: a long bracket (endpoints are deliberate; measured
+        # 4:30-5:45 rounds to 4:30-6:00 at the default 30 minutes),
         # an endpoint extrapolated past the printed labels (7:30 AM
         # start / 9:15-10:00 PM end on the 8 AM-8 PM dailycal, where
         # _nearest_row's 0.75-spacing gate used to drop the whole
         # bracket), or a tight span row-snapping collapses. Tight
         # in-range brackets keep row snapping -- their caps enclose
         # the row and carry no minute information.
-        if (
-            r.height >= 1.2 * spacing
-            or start is None
-            or end is None
-            or end.center_y <= start.center_y
-        ):
+        # Tight in-range brackets keep row snapping (caps enclose
+        # the row); increment rounding is for long/extrapolated.
+        if r.height >= 1.2 * spacing or start is None or end is None:
             q_start = _snap_bracket_endpoint(r.y0, rows)
             q_end = _snap_bracket_endpoint(r.y1, rows)
             if (

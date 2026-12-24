@@ -38,7 +38,10 @@ from pathlib import Path
 import pymupdf
 
 from .diff import changed_pages, document_signatures
-from .envelope import ImapConfig, append_envelope_draft, page_envelopes
+from .addresses import recognize_addresses
+from .checklist import checkbox_report, classify_slots, planner_slots
+from .envelope import (ImapConfig, append_envelope_draft, envelope_mode,
+                       envelope_report, page_envelopes)
 from .extract import build_extract, unique_output_path
 from .glyphs import (
     configured_glyph_actions,
@@ -119,6 +122,11 @@ class DayResult:
     # Notes-section OCR as Markdown + HTML (notes_ocr.py); email body.
     notes_markdown: str = ""
     notes_html: str = ""
+    # Recognition reports (report-only): email glyph sightings,
+    # per-checkbox evaluation (printed/hand-drawn), OCR addresses.
+    envelope_reports: list[dict] = field(default_factory=list)
+    checkbox_reports: list[dict] = field(default_factory=list)
+    email_addresses: list[dict] = field(default_factory=list)
     # [{"glyph": ..., "hour": "1:00 PM", "action": ...}] for the day page
     glyph_actions: list[dict] = field(default_factory=list)
     timed_ics_paths: list[Path] = field(default_factory=list)
@@ -1103,6 +1111,9 @@ def process(
             notes_md = notes_html = ""
             ocr_path: Path | None = None
             glyph_records: list[dict] = []
+            envelope_reports: list[dict] = []
+            checkbox_reports: list[dict] = []
+            email_addresses: list[dict] = []
             tasks: list[dict] = []
             glyphs = []
             blocks = []  # (glyph, ocr_lines) per block-time glyph, any kind
@@ -1113,9 +1124,14 @@ def process(
                 page = doc[day_page.page]
                 rows = parse_time_labels(page, fallback=fallback_rows)
                 glyphs = page_glyphs(page, rows)
+                day_zones = derive_zones(page, "day")
                 # Envelopes claim their strokes first: their outline/flap
                 # strokes would otherwise read as minus/square/triangle.
-                draft_glyphs = page_envelopes(page, rows)
+                # Printed checkbox rects excluded: a tick/X in a Top
+                # Priorities box is never an email glyph.
+                draft_glyphs = page_envelopes(
+                    page, rows,
+                    exclude_rects=[t.checkbox_rect for t in day_zones.tasks])
                 if draft_glyphs:
                     claimed = [r for g in draft_glyphs for r in g.rects]
                     glyphs = [
@@ -1125,8 +1141,16 @@ def process(
                     ] + draft_glyphs
                 glyph_records = glyph_action_records(glyphs, actions_map)
                 tasks = task_records(
-                    stroke_rects(page), glyphs, derive_zones(page, "day"), actions_map
+                    stroke_rects(page), glyphs, day_zones, actions_map
                 )
+                # Checkbox evaluation report (printed + hand-drawn),
+                # independent of the checklist sync gate.
+                _rects, _lines = stroke_rects(page), stroke_polylines(page)
+                _slots = planner_slots(d, page, day_page.page + 1, day_zones,
+                                       rects=_rects, polylines=_lines)
+                checkbox_reports = checkbox_report(
+                    _slots, classify_slots(_slots, _rects, polylines=_lines),
+                    _rects, _lines)
                 # Action-keyed, kind-agnostic: any glyph mapped to
                 # attach-existing / email-draft behaves the same.
                 attach_glyphs = [
@@ -1160,6 +1184,21 @@ def process(
                     if _notes_mode() != "off":
                         notes_md, notes_html = _notes_md(
                             page, derive_zones(page, "day"), ocr_fn=ocr_fn)
+            # Email addresses from OCR text (report-only, never sent
+            # to): two-line wraps joined, domain fuzzy-corrected.
+            email_addresses = recognize_addresses(
+                list(ocr_lines) + notes_md.splitlines())
+            if draft_glyphs and envelope_mode() != "off":
+                nearby = {}
+                if day_page is not None and not ocr_off:
+                    for g in draft_glyphs:
+                        try:
+                            nearby[id(g)] = ocr_row(doc[day_page.page], g.row,
+                                                    ocr_fn) or None
+                        except Exception:
+                            nearby[id(g)] = None
+                envelope_reports = envelope_report(
+                    draft_glyphs, nearby, mode=envelope_mode())
             if ocr_lines:
                 ocr_path = out_dir / claim(root / "ocr" / f"{d:%Y}" / f"{d:%m}" / f"{d}.txt")
                 ocr_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1447,10 +1486,11 @@ def process(
                 cp = out_dir / claim(root / "ics" / f"{d}-cancel-{route}.ics")
                 cp.write_text(build_cancel_ics(route_events, day_state["sequence"]))
                 cancellation_ics_paths.append(cp)
-            # Envelope glyph: OCR that hour's block into an email DRAFT
-            # (IMAP APPEND, off unless BPS_IMAP_* configured, never sent).
+            # Envelope glyph: REPORT-ONLY by default (Sean 2026-12-24,
+            # not activated). Draft APPEND only in BPS_ENVELOPE_MODE=
+            # draft with BPS_IMAP_* configured; never sent either way.
             email_drafts_appended = 0
-            if draft_glyphs:
+            if draft_glyphs and envelope_mode() == "draft":
                 cfg = imap_config if imap_config is not None else ImapConfig.from_env()
                 if cfg.enabled:
                     page = doc[day_page.page]
@@ -1528,6 +1568,9 @@ def process(
                     ocr_lines=ocr_lines,
                     notes_markdown=notes_md,
                     notes_html=notes_html,
+                    envelope_reports=envelope_reports,
+                    checkbox_reports=checkbox_reports,
+                    email_addresses=email_addresses,
                     glyph_actions=glyph_records,
                     timed_ics_paths=timed_ics_paths,
                     timed_ics_routes=timed_ics_routes,
@@ -1567,6 +1610,9 @@ def process(
                     "sequence": day_state["sequence"],
                     "pages": [p + 1 for p in page_numbers],
                     "ocr_lines": ocr_lines,
+                    "envelope_reports": envelope_reports,
+                    "checkbox_reports": checkbox_reports,
+                    "email_addresses": email_addresses,
                     "glyph_actions": glyph_records,
                     "tasks": tasks,
                     "reflect_sections": reflect_secs,
@@ -1814,6 +1860,9 @@ def _write_manifest(out_dir: Path, result: RunResult) -> None:
                 "skipped_erasure": d.skipped_erasure,
                 "conflict": d.conflict,
                 "ocr_lines": d.ocr_lines,
+                "envelope_reports": d.envelope_reports,
+                "checkbox_reports": d.checkbox_reports,
+                "email_addresses": d.email_addresses,
                 "glyph_actions": d.glyph_actions,
                 "tasks": d.tasks,
                 "reflect_sections": d.reflect_sections,

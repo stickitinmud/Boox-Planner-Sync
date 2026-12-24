@@ -119,6 +119,15 @@ email path come first.
 - **Generic config.** Nothing personal is hardcoded; all settings come
   from environment variables. Secrets never enter the repo.
 
+Email bodies are standard multipart/alternative: the text/plain
+part carries notes as Markdown, the text/html part carries the same
+structure with nested lists rendered as HTML -- same content, no
+duplication, the mail client picks one part. A report-only
+recognition section (email-glyph sightings, per-checkbox
+evaluation, recognized email addresses with fuzzy-corrected
+domains, two-line addresses joined) appears in both parts;
+recognized addresses are never sent to.
+
 ## Margin-glyph OCR
 
 Position is time, glyph is action, handwriting is content. Draw a
@@ -128,8 +137,8 @@ glyph in the margin strip left of a time label:
 |---|---|---|---|
 | plus `+` | narrow-tall stroke crossing a wide-short stroke | `ocr-create` | that hour's block is cropped (300 dpi) and OCR'd **only when OCR is enabled and an engine is installed**; rows without the glyph are never OCR'd |
 | minus `-` | one wide-short stroke | `attach-existing` | timed attach-intent ICS (`-attach.ics`, `X-PLANNER-INTENT:attach-existing`) for the existing meeting at that hour; calendar lookup itself is a stub, no Outlook yet |
-| bracket `[` | opening bracket drawn in the margin left of the schedule: tall vertical stroke spanning the hours, optional short horizontal caps top/bottom pointing right, toward the writing | `block-time` | timed ICS event blocking start-end hours (long brackets quarter-hour snapped; endpoints may extrapolate past the printed labels, 7:30 AM-10:00 PM on the 8 AM-8 PM dailycal), alongside the all-day event; bracketed writing is OCR'd best-effort when OCR is enabled (first line = title, rest = description); with OCR off or on failure the title stays generic |
-| envelope | rectangle with a descending triangle flap | `email-draft` (TODO: does nothing unless IMAP configured) | that hour's block is OCR'd into an email draft via IMAP APPEND to Drafts (off unless `BPS_IMAP_*` set, never auto-sent; future hour noted in the draft for review; scheduled send is **TODO, not implemented**) |
+| bracket `[` | opening bracket drawn in the margin left of the schedule: tall vertical stroke spanning the hours, optional short horizontal caps top/bottom pointing right, toward the writing | `block-time` | timed ICS event blocking start-end hours (long-bracket endpoints measured geometrically, then rounded to half-hour increments by default -- `BPS_BRACKET_INCREMENT_MINUTES`, no quarter hours; rounding the measured time is not snapping to printed grid lines; endpoints may extrapolate past the printed labels, 7:30 AM-10:00 PM on the 8 AM-8 PM dailycal), alongside the all-day event; bracketed writing is OCR'd best-effort when OCR is enabled (first line = title, rest = description); with OCR off or on failure the title stays generic |
+| envelope (email glyph) | rectangle with a descending triangle flap | `email-draft`, **report-only by default** | recognition is reported in the poll manifest/state and email body (zone, hour, position, nearby OCR text, what it would trigger) and nothing is triggered; IMAP draft APPEND happens only with `BPS_ENVELOPE_MODE=draft` plus `BPS_IMAP_*` set, never auto-sent; scheduled send is **TODO, not implemented**. A tick/X inside a printed Top Priorities checkbox is never an envelope |
 | triangle `△` | point-up triangle: two diagonals + base, a chevron over a base, or one closed stroke | `flag-followup` (TODO: does nothing yet) | record-only: noted in the manifest/state as a follow-up flag for that hour |
 | square `□` | one compact, roughly square stroke | `none` (TODO: does nothing yet) | recognised, no action |
 
@@ -666,7 +675,9 @@ silently dated by sync date.
 
 ### Checklist running list (staged, TODO - not live yet)
 
-Square-checkbox tasks from Top Priorities and the to-do PDF, synced
+Square-checkbox tasks from Top Priorities (printed boxes and
+hand-drawn boxes in that zone; each box reports source and mark
+type x/tick in the recognition report) and the to-do PDF, synced
 to CalDAV/Google Tasks with a plain-text mirror, per
 `docs/checklist-functional-spec.md`. Implemented behind
 `BPS_CHECKLIST=off` (default); not yet verified end to end on live

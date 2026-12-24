@@ -1,7 +1,11 @@
 """Square-checkbox task classification.
 
-Only printed/rendered squares in checklist zones count. Corner
-brackets and hand-drawn margin squares are never checkboxes.
+Printed/rendered squares in checklist zones count, and (Sean,
+2026-12-24) hand-drawn square boxes inside the Top Priorities
+zone count too -- he drew his own boxes beside the printed ones
+and wants both evaluated. Corner brackets and margin squares are
+never checkboxes. Every box reports its source (printed /
+hand-drawn) and, when distinguishable, its mark type (x / tick).
 
 Tick test: ink *length* inside the box (padded), not mere rect
 intersection, so a writing stroke merely crossing the box does not
@@ -75,11 +79,14 @@ class ChecklistSlot:
     row: pymupdf.Rect
     priority: pymupdf.Rect | None = None
     done_date: pymupdf.Rect | None = None
+    box_source: str = "printed"  # printed | hand-drawn
 
     @property
     def task_uid(self) -> str:
         p = self.provenance
         if self.source == "planner-top-priorities":
+            if self.box_source == "hand-drawn":
+                return f"planner-task-{p['date']}-tph{p['slot']}@boox-planner-sync"
             return f"planner-task-{p['date']}-tp{p['slot']}@boox-planner-sync"
         if self.source == "todo-pdf":
             return f"todo-task-{p['file_stem']}-p{p['page']}-r{p['row']}@boox-planner-sync"
@@ -134,12 +141,187 @@ def classify_done(checkbox, stroke_rects, min_ink: float = 4.0,
     return "open"
 
 
-def planner_slots(day: date, page, page_number: int, zones) -> list[ChecklistSlot]:
-    return [ChecklistSlot(
+def _xy(pt):
+    return (pt.x, pt.y) if hasattr(pt, "x") else (float(pt[0]), float(pt[1]))
+
+
+def _is_frame_stroke(rect, box) -> bool:
+    """Stroke forming (part of) a hand-drawn box outline."""
+    if abs(rect.x0 - box.x0) <= 0.6 and abs(rect.y0 - box.y0) <= 0.6 \
+            and abs(rect.x1 - box.x1) <= 0.6 and abs(rect.y1 - box.y1) <= 0.6:
+        return True  # one-stroke outline: bounds are the box
+    # Frame edge: thin stroke hugging one side of the box.
+    thin = min(rect.width, rect.height) <= 3.5
+    if not thin:
+        return False
+    near_x = abs(rect.x0 - box.x0) <= 3 or abs(rect.x1 - box.x1) <= 3
+    near_y = abs(rect.y0 - box.y0) <= 3 or abs(rect.y1 - box.y1) <= 3
+    spans_x = rect.width >= 0.7 * box.width
+    spans_y = rect.height >= 0.7 * box.height
+    return (near_y and spans_x) or (near_x and spans_y)
+
+
+def detect_hand_drawn_boxes(rects, polylines, zone_rect, printed=()):
+    """Hand-drawn square boxes inside *zone_rect* (Top Priorities).
+
+    One-stroke outlines (square-ish rect, vertices tracing the
+    perimeter when available) and 2-4 stroke frames. Printed
+    checkbox positions are excluded -- ink there is a mark, not a
+    box. Returns box rects sorted by y then x.
+    """
+    if zone_rect is None:
+        return []
+
+    def in_zone(r):
+        cx, cy = (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2
+        return zone_rect.x0 <= cx <= zone_rect.x1 and zone_rect.y0 <= cy <= zone_rect.y1
+
+    def near_printed(r):
+        return any(abs(r.x0 - b.x0) <= 4 and abs(r.y0 - b.y0) <= 4 for b in printed)
+
+    def squareish(r):
+        return (7 <= r.width <= 24 and 7 <= r.height <= 24
+                and 0.6 <= r.width / max(r.height, 0.5) <= 1.67)
+
+    def perimeter(points, r):
+        if not points or len(points) < 4:
+            return True  # rect-only ink: square bounds are the evidence
+        pts = [_xy(p) for p in points]
+        corners = [(r.x0, r.y0), (r.x1, r.y0), (r.x0, r.y1), (r.x1, r.y1)]
+        hit = sum(1 for cx, cy in corners
+                  if any(abs(x - cx) <= 4 and abs(y - cy) <= 4 for x, y in pts))
+        interior = sum(1 for x, y in pts
+                       if r.x0 + 0.3 * r.width < x < r.x1 - 0.3 * r.width
+                       and r.y0 + 0.3 * r.height < y < r.y1 - 0.3 * r.height)
+        return hit >= 3 and interior <= max(2, 0.15 * len(pts))
+
+    boxes: list[pymupdf.Rect] = []
+    used: set[int] = set()
+    for i, r in enumerate(rects):
+        if not in_zone(r) or not squareish(r) or near_printed(r):
+            continue
+        line = polylines[i] if polylines and i < len(polylines) else None
+        if perimeter(line, r):
+            boxes.append(pymupdf.Rect(r))
+            used.add(i)
+    # Multi-stroke frames: thin edges whose union is a square.
+    edges = [i for i, r in enumerate(rects)
+             if i not in used and in_zone(r) and min(r.width, r.height) <= 3.5
+             and 7 <= max(r.width, r.height) <= 24]
+    import itertools
+    for size in (4, 3, 2):
+        for combo in itertools.combinations(edges, size):
+            if any(i in used for i in combo):
+                continue
+            union = pymupdf.Rect(rects[combo[0]])
+            for i in combo[1:]:
+                union |= rects[i]
+            if not squareish(union) or near_printed(union):
+                continue
+            if all(_is_frame_stroke(rects[i], union) for i in combo):
+                sides = {("top" if abs(rects[i].y0 - union.y0) <= 3 else
+                          "bottom" if abs(rects[i].y1 - union.y1) <= 3 else
+                          "left" if abs(rects[i].x0 - union.x0) <= 3 else "right")
+                         for i in combo}
+                if len(sides) >= min(size, 3):
+                    boxes.append(union)
+                    used.update(combo)
+    deduped = []
+    for box in sorted(boxes, key=lambda r: (r.y0, r.x0)):
+        if not any(abs(box.x0 - d.x0) <= 4 and abs(box.y0 - d.y0) <= 4
+                   for d in deduped):
+            deduped.append(box)
+    return deduped
+
+
+def classify_mark(checkbox, stroke_rects, polylines=None) -> str:
+    """Mark inside a box: x | tick | filled | mark | none."""
+    inner = [(r, (polylines[i] if polylines and i < len(polylines) else None))
+             for i, r in enumerate(stroke_rects)
+             if not (r & checkbox).is_empty
+             and not _is_frame_stroke(r, checkbox)]
+    if not inner:
+        return "none"
+    diagonals = []
+    for r, line in inner:
+        if r.width >= 0.45 * checkbox.width and r.height >= 0.45 * checkbox.height:
+            if line and len(line) >= 2:
+                (x0, y0), (x1, y1) = _xy(line[0]), _xy(line[-1])
+                if abs(x1 - x0) >= 3 and abs(y1 - y0) >= 3:
+                    diagonals.append(1 if (x1 - x0) * (y1 - y0) > 0 else -1)
+            else:
+                diagonals.append(0)  # rect-only diagonal-sized stroke
+    if len(diagonals) >= 2 and (0 in diagonals or len(set(diagonals)) == 2):
+        return "x"
+    for r, line in inner:
+        if line and len(line) >= 3:
+            pts = [_xy(p) for p in line]
+            # Tick: down then up, ending higher than the valley.
+            valley = min(range(len(pts)), key=lambda k: -pts[k][1])
+            if 0 < valley < len(pts) - 1 and pts[-1][1] < pts[valley][1] - 2 \
+                    and pts[valley][1] > pts[0][1] + 1:
+                return "tick"
+    if len(inner) == 1 and inner[0][0].width >= 0.5 * checkbox.width:
+        return "tick"
+    return "mark"
+
+
+def planner_slots(day: date, page, page_number: int, zones,
+                  rects=None, polylines=None) -> list[ChecklistSlot]:
+    slots = [ChecklistSlot(
         source="planner-top-priorities",
         provenance={"date": day.isoformat(), "page": page_number,
-                    "kind": "day", "slot": t.index, "undated": False},
+                    "kind": "day", "slot": t.index, "undated": False,
+                    "box_source": "printed"},
         checkbox=t.checkbox_rect, row=t.row_rect) for t in zones.tasks]
+    if rects:
+        zone = next((z.rect for z in zones.zones
+                     if z.name == "top-priorities"), None)
+        printed = [t.checkbox_rect for t in zones.tasks]
+        # Hand-drawn boxes may sit below the printed list; widen the
+        # search band a little under the zone when tasks exist.
+        search = zone
+        if zone is not None and zones.tasks:
+            spacing = zones.tasks[-1].row_rect.height
+            search = pymupdf.Rect(zone.x0, zone.y0, zone.x1,
+                                  zone.y1 + 3 * spacing)
+        boxes = detect_hand_drawn_boxes(rects, polylines, search, printed)
+        for n, box in enumerate(boxes, start=1):
+            cy = (box.y0 + box.y1) / 2
+            band = max(box.height, 14.0)
+            slots.append(ChecklistSlot(
+                source="planner-top-priorities",
+                provenance={"date": day.isoformat(), "page": page_number,
+                            "kind": "day", "slot": n, "undated": False,
+                            "box_source": "hand-drawn"},
+                checkbox=box,
+                row=pymupdf.Rect(box.x0, cy - band / 2,
+                                 (zone.x1 if zone else page.rect.x1) - 4,
+                                 cy + band / 2),
+                box_source="hand-drawn"))
+    return slots
+
+
+def checkbox_report(slots, states, stroke_rects, polylines=None) -> list[dict]:
+    """Per-box evaluation report: source, state, mark type."""
+    report = []
+    for slot in slots:
+        st = states.get(slot.task_uid, "empty")
+        if st == "empty" and slot.box_source == "printed":
+            continue  # untouched printed slot: nothing to evaluate
+        idx = [i for i, r in enumerate(stroke_rects)
+               if not (r & slot.row).is_empty]
+        mark = classify_mark(
+            slot.checkbox, [stroke_rects[i] for i in idx],
+            [polylines[i] for i in idx] if polylines else None)
+        report.append({
+            "slot": slot.provenance.get("slot"),
+            "box_source": slot.box_source,
+            "state": st,
+            "mark": mark,
+            "task_uid": slot.task_uid,
+        })
+    return report
 
 
 def todo_slots(page, page_number: int, file_stem: str) -> list[ChecklistSlot]:
@@ -176,6 +358,15 @@ def classify_slots(slots, stroke_rects, box_margin=0.15, min_ink=4.0,
     result = {}
     for slot in slots:
         idx = [i for i, r in enumerate(stroke_rects) if not (r & slot.row).is_empty]
+        if slot.box_source == "hand-drawn":
+            # The box outline itself is not a mark / row content.
+            idx = [i for i in idx
+                   if not _is_frame_stroke(stroke_rects[i], slot.checkbox)]
+            # A hand-drawn box with writing beside it is an open
+            # task even before any mark: never "empty".
+            if not idx:
+                result[slot.task_uid] = "open"
+                continue
         if not idx:
             result[slot.task_uid] = "empty"
             continue

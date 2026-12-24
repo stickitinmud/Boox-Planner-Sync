@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Half-hour brackets, report-only email glyph, hand-drawn
+  checkboxes, address OCR.** Bracket endpoints round to 30-minute
+  increments by default (`BPS_BRACKET_INCREMENT_MINUTES`; rounding
+  the measured time, not snapping to printed grid lines). Envelope
+  glyph recognition is report-only by default
+  (`BPS_ENVELOPE_MODE=report|draft|off`): sightings with zone/hour/
+  position/nearby text/would-trigger appear in manifest, state and
+  email body; checkbox ticks never read as envelopes. Hand-drawn
+  square boxes in Top Priorities are detected alongside printed
+  boxes, each reporting source and mark type (x/tick). Email
+  addresses in OCR text are recognized report-only, two-line wraps
+  joined, domain fuzzy-corrected (gmail.cam -> gmail.com). Email
+  multipart/alternative parts carry the same structure (Markdown
+  plain, nested-list HTML), no duplication.
+
 - **Notes-section OCR in email body.** Ink under Top Priorities /
   right of the hourly schedule is OCR'd line by line and rendered as
   Markdown (text part) + HTML (alternative part) in the email body:

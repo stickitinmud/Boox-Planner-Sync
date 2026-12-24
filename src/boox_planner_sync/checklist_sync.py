@@ -18,8 +18,8 @@ from pathlib import Path
 
 import pymupdf
 
-from .checklist import (ChecklistConfig, classify_slots, is_own_annotation,
-                        planner_slots, todo_slots)
+from .checklist import (ChecklistConfig, checkbox_report, classify_slots,
+                        is_own_annotation, planner_slots, todo_slots)
 from .glyphs import stroke_polylines, stroke_rects
 from .ocr import ocr_rect
 from .pagemap import derive_page_map
@@ -63,18 +63,23 @@ def read_planner_checklist(doc, config: ChecklistConfig, ocr_fn=None,
             continue
         page = doc[info.page]
         zones = derive_zones(page, "day")
-        slots = planner_slots(info.date, page, info.page + 1, zones)
+        rects, lines = _page_ink(page)
+        slots = planner_slots(info.date, page, info.page + 1, zones,
+                              rects=rects, polylines=lines)
         if not slots:
             continue
-        rects, lines = _page_ink(page)
         states = classify_slots(slots, rects, config.box_margin,
                                 config.done_min_ink, lines)
+        marks = {r["task_uid"]: r["mark"]
+                 for r in checkbox_report(slots, states, rects, lines)}
         for slot in slots:
             st = states[slot.task_uid]
             if st == "empty":
                 continue
             text = ocr_rect(page, slot.row, ocr_fn) if st != "ambiguous" else None
-            observations.append({"slot": slot, "state": st, "ocr_text": text})
+            observations.append({"slot": slot, "state": st, "ocr_text": text,
+                                 "box_source": slot.box_source,
+                                 "mark": marks.get(slot.task_uid)})
     return observations
 
 

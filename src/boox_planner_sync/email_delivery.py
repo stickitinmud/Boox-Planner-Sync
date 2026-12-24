@@ -323,6 +323,41 @@ def _timed_ics_for_email(
     return text.encode()
 
 
+def recognition_report_lines(day) -> list[str]:
+    """Report-only recognition section for the email body.
+
+    Email glyph sightings (not triggered), per-checkbox evaluation
+    (printed/hand-drawn, mark type), recognized email addresses
+    (never sent to). Empty when nothing was recognized.
+    """
+    lines: list[str] = []
+    for rec in getattr(day, "envelope_reports", []) or []:
+        lines.append(
+            f"- Email glyph seen: zone={rec.get('zone')} "
+            f"hour={rec.get('hour')} position={rec.get('position')} "
+            f"nearby={rec.get('nearby_text')!r}; would trigger: "
+            f"{rec.get('would_trigger')}; mode={rec.get('mode')} "
+            f"(report-only, not triggered)"
+            if not rec.get("triggered") else
+            f"- Email glyph seen: zone={rec.get('zone')} "
+            f"hour={rec.get('hour')} position={rec.get('position')} "
+            f"nearby={rec.get('nearby_text')!r}; triggered: "
+            f"{rec.get('would_trigger')}")
+    for rec in getattr(day, "checkbox_reports", []) or []:
+        lines.append(
+            f"- Checkbox slot {rec.get('slot')}: {rec.get('box_source')} "
+            f"box, state={rec.get('state')}, mark={rec.get('mark')}")
+    for rec in getattr(day, "email_addresses", []) or []:
+        lines.append(
+            f"- Email address recognized (report-only, not sent to): "
+            f"{rec.get('address')}"
+            + (f" (domain corrected from {rec.get('raw')!r})"
+               if rec.get("domain_corrected") else ""))
+    if not lines:
+        return []
+    return ["Recognition report (report-only):", *lines, ""]
+
+
 def build_message(
     config: SmtpConfig,
     day: DayResult,
@@ -356,21 +391,29 @@ def build_message(
         url = extract_url_for(config, day, extract_base_url)
     extract_name = Path(extract_path).name if extract_path else f"{d.isoformat()}.pdf"
 
-    body_lines = [
+    # Multipart sanity: text/plain carries Markdown notes; the
+    # text/html alternative carries the same content with nested
+    # lists rendered as HTML. Same structure, no duplication --
+    # standard multipart/alternative, clients pick one part.
+    body_before = [
         f"Planner pages for {d.isoformat()} ({', '.join(kinds)}). Route: {route}.",
         "",
     ]
     if day.ocr_lines:
-        body_lines += ["OCR:", *day.ocr_lines, ""]
+        body_before += ["OCR:", *day.ocr_lines, ""]
     notes_md = getattr(day, "notes_markdown", "") or ""
     notes_html = getattr(day, "notes_html", "") or ""
     include_notes = bool(notes_md) and (
         config.notes_ocr == "on"
         or (config.notes_ocr == "work" and route == "work"))
+    body_lines = list(body_before)
     if include_notes:
         body_lines += ["Notes (OCR):", "", notes_md, ""]
+    body_after: list[str] = []
+    body_after += recognition_report_lines(day)
     if url:
-        body_lines += [f"Extract: {url}", ""]
+        body_after += [f"Extract: {url}", ""]
+    body_lines += body_after
     timed_paths = _timed_paths_for_route(day, route)
     # Duplicates allowed; a date alone is not a unique identifier.
     # Attachment filename collisions in one message get
@@ -382,6 +425,7 @@ def build_message(
     attached = [f"{ics_name} (calendar invite)"]
     attached += [f"{name} (timed block invite)" for name in timed_names]
     attached.append(extract_name)
+    body_after.append("Attached: " + ", ".join(attached) + ".")
     body_lines.append("Attached: " + ", ".join(attached) + ".")
     from .provenance import as_provenance
 
@@ -395,6 +439,8 @@ def build_message(
         line = as_provenance(rec, d).line()
         if line not in provenance_lines:
             provenance_lines.append(line)
+    body_after += ["", *provenance_lines]
+    body_after.append(tag_line(uid))
     body_lines += ["", *provenance_lines]
     body_lines.append(tag_line(uid))
 
@@ -408,13 +454,15 @@ def build_message(
     if config.email_folder and not config.work_only:
         msg["X-Planner-Folder"] = config.email_folder
     msg.set_content("\n".join(body_lines) + "\n")
-    if include_notes and notes_html:
+    if (include_notes and notes_html) or recognition_report_lines(day):
         import html as _html
-        plain = "\n".join(body_lines)
-        msg.add_alternative(
-            "<html><body><pre>" + _html.escape(plain.split("Notes (OCR):")[0])
-            + "</pre><h3>Notes (OCR)</h3>" + notes_html + "</body></html>",
-            subtype="html")
+        html_body = "<html><body><pre>" + _html.escape(
+            "\n".join(body_before)) + "</pre>"
+        if include_notes and notes_html:
+            html_body += "<h3>Notes (OCR)</h3>" + notes_html
+        html_body += "<pre>" + _html.escape(
+            "\n".join(body_after)) + "</pre></body></html>"
+        msg.add_alternative(html_body, subtype="html")
 
     ics_text = build_ics(
         d,
@@ -636,6 +684,9 @@ def _pending_record(day: DayResult, extract_base_url=None, route="personal", con
         "ocr_lines": list(day.ocr_lines),
         "notes_markdown": getattr(day, "notes_markdown", "") or "",
         "notes_html": getattr(day, "notes_html", "") or "",
+        "envelope_reports": list(getattr(day, "envelope_reports", []) or []),
+        "checkbox_reports": list(getattr(day, "checkbox_reports", []) or []),
+        "email_addresses": list(getattr(day, "email_addresses", []) or []),
         "extract_path": str(day.extract_path) if day.extract_path else None,
         "extract_base_url": extract_base_url,
         "provenance": day.provenance or {},
@@ -674,6 +725,9 @@ def _day_from_record(record: dict) -> DayResult:
         ocr_lines=record.get("ocr_lines") or [],
         notes_markdown=record.get("notes_markdown") or "",
         notes_html=record.get("notes_html") or "",
+        envelope_reports=record.get("envelope_reports") or [],
+        checkbox_reports=record.get("checkbox_reports") or [],
+        email_addresses=record.get("email_addresses") or [],
         provenance=record.get("provenance") or {},
         routes=record.get("routes") or [record.get("route", "personal")],
         work_extract_path=Path(record["work_extract_path"])

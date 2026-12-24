@@ -1,4 +1,13 @@
-"""Envelope margin glyph -> email draft (standalone, not yet wired in).
+"""Envelope (email) margin glyph: REPORT-ONLY by default.
+
+Sean, 2026-12-24: the email glyph is not activated yet. Recognition
+is reported (where seen, nearby text, what it would trigger) so he
+can evaluate it; triggering (IMAP draft APPEND) happens only with
+``BPS_ENVELOPE_MODE=draft``. ``BPS_ENVELOPE_MODE=off`` disables
+reporting too. A tick/X inside a printed Top Priorities checkbox
+must never read as an envelope: detection is margin-strip only,
+requires a wide rectangle plus descending flap, and callers pass
+printed checkbox rects as exclusions.
 
 An envelope drawn in the margin strip beside an hour row means "turn
 the handwriting on this row into an email draft". Detection is pure
@@ -165,7 +174,38 @@ def _nearest_row(rows: list[HourRow], y: float) -> HourRow | None:
     return row
 
 
-def detect_envelopes(rects: list[pymupdf.Rect], rows: list[HourRow]) -> list[Glyph]:
+def envelope_mode(env=None) -> str:
+    """report (default) | draft | off."""
+    env = os.environ if env is None else env
+    raw = (env.get("BPS_ENVELOPE_MODE") or "report").strip().lower()
+    return raw if raw in ("report", "draft", "off") else "report"
+
+
+def envelope_report(glyphs, nearby_text=None, mode: str = "report") -> list[dict]:
+    """Report records for recognized email glyphs (never triggers)."""
+    nearby_text = nearby_text or {}
+    records = []
+    for g in glyphs:
+        extent = g.extent
+        records.append({
+            "glyph": "envelope",
+            "zone": "margin",
+            "hour": g.row.display if g.row is not None else None,
+            "position": ([round(extent.x0, 1), round(extent.y0, 1),
+                          round(extent.x1, 1), round(extent.y1, 1)]
+                         if extent is not None else None),
+            "nearby_text": nearby_text.get(id(g)),
+            "would_trigger": ("email-draft: OCR this hour's block into "
+                              "an IMAP Drafts email (never auto-sent)"),
+            "mode": mode,
+            "triggered": mode == "draft",
+            "report_only": mode != "draft",
+        })
+    return records
+
+
+def detect_envelopes(rects: list[pymupdf.Rect], rows: list[HourRow],
+                     exclude_rects=()) -> list[Glyph]:
     """Envelope glyphs in the margin strip, assigned to hour rows.
 
     Same conventions as :func:`.glyphs.detect_glyphs`: strokes right
@@ -182,7 +222,10 @@ def detect_envelopes(rects: list[pymupdf.Rect], rows: list[HourRow]) -> list[Gly
     eligible = [
         i
         for i, r in enumerate(rects)
-        if r.x1 <= margin_x + 2 and r.width <= 38 and r.height <= 28 and max(r.width, r.height) >= 5
+        if r.x1 <= margin_x + 2 and r.width <= 38 and r.height <= 28
+        and max(r.width, r.height) >= 5
+        # Checkbox ticks/X marks are never envelope parts.
+        and not any(r.intersects(x) for x in exclude_rects)
     ]
     centers = {
         i: ((rects[i].x0 + rects[i].x1) / 2, (rects[i].y0 + rects[i].y1) / 2) for i in eligible
@@ -231,11 +274,13 @@ def detect_envelopes(rects: list[pymupdf.Rect], rows: list[HourRow]) -> list[Gly
     return envelopes
 
 
-def page_envelopes(page: pymupdf.Page, rows: list[HourRow] | None = None) -> list[Glyph]:
+def page_envelopes(page: pymupdf.Page, rows: list[HourRow] | None = None,
+                   exclude_rects=()) -> list[Glyph]:
     """Envelope glyphs on *page* from its ink annotations."""
     if rows is None:
         rows = parse_time_labels(page)
-    return detect_envelopes(stroke_rects(page), rows)
+    return detect_envelopes(stroke_rects(page), rows,
+                            exclude_rects=exclude_rects)
 
 
 # -- draft building ----------------------------------------------------------

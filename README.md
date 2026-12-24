@@ -58,7 +58,14 @@ bullets, numbered lists, underlined headings and indent outline
 levels (`BPS_NOTES_OCR=work` default, `on`, or `off`; not yet tuned
 on real handwriting). The GUI checklist mismatch card is hidden
 unless `BPS_CHECKLIST=on` or toggled on; confident fuzzy matches
-auto-merge, only ambiguous items need a decision. The work-route
+auto-merge, only ambiguous items need a decision. Each mismatch
+shows its provenance (planner date, section, slot, page), an
+ink-crop thumbnail captured at read time, and a link to the
+day's extract PDF when the local copy is still on the poller
+box (served by date from the local out dir only; old entries
+backfill provenance from the task record/task UID, page unknown
+for those). Buttons read "Keep OCR text: X" vs "This is
+existing Google task: Y" vs Dismiss. The work-route
 email also carries a distinct Top Priorities checklist section
 (`BPS_CHECKLIST_EMAIL=work` default, `on` for every route, `off`
 disables): one line per printed/hand-drawn checkbox with its

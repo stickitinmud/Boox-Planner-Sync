@@ -11,6 +11,7 @@ without delivery) unless backfill explicitly allowed; per-poll cap.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import re
 import tempfile
@@ -24,7 +25,7 @@ from .checklist import (ChecklistConfig, apply_leading_glyph,
                         leading_plus_or_t, normalize_task_title,
                         planner_slots, plus_on_checkbox, todo_slots)
 from .glyphs import stroke_polylines, stroke_rects
-from .ocr import ocr_ink_rect_result
+from .ocr import ocr_ink_rect_result, render_ink_png
 from .pagemap import derive_page_map
 from .tasklist import donelog_line, fuzzy_title_match, render_mirror, task_record
 from .zones import derive_zones
@@ -52,6 +53,52 @@ def checklist_state(state) -> dict:
         "tasks": {}, "mismatches": [], "carryover": {},
         "baseline_adopted": False, "donelogged": [], "google_order": [],
     })
+
+
+def slot_provenance(slot) -> dict:
+    """Human provenance for a checklist slot: where the ink is.
+
+    Threaded into mismatch records so the GUI card can show the
+    original (planner date, page, section, slot) instead of a
+    bare OCR string Sean cannot place (2026-12-24: "Let's ."
+    score 0.364, no idea which page it came from)."""
+    prov = dict(getattr(slot, "provenance", None) or {})
+    section = {
+        "planner-top-priorities": "Top Priorities",
+        "todo-pdf": "To-do PDF",
+    }.get(getattr(slot, "source", None), getattr(slot, "source", None))
+    return {
+        "date": prov.get("date"),
+        "page": prov.get("page"),
+        "slot": prov.get("slot", prov.get("row")),
+        "section": section,
+        "source": getattr(slot, "source", None),
+        "box_source": prov.get("box_source")
+        or getattr(slot, "box_source", None),
+        "file_stem": prov.get("file_stem"),
+    }
+
+
+# Mismatch thumbnails live in state.json; cap them hard so a
+# queue of undecided items cannot bloat state.
+_THUMB_MAX_BYTES = 60_000
+
+
+def _ink_thumbnail_b64(page, rect) -> str | None:
+    """Small ink-only PNG of the slot row, base64, or None.
+
+    Captured at read time because the staging planner PDF is
+    overwritten next poll and the extract is flattened -- this
+    crop is the only durable picture of the original ink."""
+    try:
+        png = render_ink_png(page, rect, dpi=150)
+        if len(png) > _THUMB_MAX_BYTES:
+            png = render_ink_png(page, rect, dpi=100)
+        if not png or len(png) > _THUMB_MAX_BYTES:
+            return None
+        return base64.b64encode(png).decode("ascii")
+    except Exception:
+        return None
 
 
 def _page_ink(page):
@@ -111,6 +158,10 @@ def read_planner_checklist(doc, config: ChecklistConfig, ocr_fn=None,
                                  "ocr_weakest_token": (res.weakest_token
                                                        if res else None),
                                  "leading": leading,
+                                 "provenance": slot_provenance(slot),
+                                 "ink_thumbnail_b64": (
+                                     _ink_thumbnail_b64(page, slot.row)
+                                     if (text or "").strip() else None),
                                  "mark": marks.get(slot.task_uid)})
     return observations
 
@@ -126,11 +177,15 @@ def read_todo_checklist(doc, file_stem: str, config, ocr_fn=None) -> list[dict]:
             st = states[slot.task_uid]
             if st == "empty":
                 continue
-            observations.append({"slot": slot, "state": st,
-                                 "ocr_text": (lambda r: r.text if r else None)(
-                                     ocr_ink_rect_result(
-                                         page, slot.row, ocr_fn,
-                                         exclude=slot.checkbox))})
+            res = ocr_ink_rect_result(page, slot.row, ocr_fn,
+                                      exclude=slot.checkbox)
+            observations.append({
+                "slot": slot, "state": st,
+                "ocr_text": res.text if res else None,
+                "provenance": slot_provenance(slot),
+                "ink_thumbnail_b64": (
+                    _ink_thumbnail_b64(page, slot.row)
+                    if res and (res.text or "").strip() else None)})
     return observations
 
 
@@ -195,12 +250,26 @@ def apply_observations(state, observations, config, google_titles=(),
                                                 config.fuzzy_threshold)
                 if cand:
                     title, source = cand, "google-fuzzy"
-                elif score > 0:
+                elif score > 0 and mismatch_key(uid, ocr_text) not in {
+                        d.get("key")
+                        for d in cs.get("dismissed_mismatches") or []
+                        if isinstance(d, dict)} and not any(
+                        isinstance(m, dict)
+                        and m.get("task_uid") == uid
+                        for m in cs.get("mismatches") or []):
+                    # Not dismissed/resolved before (persisted
+                    # dismissal key) and not already queued.
                     cs["mismatches"].append({
                         "task_uid": uid, "ocr_text": ocr_text,
                         "best_score": round(score, 3),
                         "candidates": list(google_titles)[:10],
-                        "reason": "below-threshold-or-ambiguous", "at": now})
+                        "reason": "below-threshold-or-ambiguous", "at": now,
+                        # Where the ink is, so the GUI decision is
+                        # informed (date/page/section/slot + crop).
+                        "provenance": obs.get("provenance")
+                        or slot_provenance(slot),
+                        "ink_thumbnail_b64":
+                            obs.get("ink_thumbnail_b64")})
                     summary["mismatches"] += 1
             if not (title or "").strip():
                 # No OCR text = no task. Generic "Planner task
@@ -418,21 +487,61 @@ def write_mirrors(state, config, dav_client, work_dir: Path) -> dict:
     return result
 
 
+def mismatch_key(task_uid: str, ocr_text) -> str:
+    """Dismissal identity: same slot + same OCR reading.
+
+    Keyed on both so a dismissed item does not reappear next
+    poll, but a materially different reading of the same slot
+    can queue again."""
+    return f"{task_uid}|{normalize_task_title(ocr_text)}"
+
+
 def resolve_mismatch(state, task_uid: str, choice: str) -> bool:
     """GUI decision: prioritize-server|prioritize-google|per-item title.
-    choice is 'server', 'google:<title>', or 'dismiss'."""
-    cs = checklist_state(state)
-    task = cs["tasks"].get(task_uid)
-    if task is None:
-        return False
-    if choice.startswith("google:"):
-        task["title"] = choice[len("google:"):]
-        task["title_source"] = "google-fuzzy"
-    cs["mismatches"] = [m for m in cs["mismatches"]
-                        if m.get("task_uid") != task_uid]
-    cs.setdefault("decisions", []).append(
-        {"task_uid": task_uid, "choice": choice, "at": _now()})
-    return True
+    choice is 'server', 'google:<title>', or 'dismiss'.
+
+    Searches the top-level checklist and every per-planner scope:
+    the GUI aggregates mismatches across scopes, so resolving
+    only top-level left multi-planner items undecidable --
+    Sean pressed Dismiss on the Jan 13 item and nothing
+    happened, no feedback (2026-12-24). A mismatch whose task
+    record is gone still resolves (dismissal must always work).
+    The decision persists as a dismissal key (uid + OCR text)
+    so the same reading never re-queues next poll."""
+    root = getattr(state, "_root", None) or state.data
+    scopes = [state.data]
+    planners = root.get("planners")
+    if isinstance(planners, dict):
+        scopes += [s for s in planners.values() if isinstance(s, dict)]
+    for scope in scopes:
+        cs = scope.get("checklist")
+        if not isinstance(cs, dict):
+            continue
+        task = (cs.get("tasks") or {}).get(task_uid)
+        entries = [m for m in cs.get("mismatches") or []
+                   if isinstance(m, dict)
+                   and m.get("task_uid") == task_uid]
+        if task is None and not entries:
+            continue
+        if task is not None and choice.startswith("google:"):
+            task["title"] = choice[len("google:"):]
+            task["title_source"] = "google-fuzzy"
+        cs["mismatches"] = [m for m in cs.get("mismatches") or []
+                            if not (isinstance(m, dict)
+                                    and m.get("task_uid") == task_uid)]
+        dismissed = cs.setdefault("dismissed_mismatches", [])
+        known = {d.get("key") for d in dismissed if isinstance(d, dict)}
+        texts = [m.get("ocr_text") for m in entries] or [
+            (task or {}).get("ocr_text") or (task or {}).get("title")]
+        for text in texts:
+            key = mismatch_key(task_uid, text)
+            if key not in known:
+                dismissed.append({"key": key, "choice": choice,
+                                  "at": _now()})
+        cs.setdefault("decisions", []).append(
+            {"task_uid": task_uid, "choice": choice, "at": _now()})
+        return True
+    return False
 
 
 def saturday_clearing(state, google_client=None, now=None) -> dict:

@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+- **GUI checklist mismatch card shows the original.** A
+  mismatch was a bare OCR string + score ("Let's ." 0.364,
+  Jan 13 page, 2026-12-24) with confusing "Use Google: this
+  is a task" buttons and no way to see the ink. Mismatch
+  records now carry provenance (planner date, page, section,
+  slot, box source) threaded from the slot at read time plus
+  a capped ink-crop thumbnail captured then (staging planner
+  is overwritten next poll, extracts are flattened). The card
+  shows provenance, the crop, and an extract-PDF button when
+  the local copy is still in `state/work/out/.../extracts/`
+  (served by validated date only, resolved path must stay in
+  the out root, token header required; extracts are an outbox
+  so absence is normal and labelled). Old entries backfill
+  provenance from the task record, then the task UID
+  (date+slot; page honestly unknown). Buttons relabelled
+  "Keep OCR text: X" / "This is existing Google task: Y" /
+  Dismiss. Headline is date-first with bare score
+  ("2027-01-13 slot 4 - OCR: Let's . - 0.364 below
+  threshold"), no "best score" label. Dismiss actually works
+  now: resolving searches per-planner scopes (the card
+  aggregated them; resolve only checked top-level, so Sean's
+  Dismiss silently did nothing), works even if the task
+  record is gone, persists a dismissal key (uid + OCR text)
+  so the same reading never re-queues next poll, and the UI
+  removes the card visibly with feedback (failure shown, not
+  swallowed).
+
 - **Notes OCR: tall handwriting line segmentation.** Large
   cursive spanning ~2 ruled lines (Jan 16 notes, 2026-12-24
   evening: line 1 read, line 2 garbled, following lines mostly

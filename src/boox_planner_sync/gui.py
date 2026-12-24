@@ -86,6 +86,67 @@ ERROR_LINE_RE = re.compile(
 )
 
 
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+# planner-task-2027-01-13-tp3@boox-planner-sync (tph = hand-drawn)
+_UID_PROV_RE = re.compile(
+    r"^planner-task-(\d{4}-\d{2}-\d{2})-tp(h?)(\d+)@")
+
+
+def _mismatch_provenance(mismatch: dict, task: dict | None) -> dict:
+    """Where the ink behind a mismatch is.
+
+    New records carry provenance from read time. Old records
+    backfill from the task record (provenance + source stored
+    at creation), then from the task_uid itself (date + slot
+    are encoded in it); page stays honestly unknown then --
+    it was never recorded for those entries."""
+    prov = dict(mismatch.get("provenance") or {})
+    if not prov.get("date") and task:
+        task_prov = task.get("provenance") or {}
+        prov = {
+            "date": task_prov.get("date"),
+            "page": task_prov.get("page"),
+            "slot": task_prov.get("slot", task_prov.get("row")),
+            "section": {
+                "planner-top-priorities": "Top Priorities",
+                "todo-pdf": "To-do PDF",
+            }.get(task.get("source"), task.get("source")),
+            "source": task.get("source"),
+            "box_source": task_prov.get("box_source"),
+            "file_stem": task_prov.get("file_stem"),
+        }
+    if not prov.get("date"):
+        match = _UID_PROV_RE.match(str(mismatch.get("task_uid") or ""))
+        if match:
+            prov = {"date": match.group(1), "page": None,
+                    "slot": int(match.group(3)),
+                    "section": "Top Priorities",
+                    "source": "planner-top-priorities",
+                    "box_source": "hand-drawn" if match.group(2)
+                    else "printed",
+                    "file_stem": None}
+    # Allowlist + types: state is local, but never echo junk.
+    def _int_or_none(value):
+        return value if isinstance(value, int) \
+            and not isinstance(value, bool) else None
+
+    date = prov.get("date")
+    return {
+        "date": date if isinstance(date, str) and _DATE_RE.match(date)
+        else None,
+        "page": _int_or_none(prov.get("page")),
+        "slot": _int_or_none(prov.get("slot")),
+        "section": prov.get("section")
+        if isinstance(prov.get("section"), str) else None,
+        "source": prov.get("source")
+        if isinstance(prov.get("source"), str) else None,
+        "box_source": prov.get("box_source")
+        if isinstance(prov.get("box_source"), str) else None,
+        "file_stem": prov.get("file_stem")
+        if isinstance(prov.get("file_stem"), str) else None,
+    }
+
+
 def last_error_excerpt(text: str) -> str:
     """Log lines from the last error/failure line through the end.
 
@@ -199,17 +260,95 @@ class GuiApp:
             return True
         return bool(supplied) and hmac.compare_digest(supplied, expected)
 
+    def _extract_roots(self) -> list[Path]:
+        """Local dirs that may hold day extract PDFs.
+
+        Poller writes <work-dir>/out/[<planner-prefix>/]extracts/
+        YYYY/MM/YYYY-MM-DD.pdf with work-dir defaulting to
+        state/work next to state.json. Only these roots are ever
+        searched/served -- never a caller-supplied path."""
+        roots = [
+            self.state_path.parent / "work" / "out",
+            self.repo / "state" / "work" / "out",
+            self.repo / "out",
+        ]
+        seen: list[Path] = []
+        for root in roots:
+            resolved = root.resolve()
+            if resolved not in seen:
+                seen.append(resolved)
+        return seen
+
+    def find_extract_pdf(self, date: str | None) -> Path | None:
+        """Local extract PDF for a planner date, or None.
+
+        The date is the only input and must be YYYY-MM-DD; the
+        filename is constructed here and the resolved path must
+        stay inside an extract root (no traversal, no symlinks
+        out). Extracts are an outbox -- after delivery/pruning
+        the local copy may be gone, hence None is normal."""
+        if not date or not _DATE_RE.match(date):
+            return None
+        rel = Path("extracts") / date[:4] / date[5:7] / f"{date}.pdf"
+        for root in self._extract_roots():
+            if not root.is_dir():
+                continue
+            candidates = [root / rel]
+            # Per-planner prefix dirs: <prefix>/extracts/...
+            candidates += sorted(root.glob(f"*/{rel.as_posix()}"))
+            for candidate in candidates:
+                try:
+                    resolved = candidate.resolve()
+                except OSError:
+                    continue
+                if resolved.is_file() and resolved.is_relative_to(root):
+                    return resolved
+        return None
+
     def checklist_mismatches(self) -> dict:
-        """FR-11: server vs Google mismatches, out-of-whack view."""
+        """FR-11: server vs Google mismatches, out-of-whack view.
+
+        Each item is enriched with provenance (planner date,
+        page, section, slot -- backfilled from the task record
+        or task_uid for pre-provenance entries, page honestly
+        unknown then), the ink-crop thumbnail captured at read
+        time when present, and whether the day's extract PDF
+        is still on this box. Allowlisted fields only."""
         state = self.load_state()
         # checklist may live top-level or per-planner scoped
         scopes = [state] + list((state.get("planners") or {}).values()) \
             if isinstance(state.get("planners"), dict) else [state]
-        mismatches, tasks = [], {}
+        raw, tasks = [], {}
         for scope in scopes:
             cs = scope.get("checklist") or {}
-            mismatches += cs.get("mismatches") or []
+            raw += [m for m in cs.get("mismatches") or []
+                    if isinstance(m, dict)]
             tasks.update(cs.get("tasks") or {})
+        mismatches = []
+        for m in raw:
+            task = tasks.get(m.get("task_uid"))
+            prov = _mismatch_provenance(m, task)
+            thumb = m.get("ink_thumbnail_b64")
+            # PNG magic in base64 starts iVBOR; cap the payload.
+            if not (isinstance(thumb, str)
+                    and thumb.startswith("iVBOR")
+                    and len(thumb) <= 90_000):
+                thumb = None
+            extract = self.find_extract_pdf(prov["date"])
+            mismatches.append({
+                "task_uid": m.get("task_uid"),
+                "ocr_text": m.get("ocr_text"),
+                "best_score": m.get("best_score"),
+                "candidates": [c for c in m.get("candidates") or []
+                               if isinstance(c, str)][:10],
+                "reason": m.get("reason"),
+                "at": m.get("at"),
+                "provenance": prov,
+                "provenance_known": bool(prov["date"]),
+                "ink_thumbnail_b64": thumb,
+                "extract_available": extract is not None,
+                "extract_name": extract.name if extract else None,
+            })
         return {"enabled": (self.config().get("BPS_CHECKLIST") or "off")
                 .strip().lower() == "on",
                 "mismatches": mismatches,
@@ -227,7 +366,9 @@ class GuiApp:
         ok = resolve_mismatch(state, task_uid, choice)
         if ok:
             state.save()
-        return {"ok": ok, "task_uid": task_uid, "choice": choice}
+        return {"ok": ok, "task_uid": task_uid, "choice": choice,
+                **({} if ok else {"error": "mismatch not found "
+                                  "in state (already resolved?)"})}
 
     def load_state(self) -> dict:
         try:
@@ -859,22 +1000,69 @@ async function loadChecklist(){
     return;
   }
   $('checklist-items').innerHTML=items.map(m=>{
+    const p=m.provenance||{};
+    // Date prominent first, bare score, no label fluff:
+    // "2027-01-13 slot 4 - OCR: Let's . - 0.364 below threshold"
+    const head=(m.provenance_known
+      ? p.date+(p.slot!=null?' slot '+p.slot:'')
+      : 'origin unknown')
+      +' - OCR: '+(m.ocr_text||'(none)')
+      +(m.best_score!=null?' - '+m.best_score+' below threshold':'');
+    const where=[p.section,
+      p.page!=null?'planner page '+p.page
+        :(m.provenance_known?'page unknown (old entry)':null),
+      p.box_source?p.box_source+' box':null].filter(Boolean).join(' - ');
+    const thumb=m.ink_thumbnail_b64
+      ? `<div><img alt="ink crop" style="max-width:100%;background:#fff;`+
+        `border:1px solid #ccc" src="data:image/png;base64,${m.ink_thumbnail_b64}"></div>`
+      : '<div class="muted">no ink crop saved for this entry</div>';
+    const extract=m.extract_available
+      ? `<button class="secondary" data-extract="${esc(p.date)}">`+
+        `Open extract PDF (${esc(m.extract_name||p.date+'.pdf')})</button>`
+      : '<span class="muted">extract PDF not on this box '+
+        '(check email / WebDAV Extracts)</span>';
     const cands=(m.candidates||[]).map(c=>
       `<button class="secondary" data-resolve="${esc(m.task_uid)}" `+
-      `data-choice="google:${esc(c)}">Use Google: ${esc(c)}</button>`).join(' ');
-    return `<div class="card"><div>OCR: <b>${esc(m.ocr_text||'(none)')}</b> `+
-      `<span class="muted">best score ${esc(m.best_score)} - ${esc(m.reason||'')}</span></div>`+
+      `data-choice="google:${esc(c)}">This is existing Google task: ${esc(c)}</button>`).join(' ');
+    return `<div class="card" data-mismatch="${esc(m.task_uid)}">`+
+      `<div><b>${esc(head)}</b></div>`+
+      (where?`<div class="muted">${esc(where)}</div>`:'')+thumb+
       `<div class="row" style="margin-top:.5rem">`+
-      `<button class="secondary" data-resolve="${esc(m.task_uid)}" data-choice="server">Keep server/OCR</button>`+
+      `<button class="secondary" data-resolve="${esc(m.task_uid)}" data-choice="server">`+
+      `Keep OCR text: ${esc(m.ocr_text||'(none)')}</button>`+
       cands+
       `<button class="secondary" data-resolve="${esc(m.task_uid)}" data-choice="dismiss">Dismiss</button>`+
-      `</div></div>`}).join('');
+      `</div><div style="margin-top:.5rem">${extract}</div></div>`}).join('');
   document.querySelectorAll('[data-resolve]').forEach(b=>b.onclick=async()=>{
     b.disabled=true;
-    await api('/api/checklist/resolve',{method:'POST',
-      headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({task_uid:b.dataset.resolve,choice:b.dataset.choice})});
-    loadChecklist();
+    try{
+      const r=await api('/api/checklist/resolve',{method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({task_uid:b.dataset.resolve,choice:b.dataset.choice})});
+      if(!r.ok)throw new Error(r.error||'resolve failed - entry kept');
+      // Visible removal + feedback, not a silent reload.
+      const card=b.closest('[data-mismatch]');
+      if(card)card.remove();
+      $('action').textContent='Resolved: '+b.textContent.trim();
+      if(!document.querySelector('[data-mismatch]'))loadChecklist();
+    }catch(e){
+      $('action').textContent='FAILED: '+e.message;
+      b.disabled=false;
+    }
+  });
+  document.querySelectorAll('[data-extract]').forEach(b=>b.onclick=async()=>{
+    // Fetch with the token header, open as blob: a plain link
+    // cannot send X-BPS-Token.
+    b.disabled=true;
+    try{
+      const r=await fetch('/api/checklist/extract?date='+
+        encodeURIComponent(b.dataset.extract),
+        {headers:{'X-BPS-Token':token()}});
+      if(!r.ok)throw new Error('extract not available');
+      const url=URL.createObjectURL(await r.blob());
+      window.open(url,'_blank');
+    }catch(e){$('action').textContent='error: '+e}
+    b.disabled=false;
   });
 }
 refresh().catch(e=>{$('status').textContent='error: '+e});
@@ -920,6 +1108,21 @@ def make_handler(app: GuiApp) -> type[BaseHTTPRequestHandler]:
         def _api_get(self, parsed) -> None:
             if parsed.path == "/api/checklist-mismatches":
                 self._json(200, app.checklist_mismatches())
+            elif parsed.path == "/api/checklist/extract":
+                # Day extract PDF by date only; find_extract_pdf
+                # constructs the path inside known roots. Auth
+                # header already checked in do_GET; the page
+                # fetches it as a blob (a plain link could not
+                # send the token header).
+                from urllib.parse import parse_qs
+
+                date = (parse_qs(parsed.query).get("date") or [None])[0]
+                pdf = app.find_extract_pdf(date)
+                if pdf is None:
+                    self._json(404, {"error": "no local extract PDF "
+                                     "for that date"})
+                else:
+                    self._send(200, pdf.read_bytes(), "application/pdf")
             elif parsed.path == "/api/status":
                 self._json(200, app.status())
             elif parsed.path == "/api/files":

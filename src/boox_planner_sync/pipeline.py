@@ -116,6 +116,9 @@ class DayResult:
     skipped_erasure: bool = False
     ocr_path: Path | None = None
     ocr_lines: list[str] = field(default_factory=list)
+    # Notes-section OCR as Markdown + HTML (notes_ocr.py); email body.
+    notes_markdown: str = ""
+    notes_html: str = ""
     # [{"glyph": ..., "hour": "1:00 PM", "action": ...}] for the day page
     glyph_actions: list[dict] = field(default_factory=list)
     timed_ics_paths: list[Path] = field(default_factory=list)
@@ -1097,6 +1100,7 @@ def process(
             # OCR. Best-effort: unavailable OCR yields no txt, never
             # a failed run.
             ocr_lines: list[str] = []
+            notes_md = notes_html = ""
             ocr_path: Path | None = None
             glyph_records: list[dict] = []
             tasks: list[dict] = []
@@ -1150,6 +1154,12 @@ def process(
                         page, glyph_kind=ocr_glyph, ocr_fn=ocr_fn, rows=rows, glyphs=glyphs
                     )
                     ocr_lines = [e.line for e in entries if e.line]
+                if not ocr_off:
+                    from .notes_ocr import notes_markdown as _notes_md
+                    from .notes_ocr import notes_ocr_mode as _notes_mode
+                    if _notes_mode() != "off":
+                        notes_md, notes_html = _notes_md(
+                            page, derive_zones(page, "day"), ocr_fn=ocr_fn)
             if ocr_lines:
                 ocr_path = out_dir / claim(root / "ocr" / f"{d:%Y}" / f"{d:%m}" / f"{d}.txt")
                 ocr_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1516,6 +1526,8 @@ def process(
                     sequence=day_state["sequence"],
                     ocr_path=ocr_path,
                     ocr_lines=ocr_lines,
+                    notes_markdown=notes_md,
+                    notes_html=notes_html,
                     glyph_actions=glyph_records,
                     timed_ics_paths=timed_ics_paths,
                     timed_ics_routes=timed_ics_routes,

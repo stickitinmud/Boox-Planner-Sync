@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Notes-section OCR in email body.** Ink under Top Priorities /
+  right of the hourly schedule is OCR'd line by line and rendered as
+  Markdown (text part) + HTML (alternative part) in the email body:
+  bullet marks, numbered lists, underlined headings and indent
+  outline levels recovered from stroke geometry; optional arrow
+  markers (`BPS_NOTES_OCR_MARKERS`). `BPS_NOTES_OCR=work` (default,
+  work-route email only), `on` (both routes) or `off`. Extract PDF
+  attachment unchanged. Not yet tuned on real handwriting.
+- **GUI checklist mismatch card.** Hidden unless `BPS_CHECKLIST=on`
+  (or shown via its toggle); per-item Keep server / Use Google /
+  Dismiss decisions against the existing mismatch API. Auto-merge is
+  the norm; only ambiguous items appear.
+
 - **Checklist wiring, staged (not live).** Poll integration reading
   Top Priorities + to-do PDF square checkboxes (ink-length tick test,
   rmocr MIT approach), OCR titles, adjustable fuzzy threshold

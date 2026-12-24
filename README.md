@@ -28,6 +28,14 @@ under Tuesday), and emits for each touched day:
   unconfigured adapters are skipped and failed deliveries queue in
   an outbox for the next poll.
 
+Notes-section ink (under Top Priorities, right of the hourly
+schedule) is OCR'd into the email body as Markdown + HTML with
+bullets, numbered lists, underlined headings and indent outline
+levels (`BPS_NOTES_OCR=work` default, `on`, or `off`; not yet tuned
+on real handwriting). The GUI checklist mismatch card is hidden
+unless `BPS_CHECKLIST=on` or toggled on; confident fuzzy matches
+auto-merge, only ambiguous items need a decision.
+
 OCR text (`ocr/YYYY/MM/YYYY-MM-DD.txt`) is produced only for hour
 blocks gated by the OCR glyph **and** only when OCR is enabled
 (`BPS_OCR=off` disables it entirely: no engine calls, generic event

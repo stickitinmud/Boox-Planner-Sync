@@ -184,7 +184,9 @@ class GuiApp:
             cs = scope.get("checklist") or {}
             mismatches += cs.get("mismatches") or []
             tasks.update(cs.get("tasks") or {})
-        return {"mismatches": mismatches,
+        return {"enabled": (self.config().get("BPS_CHECKLIST") or "off")
+                .strip().lower() == "on",
+                "mismatches": mismatches,
                 "open": sum(1 for t in tasks.values() if t.get("state")=="open"),
                 "done": sum(1 for t in tasks.values() if t.get("state")=="done"),
                 "fuzzy_threshold": self.config().get(
@@ -333,6 +335,8 @@ class GuiApp:
             "recent_history": history[-10:] if isinstance(history, list) else [],
             "last_action": self.last_action,
             "auth_required": bool(self.token),
+            "checklist_enabled": (cfg.get("BPS_CHECKLIST") or "off")
+            .strip().lower() == "on",
         }
 
     def file_roots(self, cfg: dict[str, str]) -> list[str]:
@@ -600,6 +604,16 @@ pre{white-space:pre-wrap;word-break:break-word;font-size:.8rem;max-height:22rem;
 <input type="checkbox" id="work-email-only" style="width:1.4rem;height:1.4rem">
 Work email only (don't deliver to Gmail inbox)</label>
 <pre id="routes">loading...</pre></div>
+<h2>Checklist mismatches</h2><div class="card" id="checklist-card" hidden>
+<label style="display:flex;gap:.6rem;align-items:center;padding:.2rem 0">
+<input type="checkbox" id="checklist-show" style="width:1.2rem;height:1.2rem">
+Show checklist mismatch card</label>
+<div id="checklist-body" hidden>
+<p class="muted">Tasks auto-merge when the fuzzy match is confident.
+You only decide the ambiguous ones listed here. An item appears when
+OCR text scores below the fuzzy threshold against Google, when several
+Google titles match equally, or when server and Google state conflict.</p>
+<div id="checklist-items">loading...</div></div></div>
 <h2>Files (WebDAV)</h2><div class="card">
 <div class="row"><button id="files-root" class="secondary">Planner + Extracts</button></div>
 <pre id="files">loading...</pre></div>
@@ -654,6 +668,13 @@ async function refresh(){
     :(s.planners||[]).map(x=>`<div>${esc(x)}</div>`)).join('')||'none configured';
   $('routes').textContent=JSON.stringify(s.routes,null,1);
   $('work-email-only').checked=!!(s.routes&&s.routes.work_email_only);
+  const clShow=!!s.checklist_enabled||localStorage.getItem('bps_checklist_card')==='1';
+  $('checklist-card').hidden=!clShow;
+  if(clShow&&!$('checklist-show').dataset.init){
+    $('checklist-show').dataset.init='1';
+    $('checklist-show').checked=!!s.checklist_enabled;
+    loadChecklist();
+  }
   const l=await api('/api/logs?lines=100');
   $('logs').textContent=l.text||'';
   lastError=l.last_error||'';
@@ -709,6 +730,10 @@ $('poll').onclick=()=>act('poll');
 $('restart-gui').onclick=()=>act('restart-gui');
 $('refresh').onclick=refresh;
 $('files-root').onclick=()=>loadFiles();
+$('checklist-show').onchange=ev=>{
+  localStorage.setItem('bps_checklist_card',ev.target.checked?'1':'0');
+  loadChecklist();
+};
 $('copy-error').onclick=copyLastError;
 $('work-email-only').onchange=async ev=>{
   const box=ev.target;box.disabled=true;
@@ -723,6 +748,39 @@ $('work-email-only').onchange=async ev=>{
   }catch(e){box.checked=!box.checked;$('action').textContent='error: '+e}
   box.disabled=false;refresh();
 };
+
+async function loadChecklist(){
+  const show=$('checklist-show').checked;
+  $('checklist-body').hidden=!show;
+  if(!show)return;
+  const d=await api('/api/checklist-mismatches');
+  const items=d.mismatches||[];
+  if(!items.length){
+    $('checklist-items').innerHTML='<span class="good">No mismatches.</span> '+
+    'Items appear here only when OCR text is below the fuzzy threshold ('+
+    esc(d.fuzzy_threshold)+') against Google, several Google titles match '+
+    'equally, or server/Google state conflicts. Everything else auto-merges.';
+    return;
+  }
+  $('checklist-items').innerHTML=items.map(m=>{
+    const cands=(m.candidates||[]).map(c=>
+      `<button class="secondary" data-resolve="${esc(m.task_uid)}" `+
+      `data-choice="google:${esc(c)}">Use Google: ${esc(c)}</button>`).join(' ');
+    return `<div class="card"><div>OCR: <b>${esc(m.ocr_text||'(none)')}</b> `+
+      `<span class="muted">best score ${esc(m.best_score)} - ${esc(m.reason||'')}</span></div>`+
+      `<div class="row" style="margin-top:.5rem">`+
+      `<button class="secondary" data-resolve="${esc(m.task_uid)}" data-choice="server">Keep server/OCR</button>`+
+      cands+
+      `<button class="secondary" data-resolve="${esc(m.task_uid)}" data-choice="dismiss">Dismiss</button>`+
+      `</div></div>`}).join('');
+  document.querySelectorAll('[data-resolve]').forEach(b=>b.onclick=async()=>{
+    b.disabled=true;
+    await api('/api/checklist/resolve',{method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({task_uid:b.dataset.resolve,choice:b.dataset.choice})});
+    loadChecklist();
+  });
+}
 refresh().catch(e=>{$('status').textContent='error: '+e});
 loadFiles().catch(e=>{$('files').textContent='error: '+e});
 </script></body></html>

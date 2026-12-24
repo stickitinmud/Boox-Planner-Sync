@@ -73,6 +73,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .extract import windows_unique_name
+from .notes_ocr import notes_ocr_mode
 from .ics import (
     PROJECT_TAG,
     build_cancel_ics,
@@ -140,6 +141,9 @@ class SmtpConfig:
     # BPS_EMAIL_WORK_ONLY: deliver every copy to the work address
     # only; personal/Gmail inbox gets nothing (see module doc).
     work_only: bool = False
+    # BPS_NOTES_OCR: work (default) | on | off -- notes-section OCR
+    # Markdown in the email body (notes_ocr.py).
+    notes_ocr: str = "work"
 
     @property
     def implicit_ssl(self) -> bool:
@@ -234,6 +238,7 @@ class SmtpConfig:
             graph_tenant=get("BPS_GRAPH_TENANT") or get("BPS_GRAPH_TENANT_ID"),
             work_only=(get("BPS_EMAIL_WORK_ONLY") or "").strip().lower()
             in ("1", "true", "yes", "on"),
+            notes_ocr=notes_ocr_mode(env),
         )
 
 
@@ -357,6 +362,13 @@ def build_message(
     ]
     if day.ocr_lines:
         body_lines += ["OCR:", *day.ocr_lines, ""]
+    notes_md = getattr(day, "notes_markdown", "") or ""
+    notes_html = getattr(day, "notes_html", "") or ""
+    include_notes = bool(notes_md) and (
+        config.notes_ocr == "on"
+        or (config.notes_ocr == "work" and route == "work"))
+    if include_notes:
+        body_lines += ["Notes (OCR):", "", notes_md, ""]
     if url:
         body_lines += [f"Extract: {url}", ""]
     timed_paths = _timed_paths_for_route(day, route)
@@ -396,6 +408,13 @@ def build_message(
     if config.email_folder and not config.work_only:
         msg["X-Planner-Folder"] = config.email_folder
     msg.set_content("\n".join(body_lines) + "\n")
+    if include_notes and notes_html:
+        import html as _html
+        plain = "\n".join(body_lines)
+        msg.add_alternative(
+            "<html><body><pre>" + _html.escape(plain.split("Notes (OCR):")[0])
+            + "</pre><h3>Notes (OCR)</h3>" + notes_html + "</body></html>",
+            subtype="html")
 
     ics_text = build_ics(
         d,
@@ -615,6 +634,8 @@ def _pending_record(day: DayResult, extract_base_url=None, route="personal", con
         "kinds": list(day.kinds),
         "sequence": day.sequence,
         "ocr_lines": list(day.ocr_lines),
+        "notes_markdown": getattr(day, "notes_markdown", "") or "",
+        "notes_html": getattr(day, "notes_html", "") or "",
         "extract_path": str(day.extract_path) if day.extract_path else None,
         "extract_base_url": extract_base_url,
         "provenance": day.provenance or {},
@@ -651,6 +672,8 @@ def _day_from_record(record: dict) -> DayResult:
         ics_path=None,
         sequence=record.get("sequence", 0),
         ocr_lines=record.get("ocr_lines") or [],
+        notes_markdown=record.get("notes_markdown") or "",
+        notes_html=record.get("notes_html") or "",
         provenance=record.get("provenance") or {},
         routes=record.get("routes") or [record.get("route", "personal")],
         work_extract_path=Path(record["work_extract_path"])

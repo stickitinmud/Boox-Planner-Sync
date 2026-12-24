@@ -69,6 +69,7 @@ from .outbox import (
 )
 from .pagemap import PAGEMAP_VERSION, PageMapError
 from .pipeline import DEFAULT_MAX_DAYS_PER_RUN, FloodGuardError, RunResult, process
+from . import stats as _stats
 from .sent_log import mirror_sent_log
 from .retention import RetentionConfig, parse_propfind, prune_history, prune_local, prune_webdav
 from .state import State
@@ -682,6 +683,39 @@ class Poller:
             print(f"sent-object log mirror failed: {exc}", file=sys.stderr)
 
     def poll_once(self) -> RunResult | None:
+        """One poll, timed and counted (stats for nerds).
+
+        The snapshot lands in state["last_run_stats"] for the GUI
+        card even on no-change/error polls; counters are bumped
+        in-memory by hooks (ocr.py, delivery below), so overhead
+        is a state save the poll already does anyway.
+        """
+        run = _stats.start_run("poll")
+        try:
+            result = self._poll_once()
+        except BaseException:
+            _stats.record_error()
+            _stats.finish_run(self.state, outcome="error")
+            raise
+        if result is not None:
+            run.pages_touched = len(result.changed)
+            run.days_emitted = len(
+                [d for d in result.days if not d.skipped_erasure])
+            run.page_results = len(result.pages)
+            # Glyph transcription tags are per route; count each
+            # day's union once, kinds parsed from the tag text
+            # ("✉ envelope [zone=...]" -> "envelope").
+            for day in result.days:
+                tags = {t for route_tags in (day.glyph_tags or {}).values()
+                        for t in route_tags}
+                _stats.record_glyphs(
+                    t.split(" [", 1)[0].rsplit(" ", 1)[-1] for t in tags)
+        _stats.finish_run(
+            self.state,
+            outcome="changed" if result is not None else "no-change")
+        return result
+
+    def _poll_once(self) -> RunResult | None:
         """One check of every configured planner.
 
         Returns the merged run result (days merged by date, later
@@ -692,10 +726,14 @@ class Poller:
         # Queued deliveries retry even when the planners are unchanged.
         retention = self.config.retention or RetentionConfig()
         try:
-            retry_pending_deliveries(self.config.email, self.state, self.smtp_factory)
-            retry_pending_google(self.config.google, self.state, self.google_client)
-            retry_pending_graph(self.config.graph, self.state, self.graph_client)
-            retry_pending_caldav(self.config.caldav, self.state, self.caldav_client)
+            _stats.record_emails(retry_pending_deliveries(
+                self.config.email, self.state, self.smtp_factory) or 0)
+            _stats.record_retries(retry_pending_google(
+                self.config.google, self.state, self.google_client) or 0)
+            _stats.record_retries(retry_pending_graph(
+                self.config.graph, self.state, self.graph_client) or 0)
+            _stats.record_retries(retry_pending_caldav(
+                self.config.caldav, self.state, self.caldav_client) or 0)
             self._clear_outbox()
             self._mirror_sent_log()
             prune_history(self.state, retention.log_days)
@@ -738,6 +776,8 @@ class Poller:
         # state and flat Extracts layout; several planners (or folder
         # mode, even with one file today) each get a scoped
         # baseline/profile/etag and their own Extracts/<stem>/ tree.
+        if _stats.current() is not None:
+            _stats.current().planners_checked = len(paths)
         single = len(paths) == 1 and not self.config.planner_folders
         prefixes = {} if single else output_prefixes(paths)
         # Flood guard across planners: one poll emits at most
@@ -858,6 +898,8 @@ class Poller:
                 pstate, obs, cfg, google_titles=titles,
                 allow_backfill=self.config.allow_backfill)
             synced = sync_tasks(pstate, cfg, caldav, google)
+            _stats.record_tasks(google=synced.get("google", 0),
+                                caldav=synced.get("caldav", 0))
             mirrors = write_mirrors(pstate, cfg, self.client, self.work_dir)
             self.state.save()
             self._status(f"checklist: {summary} sync={synced} mirrors={mirrors}")
@@ -1109,6 +1151,9 @@ class Poller:
                 extract_base_url=self.config.extract_base_url,
                 state=self.state,
             )
+            _stats.record_emails(sum(
+                1 for routes_sent in detail.values()
+                for ok in routes_sent.values() if ok))
             for iso, routes_sent in detail.items():
                 # Invite + cancellation to the same route are one
                 # adapter: delivered only when every job for it sent.

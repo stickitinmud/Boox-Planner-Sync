@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **Stats for nerds (last poll) in the GUI.** Each poll times and
+  counts itself in memory (hooks in the OCR funnel/engine and
+  delivery paths; no extra I/O or subprocesses) and persists one
+  `last_run_stats` object in state: duration, outcome, planners
+  checked, pages touched, days emitted, glyphs detected by kind,
+  OCR crops/words/characters, OCR time, average (calibrated and
+  raw) sequence confidence, low-confidence count, weakest token,
+  engine starts, first persistent-engine request time
+  (spawn+model-load+generation, inseparable from outside) vs
+  later generation time, one-shot engine crops/time, emails sent
+  (incl. queued retries), deliveries retried, checklist tasks
+  synced (upserts, Google/CalDAV split -- sync re-upserts open
+  tasks, so this is not a new-task count), errors. The GUI card
+  renders an allowlist-sanitized copy: no OCR text (weakest-token
+  fragment excepted), no bodies, no secrets. No-change and error
+  polls record too.
+
 - **TrOCR model loads once per poll, not once per crop.** A
   `trocr_ocr.py` OCR command now runs as one persistent `--serve`
   subprocess for the whole poll (NDJSON base64-PNG requests, JSON

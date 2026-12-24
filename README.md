@@ -674,7 +674,15 @@ poll to verify.
 **Pull + Poll** (`git pull`, `pip install -e .`, `poll --once`, then
 the GUI service restarts itself and the page reloads, so new code
 appears without a terminal), **Poll Now** and **Restart GUI**
-buttons, logs (journal, falling back to state history)
+buttons, a **Stats for nerds (last poll)** card (poll duration,
+pages/days touched, glyphs detected by kind, OCR crops/words/
+characters, average sequence confidence, low-confidence count,
+weakest token, OCR engine starts with first-request
+spawn+model-load+generation time vs later generation time,
+emails sent, checklist tasks synced as upserts -- counts and
+timings only, never OCR text, bodies or secrets; persisted as
+`last_run_stats` in state, overwritten each poll), logs
+(journal, falling back to state history)
 with a **Copy Last Error** button (copies the log from the last
 error/failure line through the end, ready to paste into a chat),
 pending queue, planner list, route info (including the

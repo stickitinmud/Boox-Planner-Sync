@@ -37,6 +37,7 @@ from dataclasses import dataclass
 
 import pymupdf
 
+from . import stats as _stats
 from .calibration import apply_personal, calibrated_confidence, personal_words
 from .wordrank import dictionary_words, rerank_text, word_confidence
 from .glyphs import (
@@ -377,8 +378,10 @@ class _PersistentEngine:
 
     def recognize(self, png: bytes) -> OcrResult:
         with self._lock:
+            started = self.proc is None or self.proc.poll() is not None
+            t0 = time.monotonic()
             try:
-                if self.proc is None or self.proc.poll() is not None:
+                if started:
                     self._spawn()
                 request = json.dumps(
                     {"png_b64": base64.b64encode(png).decode()}) + "\n"
@@ -394,6 +397,11 @@ class _PersistentEngine:
             except Exception:
                 self.close()
                 raise
+            finally:
+                # First request = spawn + model load + generation;
+                # later requests = generation + IPC (stats.py).
+                _stats.record_engine(persistent=True, started=started,
+                                     seconds=time.monotonic() - t0)
 
 
 _engine: _PersistentEngine | None = None
@@ -475,10 +483,13 @@ def default_ocr_result(png: bytes, cmd: str | None = None,
     persistent = _persistent_result(png, argv)
     if persistent is not None:
         return persistent
+    t0 = time.monotonic()
     try:
         proc = subprocess.run(argv, input=png, capture_output=True,
                               timeout=_ocr_timeout())
     except (OSError, subprocess.TimeoutExpired) as exc:
+        _stats.record_engine(persistent=False, started=True,
+                             seconds=time.monotonic() - t0)
         print(
             f"boox-planner-sync: OCR command {argv[0]!r} unavailable: {exc}",
             file=sys.stderr,
@@ -491,7 +502,11 @@ def default_ocr_result(png: bytes, cmd: str | None = None,
             f"(exit {proc.returncode}){': ' + detail if detail else ''}",
             file=sys.stderr,
         )
+        _stats.record_engine(persistent=False, started=True,
+                             seconds=time.monotonic() - t0)
         return None
+    _stats.record_engine(persistent=False, started=True,
+                         seconds=time.monotonic() - t0)
     return parse_engine_output(proc.stdout.decode(errors="replace"))
 
 
@@ -616,15 +631,25 @@ def ocr_row(page: pymupdf.Page, row: HourRow, ocr_fn: OcrFn | None = None) -> st
 
 
 def _run_ocr(png: bytes, ocr_fn: OcrFn | None) -> OcrResult | None:
+    # Stats for nerds: every crop funnels through here (schedule,
+    # notes, checklist, index), so one hook counts them all.
+    t0 = time.monotonic()
     try:
         raw = ocr_fn(png) if ocr_fn is not None else default_ocr_result(png)
     except Exception as exc:  # injected engines must not crash us
         print(f"boox-planner-sync: OCR function failed: {exc}",
               file=sys.stderr)
+        _stats.record_ocr(None, None, None, False, None,
+                          time.monotonic() - t0)
         return None
     if raw is None:
+        _stats.record_ocr(None, None, None, False, None,
+                          time.monotonic() - t0)
         return None
     result = _finalize(parse_engine_output(raw))
+    _stats.record_ocr(result.text, result.confidence,
+                      result.raw_confidence, result.low_confidence,
+                      result.weakest_token, time.monotonic() - t0)
     return result if result.text else None
 
 

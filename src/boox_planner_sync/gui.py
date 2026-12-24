@@ -41,6 +41,7 @@ from urllib.parse import urlparse
 
 from . import __version__
 from .envfile import parse_env_file
+from .stats import sanitize as _sanitize_stats
 
 DEFAULT_HOST = "0.0.0.0"  # noqa: S104 - LAN panel by design; see docstring
 DEFAULT_PORT = 8766
@@ -333,6 +334,9 @@ class GuiApp:
             "routes": self.route_info(cfg),
             "config": {k: cfg[k] for k in SAFE_CONFIG_KEYS if cfg.get(k)},
             "recent_history": history[-10:] if isinstance(history, list) else [],
+            # Stats for nerds: last poll's counts/timings only,
+            # allowlist-sanitized (no bodies/secrets/OCR text).
+            "last_run_stats": _sanitize_stats(state.get("last_run_stats")),
             "last_action": self.last_action,
             "auth_required": bool(self.token),
             "checklist_enabled": (cfg.get("BPS_CHECKLIST") or "off")
@@ -597,6 +601,7 @@ pre{white-space:pre-wrap;word-break:break-word;font-size:.8rem;max-height:22rem;
 </div>
 <pre id="action" aria-live="polite"></pre>
 <h2>Status</h2><div class="card kv" id="status">loading...</div>
+<h2>Stats for nerds (last poll)</h2><div class="card kv" id="stats">loading...</div>
 <h2>Pending queue</h2><div class="card" id="pending">loading...</div>
 <h2>Planners</h2><div class="card" id="planners">loading...</div>
 <h2>Routes</h2><div class="card">
@@ -648,6 +653,37 @@ async function loadFiles(path){
   document.querySelectorAll('[data-dir]').forEach(a=>a.onclick=ev=>{
     ev.preventDefault();loadFiles(a.dataset.dir)});
 }
+function fmtSecs(v){return v==null?'-':(v<1?Math.round(v*1000)+' ms':v.toFixed(2)+' s')}
+function fmtPct(v){return v==null?'-':Math.round(v*100)+'%'}
+function renderStats(st){
+  if(!st){$('stats').innerHTML='<span class="muted">no poll recorded yet</span>';return}
+  const kinds=Object.entries(st.glyph_kinds||{}).map(([k,v])=>k+' x'+v).join(', ')||'-';
+  const weak=st.weakest_token?("'"+st.weakest_token.text+"' "+fmtPct(st.weakest_token.probability)):'-';
+  const rows=[
+    ['Outcome',(st.outcome||'-')+' at '+(st.finished_at?new Date(st.finished_at).toLocaleString():'-')],
+    ['Poll duration',fmtSecs(st.duration_seconds)],
+    ['Planners checked',st.planners_checked??'-'],
+    ['Pages touched',st.pages_touched??'-'],
+    ['Days emitted',st.days_emitted??'-'],
+    ['Glyphs detected',(st.glyphs_detected??'-')+' ('+kinds+')'],
+    ['OCR crops',st.ocr_crops??'-'],
+    ['OCR words / chars',(st.ocr_words??'-')+' / '+(st.ocr_chars??'-')],
+    ['OCR time',fmtSecs(st.ocr_seconds)],
+    ['Avg sequence confidence',fmtPct(st.ocr_avg_confidence)+
+      (st.ocr_confidence_count?' over '+st.ocr_confidence_count+' crop(s)':'')],
+    ['Low-confidence crops',st.ocr_low_confidence??'-'],
+    ['Weakest token',weak],
+    ['Engine starts',st.ocr_engine_starts??'-'],
+    ['Engine first request (spawn+load+gen)',fmtSecs(st.ocr_engine_first_seconds)],
+    ['Engine generation (later crops)',fmtSecs(st.ocr_engine_generation_seconds)],
+    ['One-shot engine crops',(st.ocr_oneshot_count??0)+' ('+fmtSecs(st.ocr_oneshot_seconds)+')'],
+    ['Emails sent',st.emails_sent??'-'],
+    ['Deliveries retried',st.deliveries_retried??'-'],
+    ['Checklist tasks synced (upserts)',(st.tasks_synced??'-')+
+      ' (Google '+(st.tasks_synced_google??0)+', CalDAV '+(st.tasks_synced_caldav??0)+')'],
+    ['Errors',st.errors??0]];
+  $('stats').innerHTML=rows.map(r=>`<b>${esc(r[0])}</b><span>${esc(r[1])}</span>`).join('');
+}
 async function refresh(){
   const s=await api('/api/status');
   $('version').textContent='v'+(s.version||'');
@@ -656,6 +692,7 @@ async function refresh(){
     ['Days tracked',s.days_tracked],['Outbox objects',s.outbox_objects],
     ['Output',s.output_path||'-']];
   $('status').innerHTML=rows.map(r=>`<b>${esc(r[0])}</b><span>${esc(r[1])}</span>`).join('');
+  renderStats(s.last_run_stats);
   const p=s.pending||{total:0,queues:{}};
   $('pending').innerHTML=p.total===0?'<span class="good">empty</span>':
     Object.entries(p.queues).filter(([,q])=>q.count)

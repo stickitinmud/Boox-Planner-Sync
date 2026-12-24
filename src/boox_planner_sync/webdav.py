@@ -691,6 +691,10 @@ class Poller:
         is a state save the poll already does anyway.
         """
         run = _stats.start_run("poll")
+        # Crop cache is per-poll: identical crops within the poll
+        # dedupe, nothing carries into the next poll's ink.
+        from .ocr import clear_ocr_cache
+        clear_ocr_cache()
         try:
             result = self._poll_once()
         except BaseException:
@@ -870,7 +874,7 @@ class Poller:
             return
         try:
             google, caldav = self._checklist_clients()
-            synced = sync_tasks(pstate, cfg, caldav, google)
+            synced = sync_tasks(pstate, cfg, caldav, google, force=True)
             cs["heal_version"] = CHECKLIST_HEAL_VERSION
             self.state.save()
             self._status(f"checklist heal v{CHECKLIST_HEAL_VERSION}: "
@@ -906,12 +910,15 @@ class Poller:
                 # OCR must actually run: without ocr_fn every
                 # title was the generic fallback (2026-12-24 flood).
                 from .notes_ocr import notes_ocr_mode
-                from .ocr import default_ocr, ocr_disabled
+                from .ocr import ocr_disabled, ocr_fn_for_cmd
                 ocr_fn = None
                 if notes_ocr_mode() == "on" or not ocr_disabled(
                         cmd=self.config.ocr_cmd):
-                    ocr_fn = lambda png: default_ocr(  # noqa: E731
-                        png, cmd=self.config.ocr_cmd, force=True)
+                    # Same cache key as the pipeline's closure:
+                    # identical Top Priorities crops already read
+                    # for the email checklist are not re-OCR'd.
+                    ocr_fn = ocr_fn_for_cmd(self.config.ocr_cmd,
+                                            force=True)
                 obs = read_planner_checklist(
                     doc, cfg, ocr_fn=ocr_fn,
                     changed_pages=changed_pages)
@@ -935,7 +942,8 @@ class Poller:
             synced = sync_tasks(pstate, cfg, caldav, google)
             checklist_state(pstate)["heal_version"] = CHECKLIST_HEAL_VERSION
             _stats.record_tasks(google=synced.get("google", 0),
-                                caldav=synced.get("caldav", 0))
+                                caldav=synced.get("caldav", 0),
+                                skipped=synced.get("google_skipped", 0))
             mirrors = write_mirrors(pstate, cfg, self.client, self.work_dir)
             self.state.save()
             self._status(f"checklist: {summary} sync={synced} mirrors={mirrors}")

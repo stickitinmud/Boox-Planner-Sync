@@ -948,7 +948,8 @@ function renderStats(st){
     ['Pages touched',st.pages_touched??'-'],
     ['Days emitted',st.days_emitted??'-'],
     ['Glyphs detected',(st.glyphs_detected??'-')+' ('+kinds+')'],
-    ['OCR crops',st.ocr_crops??'-'],
+    ['OCR crops (unique / cache hits)',(st.ocr_unique_crops??st.ocr_crops??'-')+
+      ' / '+(st.ocr_cache_hits??0)+' of '+(st.ocr_crops??'-')+' requested'],
     ['OCR words / chars',(st.ocr_words??'-')+' / '+(st.ocr_chars??'-')],
     ['OCR time',fmtSecs(st.ocr_seconds)],
     ['Avg sequence confidence',fmtPct(st.ocr_avg_confidence)+
@@ -962,7 +963,8 @@ function renderStats(st){
     ['Emails sent',st.emails_sent??'-'],
     ['Deliveries retried',st.deliveries_retried??'-'],
     ['Checklist tasks synced (upserts)',(st.tasks_synced??'-')+
-      ' (Google '+(st.tasks_synced_google??0)+', CalDAV '+(st.tasks_synced_caldav??0)+')'],
+      ' (Google '+(st.tasks_synced_google??0)+', CalDAV '+(st.tasks_synced_caldav??0)+
+      ', unchanged Google skipped '+(st.tasks_sync_skipped??0)+')'],
     ['Mismatch diagnoses',Object.entries(st.mismatch_diagnoses||{}).map(([k,v])=>k+' x'+v).join(', ')||'-'],
     ['Errors',st.errors??0]];
   $('stats').innerHTML=rows.map(r=>`<b>${esc(r[0])}</b><span>${esc(r[1])}</span>`).join('');

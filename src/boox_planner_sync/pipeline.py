@@ -72,7 +72,7 @@ from .ics import (
     route_event_uid,
     work_variant_uid,
 )
-from .ocr import (OcrFn, default_ocr, ocr_bracket_rows, ocr_disabled,
+from .ocr import (OcrFn, ocr_bracket_rows, ocr_disabled, ocr_fn_for_cmd,
                   ocr_ink_rect, ocr_ink_rect_result, ocr_page, ocr_rect, ocr_row)
 from .pagemap import PageMap, derive_page_map, derive_planner_profile, planner_fingerprint
 from .provenance import (
@@ -831,7 +831,7 @@ def process(
     if ocr_off:
         ocr_fn = None  # never invoked; every OCR site checks ocr_off
     elif ocr_fn is None and ocr_cmd is not None:
-        ocr_fn = lambda png: default_ocr(png, cmd=ocr_cmd)  # noqa: E731
+        ocr_fn = ocr_fn_for_cmd(ocr_cmd)
     # Explicit BPS_NOTES_OCR=on is an opt-in to notes-section +
     # Top Priorities OCR into the email; it overrides a global
     # BPS_OCR=off for those two sections only (bracket/plus OCR
@@ -841,8 +841,8 @@ def process(
     if not ocr_off:
         notes_ocr_fn = ocr_fn
     elif notes_ocr_on:
-        notes_ocr_fn = _given_ocr_fn or (
-            lambda png: default_ocr(png, cmd=ocr_cmd, force=True))  # noqa: E731
+        notes_ocr_fn = _given_ocr_fn or ocr_fn_for_cmd(
+            ocr_cmd, force=True)
     else:
         notes_ocr_fn = None
     actions_map = (
@@ -1831,7 +1831,7 @@ def process(
             if kind == "notes-index":
                 entry_ocr = None
                 if not ocr_off:
-                    entry_ocr = ocr_fn or (lambda png: default_ocr(png, cmd=ocr_cmd))
+                    entry_ocr = ocr_fn or ocr_fn_for_cmd(ocr_cmd)
                 idx_records = index_records(doc[idx], idx, ocr_fn=entry_ocr)
             note_date = None
             note_date_source = "written-date"

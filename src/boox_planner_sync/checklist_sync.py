@@ -433,12 +433,37 @@ def duplicate_suppressed_uids(tasks) -> dict:
     return suppressed
 
 
-def sync_tasks(state, config, caldav_client=None, google_client=None) -> dict:
+def _google_sync_sig(task) -> str:
+    """Signature of everything the Google upsert would PATCH.
+
+    Sync used to re-PATCH every open task on every changed poll
+    (and the stats card honestly said so). An unchanged task
+    with a known Google id needs no PATCH: title/state/due are
+    already there. External duplicate healing is the one thing
+    a skipped PATCH would miss, so the heal pass forces.
+    CalDAV is NOT skipped: its GET is the manual-completion
+    readback (OQ-8), skipping would lose done marks.
+    """
+    prov = task.get("provenance") or {}
+    return hashlib.sha256("|".join([
+        task.get("title") or "", task.get("state") or "",
+        prov.get("date") or "",
+        "force" if task.get("force_add") else "",
+        "preserve" if task.get("_preserve_duplicates") else "",
+    ]).encode()).hexdigest()
+
+
+def sync_tasks(state, config, caldav_client=None, google_client=None,
+               force: bool = False) -> dict:
     """Push non-baseline tasks to CalDAV + Google; read back manual
-    completion (OQ-8). Failures recorded, never raise to poller."""
+    completion (OQ-8). Failures recorded, never raise to poller.
+
+    Unchanged Google tasks are skipped by signature unless
+    *force* (heal pass: duplicate healing must re-upsert).
+    """
     cs = checklist_state(state)
     result = {"caldav": 0, "google": 0, "errors": [], "manual_done": 0,
-              "suppressed_duplicates": 0}
+              "suppressed_duplicates": 0, "google_skipped": 0}
     google_titles = []
     if google_client is not None:
         try:
@@ -509,8 +534,14 @@ def sync_tasks(state, config, caldav_client=None, google_client=None) -> dict:
             except Exception as exc:
                 result["errors"].append(f"caldav {task['task_uid']}: {exc}")
         if google_client is not None:
+            sig = _google_sync_sig(task)
+            if (not force and task.get("google_task_id")
+                    and task.get("_google_synced_sig") == sig):
+                result["google_skipped"] += 1
+                continue
             try:
                 task["google_task_id"] = google_client.upsert_checklist_task(task)
+                task["_google_synced_sig"] = sig
                 result["google"] += 1
             except Exception as exc:
                 result["errors"].append(f"google {task['task_uid']}: {exc}")

@@ -22,9 +22,16 @@ Honest labels:
   requests (generation + IPC). One-shot engines (tesseract)
   report ``ocr_oneshot_*`` instead; their per-crop time includes
   process spawn every time, by construction.
-- ``tasks_synced`` counts checklist upserts pushed this poll
-  (Google + CalDAV), not newly created tasks: sync re-upserts
-  every open task, so the number can exceed new ink.
+- ``tasks_synced`` counts checklist upserts actually pushed
+  this poll (Google + CalDAV), not newly created tasks.
+  ``tasks_sync_skipped`` counts unchanged Google tasks whose
+  re-PATCH was skipped by signature (CalDAV still upserts:
+  its GET is the manual-completion readback).
+- ``ocr_crops`` counts crop requests at the OCR funnel;
+  ``ocr_cache_hits`` of them were identical PNGs already read
+  this poll (email checklist vs checklist sync read the same
+  Top Priorities slots) and never reached the engine.
+  ``ocr_unique_crops`` is what the engine actually read.
 - ``emails_sent`` counts successful email jobs (one per
   date/route, cancellations included) plus queued retries that
   finally sent.
@@ -57,6 +64,7 @@ class RunStats:
     glyphs_detected: int = 0
     glyph_kinds: dict = field(default_factory=dict)
     ocr_crops: int = 0
+    ocr_cache_hits: int = 0
     ocr_chars: int = 0
     ocr_words: int = 0
     ocr_seconds: float = 0.0
@@ -76,6 +84,7 @@ class RunStats:
     deliveries_retried: int = 0
     tasks_synced_google: int = 0
     tasks_synced_caldav: int = 0
+    tasks_sync_skipped: int = 0
     errors: int = 0
     mismatch_diagnoses: dict = field(default_factory=dict)
 
@@ -95,6 +104,8 @@ class RunStats:
             "glyphs_detected": self.glyphs_detected,
             "glyph_kinds": dict(sorted(self.glyph_kinds.items())),
             "ocr_crops": self.ocr_crops,
+            "ocr_cache_hits": self.ocr_cache_hits,
+            "ocr_unique_crops": self.ocr_crops - self.ocr_cache_hits,
             "ocr_chars": self.ocr_chars,
             "ocr_words": self.ocr_words,
             "ocr_seconds": round(self.ocr_seconds, 3),
@@ -123,6 +134,7 @@ class RunStats:
             "tasks_synced": self.tasks_synced_google + self.tasks_synced_caldav,
             "tasks_synced_google": self.tasks_synced_google,
             "tasks_synced_caldav": self.tasks_synced_caldav,
+            "tasks_sync_skipped": self.tasks_sync_skipped,
             "errors": self.errors,
             "mismatch_diagnoses": dict(sorted(self.mismatch_diagnoses.items())),
         }
@@ -196,6 +208,20 @@ def record_ocr(text, confidence, raw_confidence, low_confidence,
         }
 
 
+def record_ocr_cache_hit() -> None:
+    """A crop request served from the per-poll crop cache.
+
+    Counts as a requested crop (ocr_crops) but adds no chars,
+    words, confidence or seconds: the engine never ran, and
+    double-counting the same reading would skew the averages
+    that exist to tune thresholds.
+    """
+    run = _current
+    if run is not None:
+        run.ocr_crops += 1
+        run.ocr_cache_hits += 1
+
+
 def record_engine(persistent: bool, started: bool, seconds: float) -> None:
     """One engine invocation. *started* = a subprocess was spawned
     for it (persistent first request, or any one-shot crop)."""
@@ -236,12 +262,14 @@ def record_retries(n: int) -> None:
         _current.deliveries_retried += int(n)
 
 
-def record_tasks(google: int = 0, caldav: int = 0) -> None:
+def record_tasks(google: int = 0, caldav: int = 0,
+                 skipped: int = 0) -> None:
     run = _current
     if run is None:
         return
     run.tasks_synced_google += int(google or 0)
     run.tasks_synced_caldav += int(caldav or 0)
+    run.tasks_sync_skipped += int(skipped or 0)
 
 
 def record_mismatch_diagnosis(category) -> None:
@@ -261,11 +289,12 @@ def record_error() -> None:
 
 _INT_KEYS = (
     "planners_checked", "pages_touched", "days_emitted", "page_results",
-    "glyphs_detected", "ocr_crops", "ocr_chars", "ocr_words",
+    "glyphs_detected", "ocr_crops", "ocr_cache_hits",
+    "ocr_unique_crops", "ocr_chars", "ocr_words",
     "ocr_confidence_count", "ocr_low_confidence", "ocr_engine_starts",
     "ocr_engine_requests", "ocr_oneshot_count", "emails_sent",
     "deliveries_retried", "tasks_synced", "tasks_synced_google",
-    "tasks_synced_caldav", "errors",
+    "tasks_synced_caldav", "tasks_sync_skipped", "errors",
 )
 _FLOAT_KEYS = (
     "duration_seconds", "ocr_seconds", "ocr_avg_confidence",

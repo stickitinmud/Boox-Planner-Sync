@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- **Per-poll OCR crop cache + unchanged-task sync skip.**
+  Klopper 2026-12-24 21:49: one touched page (2027-01-18),
+  1 day, outbox cleared, service consumed 7m48s CPU, while
+  no-change polls take ~1.6s -- so the cost is OCR generation,
+  not scanning. Audit found redundant generation: the pipeline
+  OCRs every Top Priorities slot for the email checklist, then
+  checklist sync re-read the same slots for Google/CalDAV, and
+  bracket/plus/envelope rows can repeat one schedule crop.
+  Identical PNGs within a poll now reach the engine once
+  (cache keyed by PNG hash + engine command + dictionary/
+  lexicon state, cleared at poll boundaries, failures never
+  cached, injected callables without a declared engine identity
+  never cached). Stats for nerds reports unique crops vs cache
+  hits. The pipeline/checklist closures also now return the
+  full OcrResult instead of text-only, which had been silently
+  discarding confidence/tokens when BPS_OCR_CMD was set.
+  Unchanged Google checklist tasks are no longer re-PATCHed on
+  every changed poll (signature skip; heal pass forces so
+  duplicate healing still re-upserts; CalDAV unchanged because
+  its GET is the manual-completion readback). Remaining cost
+  is real TrOCR beam-search generation per unique crop on the
+  T450; Klopper timing of the improvement is not yet measured.
+
 - **GUI Pull+Poll no longer races its own restart.** The GUI
   restart was scheduled inside the action, before the HTTP
   response was written, so the restart could drop the very

@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import atexit
 import base64
+import copy
+import hashlib
 import json
 import os
 import select
@@ -427,6 +429,7 @@ def close_ocr_engine(reset: bool = False) -> None:
     _engine, _engine_key = None, None
     if reset:
         _engine_broken.clear()
+        clear_ocr_cache()
 
 
 atexit.register(close_ocr_engine)
@@ -513,6 +516,27 @@ def default_ocr_result(png: bytes, cmd: str | None = None,
     _stats.record_engine(persistent=False, started=True,
                          seconds=time.monotonic() - t0)
     return parse_engine_output(proc.stdout.decode(errors="replace"))
+
+
+def ocr_fn_for_cmd(cmd: str | None = None,
+                   force: bool = False) -> OcrFn:
+    """OCR callable for a configured command, cache-keyed.
+
+    Pipeline (email checklist/notes/schedule) and checklist sync
+    build separate closures for the same engine command; tagging
+    them with one cache key lets the per-poll crop cache dedupe
+    identical PNGs across those paths instead of keying on the
+    closure identity. Returns the full OcrResult (confidence,
+    tokens, alternatives) -- the old ``default_ocr`` text-only
+    lambda silently discarded all of it when BPS_OCR_CMD was set.
+    *force* only bypasses the disabled gate; it does not change
+    the reading, so it is not part of the key.
+    """
+    def _fn(png: bytes):
+        return default_ocr_result(png, cmd=cmd, force=force)
+    _fn._bps_cache_key = ("cmd", cmd or os.environ.get("BPS_OCR_CMD")
+                          or DEFAULT_OCR_CMD)
+    return _fn
 
 
 def block_rect(row: HourRow, page_rect: pymupdf.Rect) -> pymupdf.Rect:
@@ -672,32 +696,92 @@ def ocr_row(page: pymupdf.Page, row: HourRow, ocr_fn: OcrFn | None = None) -> st
     return result.text if result else None
 
 
+# Per-poll crop cache. One changed page is read by several
+# paths in a single poll -- pipeline OCRs every Top Priorities
+# slot for the email checklist, then checklist sync re-reads
+# the same slots for Google/CalDAV; bracket rows, plus-glyph
+# rows and envelope-nearby rows can be the same schedule crop
+# three times. On Klopper (T450, TrOCR beam search) each repeat
+# is seconds of CPU for a bit-identical PNG (2026-12-24: one
+# touched page, 7m48s service CPU). Keyed by PNG hash + engine
+# identity + the finalize inputs (dictionary/lexicon), scoped
+# to the poll: Poller clears it at poll start and
+# close_ocr_engine(reset=True) clears it at poll end. Failures
+# (None/exception) are never cached, so retry semantics stay.
+_CROP_CACHE: dict = {}
+_CROP_CACHE_MAX = 512
+
+
+def clear_ocr_cache() -> None:
+    _CROP_CACHE.clear()
+
+
+def _crop_cache_key(png: bytes, ocr_fn: OcrFn | None):
+    if ocr_fn is None:
+        engine = ("cmd", os.environ.get("BPS_OCR_CMD")
+                  or DEFAULT_OCR_CMD)
+    else:
+        engine = getattr(ocr_fn, "_bps_cache_key", None)
+        if engine is None:
+            # Injected callable with no declared engine identity:
+            # do not cache. It may be stateful (tests) or a
+            # different engine per call; production paths all
+            # go through ocr_fn_for_cmd / the default command.
+            return None
+    # _finalize depends on dictionary + personal lexicon; if
+    # either changes mid-process the cached reading is stale.
+    try:
+        from .calibration import lexicon_path
+        lp = lexicon_path()
+        lex = (str(lp), lp.stat().st_mtime_ns) if lp.exists() else None
+    except Exception:
+        lex = None
+    finalize_env = (os.environ.get("BPS_OCR_DICTIONARY"),
+                    os.environ.get("BPS_OCR_WORDLIST"), lex)
+    return (engine, hashlib.sha256(png).digest(), finalize_env)
+
+
 def _run_ocr(png: bytes, ocr_fn: OcrFn | None,
              ink_rects: list | None = None) -> OcrResult | None:
     # Stats for nerds: every crop funnels through here (schedule,
     # notes, checklist, index), so one hook counts them all.
-    t0 = time.monotonic()
-    try:
-        raw = ocr_fn(png) if ocr_fn is not None else default_ocr_result(png)
-    except Exception as exc:  # injected engines must not crash us
-        print(f"boox-planner-sync: OCR function failed: {exc}",
-              file=sys.stderr)
-        _stats.record_ocr(None, None, None, False, None,
-                          time.monotonic() - t0)
-        return None
-    if raw is None:
-        _stats.record_ocr(None, None, None, False, None,
-                          time.monotonic() - t0)
-        return None
-    result = _finalize(parse_engine_output(raw))
+    key = _crop_cache_key(png, ocr_fn)
+    cached = _CROP_CACHE.get(key) if key is not None else None
+    if cached is not None:
+        _stats.record_ocr_cache_hit()
+        # Copy: callers mutate text (case restoration below,
+        # leading-glyph handling upstream). Case geometry is
+        # applied per call, not cached: the same PNG can arrive
+        # with different ink_rects (checkbox column excluded).
+        result = copy.deepcopy(cached)
+    else:
+        t0 = time.monotonic()
+        try:
+            raw = ocr_fn(png) if ocr_fn is not None \
+                else default_ocr_result(png)
+        except Exception as exc:  # injected engines must not crash us
+            print(f"boox-planner-sync: OCR function failed: {exc}",
+                  file=sys.stderr)
+            _stats.record_ocr(None, None, None, False, None,
+                              time.monotonic() - t0)
+            return None
+        if raw is None:
+            _stats.record_ocr(None, None, None, False, None,
+                              time.monotonic() - t0)
+            return None
+        result = _finalize(parse_engine_output(raw))
+        if key is not None:
+            if len(_CROP_CACHE) >= _CROP_CACHE_MAX:
+                _CROP_CACHE.pop(next(iter(_CROP_CACHE)))
+            _CROP_CACHE[key] = copy.deepcopy(result)
+        _stats.record_ocr(result.text, result.confidence,
+                          result.raw_confidence, result.low_confidence,
+                          result.weakest_token, time.monotonic() - t0)
     if result.text and ink_rects:
         restored = restore_case(result.text, ink_rects)
         if restored != result.text:
             result.text = restored
             result.case_restored = True
-    _stats.record_ocr(result.text, result.confidence,
-                      result.raw_confidence, result.low_confidence,
-                      result.weakest_token, time.monotonic() - t0)
     return result if result.text else None
 
 

@@ -245,7 +245,16 @@ one-shot-per-crop behaviour; `=on` appends `--serve` to any engine
 command (it must speak the protocol). If the persistent engine
 dies, times out (`BPS_OCR_TIMEOUT`, default 120s per crop) or
 errors, that crop retries one-shot and persistence stays off for
-the rest of that poll -- no respawn loop. OCR is best-effort: a
+the rest of that poll -- no respawn loop. Identical crops within
+one poll are read once: the email checklist and checklist sync
+both read the same Top Priorities slots (and bracket/plus/
+envelope rows can repeat a schedule crop), so crop results are
+cached by PNG hash + engine command for the poll and repeats
+never reach the engine. Stats for nerds shows unique crops vs
+cache hits. Unchanged Google checklist tasks are likewise not
+re-PATCHed every poll (signature skip; the heal pass forces,
+and CalDAV still upserts because its GET is the
+manual-completion readback). OCR is best-effort: a
 missing/failing engine logs to stderr and the extract/ICS are still
 emitted, just without OCR text. OCR can also be switched off
 entirely with `BPS_OCR=off` (or `BPS_OCR_CMD=off`/`none`): no engine
@@ -713,7 +722,8 @@ the GUI service restarts itself and the page reloads, so new code
 appears without a terminal), **Poll Now** and **Restart GUI**
 buttons, a **Stats for nerds (last poll)** card (poll duration,
 pages/days touched, glyphs detected by kind, OCR crops/words/
-characters, average sequence confidence, low-confidence count,
+characters, unique crops vs cache hits, average sequence
+confidence, low-confidence count,
 weakest token, OCR engine starts with first-request
 spawn+model-load+generation time vs later generation time,
 emails sent, checklist tasks synced as upserts -- counts and

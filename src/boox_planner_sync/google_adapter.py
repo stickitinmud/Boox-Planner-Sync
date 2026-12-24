@@ -136,6 +136,7 @@ class GoogleClient:
         self._calendar_id: str | None = config.calendar_id
         self._tasks_list_id: str | None = None
         self._checklist_tasks_list_id: str | None = None
+        self._checklist_cache: list | None = None
 
     # -- auth ---------------------------------------------------------
     def _access_token(self) -> str:
@@ -396,66 +397,79 @@ class GoogleClient:
         if not created.get("id"): raise GoogleError(f"could not create checklist list {wanted!r}")
         self._checklist_tasks_list_id=created["id"]; return created["id"]
     def list_checklist_tasks(self):
+        if self._checklist_cache is not None:
+            return self._checklist_cache
         lst=urllib.parse.quote(self.checklist_tasks_list_id(),safe="")
         data=self._call("GET",f"{TASKS_BASE}/lists/{lst}/tasks?showCompleted=true&showHidden=true")
-        return data.get("items") or []
+        self._checklist_cache=data.get("items") or []
+        return self._checklist_cache
+    def _find_task(self, items, title, due, known_id=None, legacy_marker=None):
+        """Hidden dedupe: stored Google id first, then exact
+        title+due. Legacy UID-in-notes tasks are adopted (and
+        their notes cleared on PATCH) so old flood entries heal
+        instead of duplicating. No UID is ever written visibly."""
+        if known_id:
+            for f in items:
+                if f.get("id")==known_id: return f
+        if legacy_marker:
+            for f in items:
+                if legacy_marker in (f.get("notes") or ""): return f
+        for f in items:
+            if (f.get("title") or "")==title and (not due or (f.get("due") or "")[:10]==due[:10]):
+                return f
+        return None
     def upsert_checklist_task(self, task) -> str:
-        uid=task["task_uid"]; marker=f"{PROJECT_TAG} UID: {uid}"
+        title=(task.get("title") or "").strip()
+        if not title: raise GoogleError("checklist task without OCR title not delivered")
         prov=task.get("provenance") or {}
-        body={"title":task.get("title") or "Checklist task",
-          "notes":marker+"\n"+" ".join(f"{k}={v}" for k,v in sorted(prov.items()) if v is not None),
+        due=f"{prov['date']}T00:00:00.000Z" if prov.get("date") else None
+        body={"title":title,"notes":"",
           "status":"completed" if task.get("state")=="done" else "needsAction"}
+        if due: body["due"]=due
         lst=urllib.parse.quote(self.checklist_tasks_list_id(),safe="")
-        for found in self.list_checklist_tasks():
-            if marker in (found.get("notes") or ""):
-                self._call("PATCH",f"{TASKS_BASE}/lists/{lst}/tasks/{found['id']}",body)
-                return found["id"]
+        items=self.list_checklist_tasks()
+        found=self._find_task(items,title,due,task.get("google_task_id"),
+                              f"UID: {task['task_uid']}")
+        if found:
+            self._call("PATCH",f"{TASKS_BASE}/lists/{lst}/tasks/{found['id']}",body)
+            found.update(body); return found["id"]
         created=self._call("POST",f"{TASKS_BASE}/lists/{lst}/tasks",body)
+        if created.get("id"): items.append({**body,"id":created["id"]})
         return created.get("id","")
-    def delete_checklist_task(self, task_uid) -> bool:
-        marker=f"{PROJECT_TAG} UID: {task_uid}"
+    def delete_checklist_task(self, task_uid, title=None, google_task_id=None) -> bool:
         lst=urllib.parse.quote(self.checklist_tasks_list_id(),safe="")
-        for found in self.list_checklist_tasks():
-            if marker in (found.get("notes") or ""):
-                self._call("DELETE",f"{TASKS_BASE}/lists/{lst}/tasks/{found['id']}")
-                return True
-        return False
+        items=self.list_checklist_tasks()
+        found=self._find_task(items,title or "",None,google_task_id,
+                              f"UID: {task_uid}")
+        if not found: return False
+        self._call("DELETE",f"{TASKS_BASE}/lists/{lst}/tasks/{found['id']}")
+        items.remove(found); return True
 
     def upsert_task(self, day: date, task: dict) -> str:
-        item = task.get("item", "?")
-        marker = f"{PROJECT_TAG} UID: planner-{day.isoformat()}-task-{item}@boox-planner-sync"
-        title = task.get("text") or f"Planner task {day.isoformat()} item {item}"
-        if PROJECT_TAG not in title:
-            title = f"{PROJECT_TAG} {title}"
-        body = {
-            "title": title,
-            "notes": marker + f"\nProvenance: date={day.isoformat()} source=printed-date",
-            "due": f"{day.isoformat()}T00:00:00.000Z",
-            "status": "completed" if task.get("checked") else "needsAction",
-        }
-        lst = urllib.parse.quote(self.tasks_list_id(), safe="")
-        existing = self._call(
-            "GET", f"{TASKS_BASE}/lists/{lst}/tasks?showCompleted=true&showHidden=true"
-        )
-        for found in existing.get("items", []):
-            if marker in (found.get("notes") or ""):
-                self._call("PATCH", f"{TASKS_BASE}/lists/{lst}/tasks/{found['id']}", body)
-                return found["id"]
-        created = self._call("POST", f"{TASKS_BASE}/lists/{lst}/tasks", body)
-        return created.get("id", "")
+        title=(task.get("text") or "").strip()
+        if not title: return ""  # no OCR text, no generic task
+        due=f"{day.isoformat()}T00:00:00.000Z"
+        body={"title":title,"notes":"","due":due,
+              "status":"completed" if task.get("checked") else "needsAction"}
+        lst=urllib.parse.quote(self.tasks_list_id(),safe="")
+        existing=self._call("GET",f"{TASKS_BASE}/lists/{lst}/tasks?showCompleted=true&showHidden=true")
+        items=existing.get("items",[])
+        legacy=f"UID: planner-{day.isoformat()}-task-{task.get('item','?')}@boox-planner-sync"
+        found=self._find_task(items,title,due,task.get("google_task_id"),legacy)
+        if found:
+            self._call("PATCH",f"{TASKS_BASE}/lists/{lst}/tasks/{found['id']}",body)
+            return found["id"]
+        created=self._call("POST",f"{TASKS_BASE}/lists/{lst}/tasks",body)
+        return created.get("id","")
 
-    def delete_task(self, day: date, item) -> bool:
-        """Delete the marker-tagged task for *day*/*item*; absent is success."""
-        marker = f"{PROJECT_TAG} UID: planner-{day.isoformat()}-task-{item}@boox-planner-sync"
-        lst = urllib.parse.quote(self.tasks_list_id(), safe="")
-        existing = self._call(
-            "GET", f"{TASKS_BASE}/lists/{lst}/tasks?showCompleted=true&showHidden=true"
-        )
-        for found in existing.get("items", []):
-            if marker in (found.get("notes") or ""):
-                self._call("DELETE", f"{TASKS_BASE}/lists/{lst}/tasks/{found['id']}")
-                return True
-        return False
+    def delete_task(self, day: date, item, title=None) -> bool:
+        lst=urllib.parse.quote(self.tasks_list_id(),safe="")
+        existing=self._call("GET",f"{TASKS_BASE}/lists/{lst}/tasks?showCompleted=true&showHidden=true")
+        legacy=f"UID: planner-{day.isoformat()}-task-{item}@boox-planner-sync"
+        found=self._find_task(existing.get("items",[]),title or "",day.isoformat(),None,legacy)
+        if not found: return False
+        self._call("DELETE",f"{TASKS_BASE}/lists/{lst}/tasks/{found['id']}")
+        return True
 
 
 def _day_payloads(days, pages) -> list[dict]:
@@ -525,8 +539,8 @@ def sync_payloads(client: GoogleClient, payloads: list[dict]) -> int:
         if payload.get("date"):
             day = date.fromisoformat(payload["date"])
             for task in payload.get("tasks", []):
-                client.upsert_task(day, task)
-                count += 1
+                if client.upsert_task(day, task):
+                    count += 1
     return count
 
 

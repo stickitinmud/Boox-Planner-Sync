@@ -262,8 +262,8 @@ def test_google_sync_onyx_tagged_deterministic_and_tasks(tmp_path):
     config, client = google_client(tmp_path, fake)
     day = make_day(tmp_path)
     assert (
-        sync_google(config, [day], state=State(tmp_path / "s.json"), client=client) == 4
-    )  # all-day + block + 2 tasks
+        sync_google(config, [day], state=State(tmp_path / "s.json"), client=client) == 3
+    )  # all-day + block + 1 OCR task (no-OCR task skipped)
     assert client.calendar_id() == "onyx-id"  # never primary
     assert len(fake.events) == 2
     for event in fake.events.values():
@@ -272,10 +272,10 @@ def test_google_sync_onyx_tagged_deterministic_and_tasks(tmp_path):
         assert event["id"] == google_event_id(event["extendedProperties"]["private"]["plannerUid"])
     timed = [e for e in fake.events.values() if "dateTime" in e["start"]][0]
     assert timed["start"] == {"dateTime": "2027-01-10T13:00:00", "timeZone": "Europe/Berlin"}
-    assert {t["status"] for t in fake.tasks.values()} == {"completed", "needsAction"}
+    assert {t["status"] for t in fake.tasks.values()} == {"needsAction"}
     # Re-sync upserts, no duplicates.
     sync_google(config, [day], client=client)
-    assert len(fake.events) == 2 and len(fake.tasks) == 2
+    assert len(fake.events) == 2 and len(fake.tasks) == 1
 
 
 def test_google_cleanup_only_tagged(tmp_path):

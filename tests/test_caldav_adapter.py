@@ -92,13 +92,13 @@ def test_vtodo_shape_checked_and_unchecked():
     text = build_vtodo(DAY, {"item": 3, "checked": True, "text": "Call; A, B"})
     assert "BEGIN:VTODO" in text
     assert f"UID:{task_uid(DAY, 3)}" in text
-    assert "SUMMARY:[boox-planner-sync] Call\\; A\\, B" in text
+    assert "SUMMARY:Call\\; A\\, B" in text
     assert "DUE;VALUE=DATE:20270112" in text
     assert "STATUS:COMPLETED" in text and "PERCENT-COMPLETE:100" in text
     assert "COMPLETED:" in text
     open_text = build_vtodo(DAY, {"item": 3, "checked": False, "text": None})
     assert "STATUS:NEEDS-ACTION" in open_text and "PERCENT-COMPLETE:0" in open_text
-    assert "Planner task 2027-01-12 item 3" in open_text
+    assert "Planner task" not in open_text and "UID:" not in open_text.split("DESCRIPTION:")[1]
 
 
 def test_sync_only_work_tasks_deterministic_resource_sequence_bumps(tmp_path):

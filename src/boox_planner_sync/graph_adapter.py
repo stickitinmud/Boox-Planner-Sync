@@ -534,21 +534,28 @@ class GraphClient:
         if self._task_index is None:
             self._task_index = {}
             for task in self._list(f"{self._tasks_url()}?$top=100"):
-                uid = _marker_uid(_body_text(task))
-                if uid and task.get("id"):
+                if not task.get("id"):
+                    continue
+                uid = _marker_uid(_body_text(task))  # legacy adoption
+                if uid:
                     self._task_index.setdefault(uid, task["id"])
+                due = str((task.get("dueDateTime") or {}).get("dateTime") or "")[:10]
+                self._task_index.setdefault(
+                    f"{task.get('title') or ''}|{due}", task["id"])
         return self._task_index
 
     def upsert_task(self, day: date, task: dict) -> str:
         item = task.get("item", "?")
         uid = f"planner-{day.isoformat()}-task-{item}@boox-planner-sync"
         marker = tag_line(uid)
-        title = _tagged(task.get("text") or f"Planner task {day.isoformat()} item {item}")
+        title = (task.get("text") or "").strip()
+        if not title:
+            return ""  # no OCR text, no generic task
         body = {
             "title": title,
             "body": {
                 "contentType": "text",
-                "content": marker + f"\nProvenance: date={day.isoformat()} source=printed-date",
+                "content": "",
             },
             "dueDateTime": {
                 "dateTime": f"{day.isoformat()}T00:00:00",
@@ -557,7 +564,7 @@ class GraphClient:
             "status": "completed" if task.get("checked") else "notStarted",
         }
         index = self._load_task_index()
-        existing = index.get(uid)
+        existing = index.get(f"{title}|{day.isoformat()}") or index.get(uid)
         if existing:
             self._call(
                 "PATCH", f"{self._tasks_url()}/{urllib.parse.quote(existing, safe='')}", body
@@ -566,7 +573,7 @@ class GraphClient:
         created = self._call("POST", self._tasks_url(), body)
         task_id = created.get("id", "")
         if task_id:
-            index[uid] = task_id
+            index[f"{title}|{day.isoformat()}"] = task_id
         return task_id
 
     def delete_task(self, day: date, item) -> bool:
@@ -780,8 +787,8 @@ def sync_payloads(
         if payload.get("date"):
             day = date.fromisoformat(payload["date"])
             for task in payload.get("tasks", []):
-                client.upsert_task(day, task)
-                count += 1
+                if client.upsert_task(day, task):
+                    count += 1
         for note in payload.get("notes", []):
             created = client.create_note(
                 note["title"],

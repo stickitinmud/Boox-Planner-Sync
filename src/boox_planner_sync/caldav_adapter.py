@@ -167,10 +167,8 @@ def build_vtodo(
     uid = task_uid(day, item)
     stamp = (now or datetime.now(UTC)).strftime("%Y%m%dT%H%M%SZ")
     checked = bool(task.get("checked"))
-    title = task.get("text") or f"Planner task {day.isoformat()} item {item}"
-    if PROJECT_TAG not in title:
-        title = f"{PROJECT_TAG} {title}"
-    description = tag_line(uid) + f"\nProvenance: date={day.isoformat()} source=printed-date"
+    title = (task.get("text") or "").strip()  # OCR only, no generic/UID
+    description = ""
     lines = [
         "BEGIN:VCALENDAR",
         "VERSION:2.0",
@@ -202,7 +200,7 @@ def build_checklist_vtodo(task, sequence=0, created=None, now=None) -> str:
       f"UID:{uid}",f"DTSTAMP:{stamp}",f"CREATED:{created or stamp}",
       f"LAST-MODIFIED:{stamp}",f"SEQUENCE:{sequence}",
       f"SUMMARY:{_escape(task.get('title') or 'Checklist task')}",
-      f"DESCRIPTION:{_escape(tag_line(uid)+chr(10)+'Provenance: '+prov_text)}",
+      "DESCRIPTION:",
       f"STATUS:{'COMPLETED' if done else 'NEEDS-ACTION'}",
       f"PERCENT-COMPLETE:{100 if done else 0}"]
     due=str(prov.get("date","")).replace("-","")
@@ -300,6 +298,8 @@ class CaldavClient:
 
     def upsert_task(self, day: date, task: dict) -> str:
         """PUT the VTODO over its deterministic resource; returns UID."""
+        if not (task.get("text") or "").strip():
+            return ""  # no OCR text, no generic task
         uid = task_uid(day, task.get("item", "?"))
         url = self.resource_url(uid)
         self.ensure_collection()
@@ -432,8 +432,8 @@ def sync_payloads(client: CaldavClient, payloads: list[dict]) -> int:
             count += 1
         day = date.fromisoformat(payload["date"])
         for task in payload.get("tasks", []):
-            client.upsert_task(day, task)
-            count += 1
+            if client.upsert_task(day, task):
+                count += 1
     return count
 
 

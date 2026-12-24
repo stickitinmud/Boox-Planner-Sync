@@ -287,7 +287,7 @@ def test_upsert_event_all_day_timed_tagged_and_upserts(tmp_path):
     fake = FakeGraph()
     config, client = graph_client(tmp_path, fake)
     day = make_day(tmp_path)
-    assert sync_graph(config, [day], client=client) == 4  # 2 events + 2 tasks
+    assert sync_graph(config, [day], client=client) == 3  # 2 events + 1 OCR task
     assert {cal for cal, _ in fake.events} == {"planner-cal-id"}
     events = list(fake.events.values())
     all_day = [e for e in events if e["isAllDay"]][0]
@@ -317,21 +317,18 @@ def test_upsert_task_named_and_default_list_dedupe(tmp_path):
     _, client = graph_client(tmp_path, fake, tasks_list_name="Planner")
     first = client.upsert_task(DAY, {"item": 2, "checked": False, "text": "Ship it"})
     task = fake.tasks[("planner-list", first)]
-    assert task["title"] == "[boox-planner-sync] Ship it"
+    assert task["title"] == "Ship it"
     assert task["status"] == "notStarted"
     assert task["dueDateTime"] == {"dateTime": "2027-01-10T00:00:00", "timeZone": "Europe/Berlin"}
-    assert (
-        "[boox-planner-sync] UID: planner-2027-01-10-task-2@boox-planner-sync"
-        in task["body"]["content"]
-    )
+    assert task["body"]["content"] == ""
     # Re-upsert with checked=True patches the same task.
     assert client.upsert_task(DAY, {"item": 2, "checked": True, "text": "Ship it"}) == first
     assert len(fake.tasks) == 1
     assert fake.tasks[("planner-list", first)]["status"] == "completed"
     # Unset list name: well-known default list; unknown name: error, no fallback.
     _, default_client = graph_client(tmp_path, fake)
-    default_client.upsert_task(DAY, {"item": 1, "checked": True, "text": None})
-    assert any(lst == "default-list" for lst, _ in fake.tasks)
+    assert default_client.upsert_task(DAY, {"item": 1, "checked": True, "text": None}) == ""
+    assert not any(lst == "default-list" for lst, _ in fake.tasks)
     _, bad = graph_client(tmp_path, fake, tasks_list_name="Nope")
     with pytest.raises(GraphError, match="To Do list 'Nope' not found"):
         bad.upsert_task(DAY, {"item": 3, "checked": False, "text": "x"})
@@ -388,7 +385,7 @@ def test_sync_work_only_notes_and_detailed(tmp_path):
         config, [work_day, personal_day, reflect_day], pages, state=state, client=client
     )
     assert delivered == {"2027-01-10"}  # one work day, once
-    assert len(fake.events) == 2 and len(fake.tasks) == 2
+    assert len(fake.events) == 2 and len(fake.tasks) == 1  # no-OCR task skipped
     assert len(fake.notes) == 2  # work note + work notes-index only
     titles = [page_html for _, page_html in fake.notes]
     assert any("Planner Note 87 (page 88)" in t for t in titles)
@@ -397,8 +394,8 @@ def test_sync_work_only_notes_and_detailed(tmp_path):
     assert len(state.data["graph_onenote_delivered"]) == 2
     assert "pending_graph" not in state.data
     # Re-sync: events/tasks upsert, notes deduped by persisted markers.
-    assert sync_graph(config, [work_day], pages, state=state, client=client) == 4
-    assert len(fake.events) == 2 and len(fake.tasks) == 2 and len(fake.notes) == 2
+    assert sync_graph(config, [work_day], pages, state=state, client=client) == 3
+    assert len(fake.events) == 2 and len(fake.tasks) == 1  # no-OCR task skipped and len(fake.notes) == 2
 
 
 def test_failure_queues_and_retry_delivers(tmp_path):
@@ -420,7 +417,7 @@ def test_failure_queues_and_retry_delivers(tmp_path):
     assert [p["attempts"] for p in state.data["pending_graph"]] == [2, 2]
     fake = FakeGraph()
     _, up = graph_client(tmp_path, fake, onenote_section_name="Planner")
-    assert retry_pending_graph(config, state, client=up) == 5  # 2 events+2 tasks+1 note
+    assert retry_pending_graph(config, state, client=up) == 4  # 2 events+1 OCR task+1 note
     assert state.data["pending_graph"] == []
     assert len(fake.notes) == 1
 

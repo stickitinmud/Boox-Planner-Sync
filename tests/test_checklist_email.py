@@ -54,14 +54,14 @@ def test_work_email_checklist_plain_and_html(tmp_path):
     assert "Top Priorities checklist:" in plain
     assert "- [x] Call bank" in plain
     assert "- [ ] Write report" in plain
-    assert "- [x] Top priority 3" in plain  # no OCR text fallback
+    assert "Top priority 3" not in plain  # no generic pollution
     assert "- [?] Maybe done (check unclear)" in plain
     # Distinct from, and before, the notes OCR section.
     assert plain.index("Top Priorities checklist") < plain.index("Notes (OCR)")
     html = msg.get_body(("html",)).get_content()
     assert "Top Priorities checklist" in html
-    assert html.count('type="checkbox"') == 4
-    assert html.count("checked") == 2
+    assert html.count('type="checkbox"') == 3
+    assert html.count("checked") == 1
     assert "Call bank" in html and "Write report" in html
     assert html.index("Top Priorities checklist") < html.index("Notes (OCR)")
 

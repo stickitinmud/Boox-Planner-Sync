@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **Tasks: OCR title only, no generic/UID pollution.** Checklist
+  OCR is now actually wired into the poll (it never was, so every
+  title fell back to generic "Planner task <date> item N"), the
+  checklist scan covers changed pages only instead of the whole
+  planner every poll (historical ink re-surfaced as new tasks
+  after baseline), and a >30-new-task poll adopts as baseline.
+  No OCR text = no task delivered (Google/CalDAV/Graph) and no
+  generic line in the email checklist; legacy generic titles are
+  never re-delivered and heal once OCR reads the row. Task titles
+  are the OCR text only -- no project tag, no UID/provenance in
+  visible notes/description; dedupe is hidden (stored Google id,
+  title+due, CalDAV resource UID, legacy UID notes adopted and
+  cleared). Hand-drawn box on a printed row is that row's task
+  (no tpN/tphN duplicates), and row membership is by stroke
+  centre so tall writing no longer mints phantom items in rows
+  above/below (2027-01-11 extract: one item, five reported).
+
 - **OCR exclude marker + ink-only per-row OCR.** Writing `OCR` at
   the top-left of the notes section with a big X over the letters
   excludes that notes block from OCR (geometry detection; letters

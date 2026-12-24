@@ -12,6 +12,7 @@ without delivery) unless backfill explicitly allowed; per-poll cap.
 from __future__ import annotations
 
 import hashlib
+import re
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -27,6 +28,12 @@ from .tasklist import donelog_line, fuzzy_title_match, render_mirror, task_recor
 from .zones import derive_zones
 
 UTC = timezone.utc
+_GENERIC_TITLE = re.compile(r"^Planner task \d{4}-\d{2}-\d{2} item \d+$")
+
+
+def is_generic_task(task) -> bool:
+    return (task.get("title_source") == "generic-fallback"
+            or bool(_GENERIC_TITLE.match(task.get("title") or "")))
 
 
 def _now() -> str:
@@ -111,10 +118,28 @@ def apply_observations(state, observations, config, google_titles=(),
     now = now or _now()
     baseline = not cs.get("baseline_adopted") and not allow_backfill
     summary = {"new": 0, "updated": 0, "done": 0, "ambiguous": 0,
-               "mismatches": 0, "baseline": baseline}
+               "mismatches": 0, "baseline": baseline,
+               "skipped_no_text": 0, "skipped_duplicate": 0}
+    # Flood guard: a whole-planner scan surfacing dozens of new
+    # tasks at once is historical ink, not today's writing.
+    # Adopt as baseline (no delivery) unless backfill opted in.
+    if not baseline and not allow_backfill:
+        fresh = [o for o in observations
+                 if o["slot"].task_uid not in cs["tasks"]
+                 and (o.get("ocr_text") or "").strip()]
+        if len(fresh) > 30:
+            baseline = summary["baseline"] = True
+    seen_keys = set()
     for obs in observations:
         slot, st = obs["slot"], obs["state"]
         uid = slot.task_uid
+        # tpN and tphN for same date+slot are one task.
+        prov0 = slot.provenance
+        key = (slot.source, prov0.get("date"), prov0.get("slot"))
+        if slot.source == "planner-top-priorities" and key in seen_keys:
+            summary["skipped_duplicate"] += 1
+            continue
+        seen_keys.add(key)
         if st == "ambiguous":
             summary["ambiguous"] += 1
             continue
@@ -136,12 +161,14 @@ def apply_observations(state, observations, config, google_titles=(),
                         "candidates": list(google_titles)[:10],
                         "reason": "below-threshold-or-ambiguous", "at": now})
                     summary["mismatches"] += 1
-            if not title:
-                prov = slot.provenance
-                title = (f"Planner task {prov.get('date','')} item {prov.get('slot','')}"
-                         if slot.source == "planner-top-priorities"
-                         else f"To-do p{prov.get('page')} r{prov.get('row')}")
-                source = "generic-fallback"
+            if not (title or "").strip():
+                # No OCR text = no task. Generic "Planner task
+                # <date> item N" titles flooded Google Tasks
+                # (2026-12-24) because checklist OCR was never
+                # wired in; a task Sean cannot read is worse
+                # than none. Retried next poll once OCR reads it.
+                summary["skipped_no_text"] += 1
+                continue
             rec = task_record(task_uid=uid, title=title, state=st,
                               source=slot.source, provenance=slot.provenance,
                               now=now, title_source=source, ocr_text=ocr_text)
@@ -149,6 +176,13 @@ def apply_observations(state, observations, config, google_titles=(),
             cs["tasks"][uid] = rec
             summary["new"] += 1
         else:
+            # Heal a legacy generic title once OCR reads the row.
+            if ocr_text and (existing.get("title_source") == "generic-fallback"
+                             or _GENERIC_TITLE.match(existing.get("title") or "")):
+                existing["title"] = ocr_text.strip()
+                existing["title_source"] = "ocr"
+                existing["ocr_text"] = ocr_text
+                existing["baseline"] = baseline and existing.get("baseline", False)
             # One-way: done never reverts on erasure (FR-4).
             if st == "done" and existing.get("state") != "done":
                 existing["state"] = "done"
@@ -173,9 +207,17 @@ def sync_tasks(state, config, caldav_client=None, google_client=None) -> dict:
             cs["google_order"] = [i.get("title", "") for i in items]
         except Exception as exc:
             result["errors"].append(f"google list: {exc}")
+    canonical = {((t.get("provenance") or {}).get("date"),
+                 (t.get("provenance") or {}).get("slot"))
+                 for t in cs["tasks"].values() if "-tp" in t.get("task_uid", "")
+                 and "-tph" not in t.get("task_uid", "")}
     for task in cs["tasks"].values():
-        if task.get("baseline") or task.get("deleted"):
-            continue
+        if task.get("baseline") or task.get("deleted") or is_generic_task(task):
+            continue  # never (re)deliver unreadable generic titles
+        prov = task.get("provenance") or {}
+        if "-tph" in task.get("task_uid", "") and \
+                (prov.get("date"), prov.get("slot")) in canonical:
+            continue  # tpN twin exists: tphN is the duplicate
         if caldav_client is not None:
             try:
                 before = task.get("state")
@@ -271,7 +313,13 @@ def saturday_clearing(state, google_client=None, now=None) -> dict:
             continue
         if google_client is not None:
             try:
-                if google_client.delete_checklist_task(task["task_uid"]):
+                try:
+                    deleted = google_client.delete_checklist_task(
+                        task["task_uid"], title=task.get("title"),
+                        google_task_id=task.get("google_task_id"))
+                except TypeError:
+                    deleted = google_client.delete_checklist_task(task["task_uid"])
+                if deleted:
                     result["deleted_google"] += 1
             except Exception as exc:
                 result["errors"].append(f"clear {task['task_uid']}: {exc}")

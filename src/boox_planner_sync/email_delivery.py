@@ -383,10 +383,11 @@ def checklist_items(day) -> list[dict]:
     items = []
     for rec in getattr(day, "checkbox_reports", []) or []:
         state = rec.get("state") or "open"
-        text = (rec.get("text") or "").strip()
+        text = (rec.get("text") or "").strip(" \t\"'.,;:!?()[]{}")
         if not text:
-            slot = rec.get("slot")
-            text = f"Top priority {slot}" if slot else "Top priority item"
+            continue  # no OCR text: no generic "Top priority N" pollution
+        if any(i["text"] == text and i["state"] == state for i in items):
+            continue
         items.append({"state": state, "text": text,
                       "box_source": rec.get("box_source"),
                       "mark": rec.get("mark")})

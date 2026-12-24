@@ -800,7 +800,7 @@ class Poller:
         merged.days.sort(key=lambda d: d.date)
         return merged
 
-    def _checklist_poll(self, staging, pstate) -> None:
+    def _checklist_poll(self, staging, pstate, changed_pages=None) -> None:
         """Checklist reading+sync rides the poll (BPS_CHECKLIST=on).
         Never blocks planner delivery; failures log and retry next poll."""
         from .checklist import ChecklistConfig
@@ -828,7 +828,18 @@ class Poller:
                     titles = []
             doc = _pm.open(staging)
             try:
-                obs = read_planner_checklist(doc, cfg)
+                # OCR must actually run: without ocr_fn every
+                # title was the generic fallback (2026-12-24 flood).
+                from .notes_ocr import notes_ocr_mode
+                from .ocr import default_ocr, ocr_disabled
+                ocr_fn = None
+                if notes_ocr_mode() == "on" or not ocr_disabled(
+                        cmd=self.config.ocr_cmd):
+                    ocr_fn = lambda png: default_ocr(  # noqa: E731
+                        png, cmd=self.config.ocr_cmd, force=True)
+                obs = read_planner_checklist(
+                    doc, cfg, ocr_fn=ocr_fn,
+                    changed_pages=changed_pages)
             finally:
                 doc.close()
             if cfg.todo_path:
@@ -954,7 +965,11 @@ class Poller:
                 f"ignoring non-planner PDF in planner folder: {planner_path} ({exc})"
             )
             return None
-        self._checklist_poll(staging, pstate)
+        # Changed pages only: whole-planner scans re-surfaced
+        # historical ink as new tasks every poll after baseline.
+        self._checklist_poll(
+            staging, pstate,
+            changed_pages=set(result.changed))
         # No duplicate same date/UID/route delivery in one poll:
         # several planner variants carrying the same ink deliver
         # once (the 99-email/66-date second-pass flood). First

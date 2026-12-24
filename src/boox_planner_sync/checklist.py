@@ -287,6 +287,12 @@ def planner_slots(day: date, page, page_number: int, zones,
                                   zone.y1 + 3 * spacing)
         boxes = detect_hand_drawn_boxes(rects, polylines, search, printed)
         for n, box in enumerate(boxes, start=1):
+            # A hand-drawn box on a printed row is that row's task,
+            # not a second one (tp3 + tph3 duplicates in Google
+            # Tasks, 2026-12-24): the printed slot already covers it.
+            if any(box.y0 < t.row_rect.y1 and box.y1 > t.row_rect.y0
+                   for t in zones.tasks):
+                continue
             cy = (box.y0 + box.y1) / 2
             band = max(box.height, 14.0)
             slots.append(ChecklistSlot(
@@ -302,6 +308,16 @@ def planner_slots(day: date, page, page_number: int, zones,
     return slots
 
 
+def _row_ink(slot, stroke_rects) -> list[int]:
+    """Strokes belonging to a row: centre inside the row band.
+    Rect-intersection alone let tall writing ("Jan 11", Jan 11
+    extract) bleed into rows above/below, minting phantom
+    open items in email + Tasks."""
+    return [i for i, r in enumerate(stroke_rects)
+            if not (r & slot.row).is_empty
+            and slot.row.y0 <= (r.y0 + r.y1) / 2 <= slot.row.y1]
+
+
 def checkbox_report(slots, states, stroke_rects, polylines=None) -> list[dict]:
     """Per-box evaluation report: source, state, mark type."""
     report = []
@@ -309,8 +325,7 @@ def checkbox_report(slots, states, stroke_rects, polylines=None) -> list[dict]:
         st = states.get(slot.task_uid, "empty")
         if st == "empty" and slot.box_source == "printed":
             continue  # untouched printed slot: nothing to evaluate
-        idx = [i for i, r in enumerate(stroke_rects)
-               if not (r & slot.row).is_empty]
+        idx = _row_ink(slot, stroke_rects)
         mark = classify_mark(
             slot.checkbox, [stroke_rects[i] for i in idx],
             [polylines[i] for i in idx] if polylines else None)
@@ -357,7 +372,7 @@ def classify_slots(slots, stroke_rects, box_margin=0.15, min_ink=4.0,
                    polylines=None) -> dict[str, str]:
     result = {}
     for slot in slots:
-        idx = [i for i, r in enumerate(stroke_rects) if not (r & slot.row).is_empty]
+        idx = _row_ink(slot, stroke_rects)
         if slot.box_source == "hand-drawn":
             # The box outline itself is not a mark / row content.
             idx = [i for i in idx

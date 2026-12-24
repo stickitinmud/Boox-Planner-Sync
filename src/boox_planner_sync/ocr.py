@@ -547,7 +547,8 @@ def tight_block_rect(page: pymupdf.Page, row: HourRow) -> pymupdf.Rect:
 INK_PAD = 6.0  # pt of white border around ink-only crops
 
 
-def render_ink_png(page: pymupdf.Page, clip: pymupdf.Rect, dpi: int = OCR_DPI) -> bytes:
+def render_ink_png(page: pymupdf.Page, clip: pymupdf.Rect, dpi: int = OCR_DPI,
+                   only: list[pymupdf.Rect] | None = None) -> bytes:
     """PNG of annotation ink inside *clip* only -- no printed page.
 
     Printed planner furniture (hour labels, ruled lines, checkbox
@@ -555,8 +556,19 @@ def render_ink_png(page: pymupdf.Page, clip: pymupdf.Rect, dpi: int = OCR_DPI) -
     a handwriting engine, so crops are re-drawn from stroke
     polylines on white instead of rasterising the page. Strokes
     without recovered vertices fall back to their tight rect outline.
+
+    *only* restricts rendering to those stroke rects (matched by
+    exact bounds, duplicates counted). Per-line notes crops need
+    this: tall handwriting lines overlap vertically, so "any
+    stroke intersecting the clip" drags fragments of the lines
+    above/below into a single-line engine's crop.
     """
     clip = clip & page.rect
+    wanted = None
+    if only is not None:
+        from collections import Counter
+        wanted = Counter((round(r.x0, 2), round(r.y0, 2),
+                          round(r.x1, 2), round(r.y1, 2)) for r in only)
     doc = pymupdf.open()
     try:
         out = doc.new_page(width=clip.width + 2 * INK_PAD,
@@ -567,6 +579,12 @@ def render_ink_png(page: pymupdf.Page, clip: pymupdf.Rect, dpi: int = OCR_DPI) -
         for rect, points in zip(rects, lines, strict=True):
             if (rect & clip).is_empty:
                 continue
+            if wanted is not None:
+                key = (round(rect.x0, 2), round(rect.y0, 2),
+                       round(rect.x1, 2), round(rect.y1, 2))
+                if not wanted.get(key):
+                    continue
+                wanted[key] -= 1
             if points and len(points) >= 2:
                 pts = [(x - clip.x0 + INK_PAD, y - clip.y0 + INK_PAD)
                        for x, y in points]
@@ -654,13 +672,14 @@ def _run_ocr(png: bytes, ocr_fn: OcrFn | None) -> OcrResult | None:
 
 
 def ocr_rect_result(page: pymupdf.Page, rect: pymupdf.Rect,
-                    ocr_fn: OcrFn | None = None) -> OcrResult | None:
+                    ocr_fn: OcrFn | None = None,
+                    only: list[pymupdf.Rect] | None = None) -> OcrResult | None:
     if ocr_fn is None and ocr_disabled():
         return None
     clip = rect & page.rect
     if clip.is_empty:
         return None
-    return _run_ocr(render_ink_png(page, clip), ocr_fn)
+    return _run_ocr(render_ink_png(page, clip, only=only), ocr_fn)
 
 
 def ocr_rect(page: pymupdf.Page, rect: pymupdf.Rect, ocr_fn: OcrFn | None = None) -> str | None:

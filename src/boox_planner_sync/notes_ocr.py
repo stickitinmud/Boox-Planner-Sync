@@ -28,6 +28,7 @@ from __future__ import annotations
 import html
 import os
 import re
+import statistics
 from dataclasses import dataclass, field
 
 import pymupdf
@@ -180,6 +181,34 @@ class _Line:
         r = self.rect
         return (r.y0 + r.y1) / 2
 
+    @property
+    def typical_height(self) -> float:
+        """Median stroke height -- robust against one tall stroke."""
+        return statistics.median(r.height for r in self.rects)
+
+    @property
+    def core_band(self) -> tuple[float, float]:
+        """Median core interval of the line's substantial strokes.
+
+        A stroke's core is its middle 40% vertically: ascenders and
+        descenders are trimmed, so tall cursive spanning two ruled
+        lines still has a core near its x-height band. Medians, not
+        the union rect, so one descender-heavy word cannot drag the
+        band (and the whole line) down into the next line -- the
+        cascade that merged/missing lines in large handwriting.
+        Small marks (i-dots, bullets) do not move the band.
+        """
+        typical = self.typical_height
+        cores = [_core(r) for r in self.rects
+                 if r.height >= 0.5 * typical]
+        return (statistics.median(c[0] for c in cores),
+                statistics.median(c[1] for c in cores))
+
+    @property
+    def core_center_y(self) -> float:
+        top, bottom = self.core_band
+        return (top + bottom) / 2
+
 
 def _is_underline(r: pymupdf.Rect) -> bool:
     return r.width >= 28 and r.height <= 3.5 and r.width >= 8 * max(r.height, 0.5)
@@ -194,31 +223,96 @@ def _is_bullet_mark(r: pymupdf.Rect, line: _Line) -> bool:
     )
 
 
+def _core(r: pymupdf.Rect) -> tuple[float, float]:
+    """Middle 40% of a stroke rect vertically (asc/desc trimmed)."""
+    return (r.y0 + 0.3 * r.height, r.y1 - 0.3 * r.height)
+
+
+def _overlap_ratio(a: tuple[float, float], b: tuple[float, float]) -> float:
+    overlap = min(a[1], b[1]) - max(a[0], b[0])
+    if overlap <= 0:
+        return 0.0
+    return overlap / max(min(a[1] - a[0], b[1] - b[0]), 0.5)
+
+
+def _assign(r: pymupdf.Rect, lines: list[_Line]) -> _Line | None:
+    """Best line for a stroke, by core-band overlap.
+
+    Ruled lines are not consulted: tall handwriting spans two of
+    them, descenders cross into the next line's ascender zone, and
+    centre-distance against the growing union rect cascades --
+    one low word pulls the line centre down, the next line then
+    falls inside tolerance and merges, and TrOCR (single-line)
+    silently drops the merged-away text. Core bands stay put.
+    """
+    core = _core(r)
+    cy = (r.y0 + r.y1) / 2
+    scored = []
+    for line in lines:
+        ratio = _overlap_ratio(core, line.core_band)
+        dist = abs(line.core_center_y - cy)
+        scored.append((ratio, -dist, line))
+    if scored:
+        ratio, _neg_dist, line = max(scored, key=lambda s: (s[0], s[1]))
+        if ratio >= 0.2:
+            return line
+        # Near-identical centres with tiny cores (small writing,
+        # punctuation): still the same line.
+        if -_neg_dist <= max(4.0, 0.22 * max(r.height,
+                                             line.typical_height)):
+            return line
+    # Small detached mark (i-dot, apostrophe, bullet): its core
+    # sits outside every band. Attach to the line whose ink it
+    # horizontally aligns with and whose vertical span it falls
+    # in/near -- an i-dot is midway between two line centres, so
+    # centre distance alone would give it to the line above.
+    if r.height <= 8:
+        candidates = []
+        for line in lines:
+            if not (line.rect.y0 - 6 <= cy <= line.rect.y1 + 6):
+                continue
+            x_gap = min(
+                max(x.x0 - r.x1, r.x0 - x.x1, 0.0) for x in line.rects)
+            # A detached mark above a line's core band (i-dot,
+            # apostrophe in the ascender zone) belongs to that
+            # line, not to the line above whose descender zone it
+            # also falls in.
+            below_core = cy > line.core_band[1]
+            candidates.append((below_core, x_gap,
+                               abs(line.core_center_y - cy), line))
+        if candidates:
+            return min(candidates, key=lambda c: (c[0], c[1], c[2]))[3]
+    return None
+
+
 def cluster_lines(rects: list[pymupdf.Rect]) -> list[_Line]:
     """Group stroke rects into text lines; underlines flag headings."""
     underlines = [r for r in rects if _is_underline(r)]
     ink = [r for r in rects if not _is_underline(r)]
     lines: list[_Line] = []
-    for r in sorted(ink, key=lambda r: ((r.y0 + r.y1) / 2, r.x0)):
-        cy = (r.y0 + r.y1) / 2
-        best = None
-        for line in lines:
-            tol = max(6.0, 0.6 * max(line.rect.height, r.height))
-            if abs(line.center_y - cy) <= tol:
-                best = line
-                break
+    # Substantial strokes first, small detached marks (i-dots,
+    # bullets) after: a dot's centre sorts before its own line's
+    # words, and attaching it to the only line that exists yet
+    # would give it to the line above.
+    for r in sorted(ink, key=lambda r: (r.height <= 8,
+                                        (r.y0 + r.y1) / 2, r.x0)):
+        best = _assign(r, lines)
         if best is None:
             lines.append(_Line(rects=[r]))
         else:
             best.rects.append(r)
-    lines.sort(key=lambda line: line.center_y)
+    lines.sort(key=lambda line: line.core_center_y)
     for u in underlines:
-        # Heading underline sits just below its text line, spanning it.
+        # Heading underline sits just below its text line, spanning
+        # it. Descenders may cross it, so a small negative gap
+        # (underline inside the union rect, below the core band)
+        # still counts.
         above = [line for line in lines
-                 if 0 <= u.y0 - line.rect.y1 <= 8
+                 if -8 <= u.y0 - line.rect.y1 <= 8
+                 and u.y0 >= line.core_band[1] - 2
                  and u.x0 <= line.rect.x1 and u.x1 >= line.rect.x0]
         if above:
-            max(above, key=lambda line: line.rect.y1).underline = True
+            max(above, key=lambda line: line.core_band[1]).underline = True
     return lines
 
 
@@ -258,7 +352,7 @@ def structure_lines(
         crop = pymupdf.Rect(crop.x0 - 3, crop.y0 - 3, crop.x1 + 3, crop.y1 + 3)
         # Bullet items indent from the mark, not the text after it.
         starts.append(min((r.x0 for r in bullets), default=crop.x0 + 3))
-        prepared.append((line, bool(bullets), crop))
+        prepared.append((line, bool(bullets), crop, text_rects))
     if not prepared:
         return []
     # Cluster text starts into indent columns (headings excluded:
@@ -268,8 +362,12 @@ def structure_lines(
         if not columns or start - columns[-1] > 10:
             columns.append(start)
     out: list[NoteLine] = []
-    for (line, has_bullet, crop), start in zip(prepared, starts, strict=True):
-        res = ocr_rect_result(page, crop, ocr_fn=ocr_fn)
+    for (line, has_bullet, crop, text_rects), start in zip(
+            prepared, starts, strict=True):
+        # only=this line's strokes: tall lines overlap vertically,
+        # intersecting-stroke rendering would include fragments of
+        # neighbouring lines (and the bullet/underline) in the crop.
+        res = ocr_rect_result(page, crop, ocr_fn=ocr_fn, only=text_rects)
         text = res.text if res else None
         if not text:
             continue

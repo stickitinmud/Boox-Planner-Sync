@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- **Notes OCR: tall handwriting line segmentation.** Large
+  cursive spanning ~2 ruled lines (Jan 16 notes, 2026-12-24
+  evening: line 1 read, line 2 garbled, following lines mostly
+  missing) broke two ways: centre-vs-growing-union clustering
+  cascaded -- a descender-heavy word dragged the line centre
+  down, the next line fell inside tolerance and merged, and the
+  single-line engine dropped the merged text; and per-line crops
+  rendered any stroke intersecting the clip, dragging fragments
+  of neighbouring lines into the crop. Now strokes cluster by
+  core-band overlap (middle 40% of each stroke, median band per
+  line, best match not first fit; i-dots/bullets attach after
+  substantial strokes, by horizontal alignment + ascender zone),
+  ruled lines are not consulted, and notes crops render only
+  that line's strokes (`render_ink_png(only=...)`, bullet and
+  underline excluded too). OCR-X exclusion unchanged. Synthetic
+  stroke tests only -- the Jan 16 extract was flattened, no
+  annotations to replay; real-ink verification pending.
+
 - **Email body-part toggles in the GUI + selectable HTML.**
   Routes card checkboxes for the plain-text/Markdown part and
   the HTML part, persisted as `BPS_EMAIL_PLAIN`/`BPS_EMAIL_HTML`

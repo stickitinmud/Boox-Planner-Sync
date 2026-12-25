@@ -1724,6 +1724,30 @@ def _annot_rect(annot) -> pymupdf.Rect:
     return annot.rect
 
 
+def ink_centre_y(points, rect: pymupdf.Rect) -> float:
+    """Length-weighted mean y of a stroke polyline.
+
+    Most ink length in a word sits in the x-height band;
+    ascender/descender stems are a minority of the length, so
+    this tracks the writing's body where the rect centre tracks
+    its tallest letter (Jan 22: descenders minted a phantom
+    Top Priorities row, notes line 3 fragmented by letter
+    height). Falls back to the rect centre without vertices.
+    """
+    if not points or len(points) < 2:
+        return (rect.y0 + rect.y1) / 2
+    total = weighted = 0.0
+    for a, b in zip(points, points[1:], strict=False):
+        ax, ay = (a.x, a.y) if hasattr(a, "x") else (a[0], a[1])
+        bx, by = (b.x, b.y) if hasattr(b, "x") else (b[0], b[1])
+        seg = math.hypot(bx - ax, by - ay)
+        total += seg
+        weighted += seg * (ay + by) / 2
+    if total <= 0:
+        return (rect.y0 + rect.y1) / 2
+    return weighted / total
+
+
 def stroke_rects(page: pymupdf.Page) -> list[pymupdf.Rect]:
     """Tight bounds of every ink stroke annotation on *page*."""
     return [_annot_rect(annot) for annot in page.annots() or []]

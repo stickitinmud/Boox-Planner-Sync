@@ -822,8 +822,32 @@ def ocr_ink_rect(page: pymupdf.Page, rect: pymupdf.Rect,
 
 def ocr_ink_rect_result(page: pymupdf.Page, rect: pymupdf.Rect,
                         ocr_fn: OcrFn | None = None,
-                        exclude: pymupdf.Rect | None = None
+                        exclude: pymupdf.Rect | None = None,
+                        only: list[pymupdf.Rect] | None = None
                         ) -> OcrResult | None:
+    """OCR a row crop; *only* restricts to assigned stroke rects.
+
+    Without *only*, any stroke intersecting the tight clip
+    renders -- descenders from the row above included, which
+    OCR'd as a phantom "spr" row on Jan 22. Checklist callers
+    pass their row-assigned ink so a crop shows exactly the
+    strokes that belong to that row.
+    """
+    if only is not None:
+        ink = [r for r in only
+               if exclude is None
+               or not (exclude.x0 <= (r.x0 + r.x1) / 2 <= exclude.x1
+                       and exclude.y0 <= (r.y0 + r.y1) / 2 <= exclude.y1)]
+        if not ink:
+            return None
+        tight = pymupdf.Rect(min(r.x0 for r in ink) - 3,
+                             min(r.y0 for r in ink) - 3,
+                             max(r.x1 for r in ink) + 3,
+                             max(r.y1 for r in ink) + 3) & page.rect
+        if tight.is_empty:
+            return None
+        return ocr_rect_result(page, tight, ocr_fn=ocr_fn,
+                               only=ink, exclude=exclude)
     tight = tight_ink_rect(page, rect, exclude=exclude)
     if tight is None or tight.is_empty:
         return None

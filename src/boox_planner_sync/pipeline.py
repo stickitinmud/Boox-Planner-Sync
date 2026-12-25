@@ -40,7 +40,8 @@ import pymupdf
 from .diff import changed_pages, document_signatures
 from .addresses import recognize_addresses
 from .checklist import (apply_leading_glyph, checkbox_report,
-                        classify_slots, leading_plus_or_t, planner_slots)
+                        classify_slots, leading_plus_or_t, planner_slots,
+                        row_ink_indices)
 from .envelope import (ImapConfig, append_envelope_draft, envelope_mode,
                        envelope_report, page_envelopes)
 from .extract import build_extract, unique_output_path
@@ -222,6 +223,15 @@ class PageResult:
     entry_ics_paths: list[Path] = field(default_factory=list)
     entry_events: list[dict] = field(default_factory=list)
     index_records: list[dict] = field(default_factory=list)
+    # Indexed/general notes (Sean, 2026-12-25): separate email per
+    # note page, full-page OCR + extract; never merged into a day
+    # email. index_title/index_date come from the notes-index entry
+    # when readable; undated notes carry no ICS.
+    notes_markdown: str = ""
+    notes_html: str = ""
+    ocr_reports: list[dict] = field(default_factory=list)
+    index_title: str | None = None
+    index_date: str | None = None
     provenance: dict = field(default_factory=dict)
     routes: list[str] = field(default_factory=lambda: ["personal"])
     route_reason: str = "default-personal (no circle glyph)"
@@ -1230,7 +1240,11 @@ def process(
                                         max(_slot.checkbox.y1, _union.y1))
                                 _res = ocr_ink_rect_result(
                                     page, _slot.row, notes_ocr_fn,
-                                    exclude=_exclude)
+                                    exclude=_exclude,
+                                    only=[_rects[i] for i in
+                                          row_ink_indices(
+                                              _slot, _rects, _lines,
+                                              _slots)])
                                 _rec["text"] = apply_leading_glyph(
                                     ((_res.text if _res else None)
                                      or "").strip(),
@@ -1855,14 +1869,22 @@ def process(
                 idx_records = index_records(doc[idx], idx, ocr_fn=entry_ocr)
             note_date = None
             note_date_source = "written-date"
+            index_title = None
+            index_date = None
             if kind == "note":
                 note_date = parse_written_date("\n".join(doc[idx].get_text().splitlines()[:5]))
                 if note_date is None:
                     for records in (state.data.get("notes_index") or {}).values():
                         for rec in records or []:
-                            if rec.get("note_page") == idx + 1 and rec.get("date"):
-                                note_date = date.fromisoformat(rec["date"])
-                                note_date_source = "index-entry-date"
+                            if rec.get("note_page") == idx + 1 or (
+                                meta.get("note_number") is not None
+                                and rec.get("note_number") == meta.get("note_number")
+                            ):
+                                index_title = rec.get("title") or index_title
+                                if rec.get("date"):
+                                    index_date = rec["date"]
+                                    note_date = date.fromisoformat(rec["date"])
+                                    note_date_source = "index-entry-date"
                 if note_date is None and not ocr_off:
                     heading = ocr_rect(
                         doc[idx],
@@ -1990,6 +2012,44 @@ def process(
                         ).record()
             if idx_records:
                 state.data.setdefault("notes_index", {})[str(idx + 1)] = idx_records
+            # Full-page OCR for indexed/general notes + index page:
+            # same segmentation/chunking as day notes. Gated like
+            # notes OCR (explicit BPS_NOTES_OCR=on overrides global
+            # off); email layer applies the route gate.
+            page_notes_md = page_notes_html = ""
+            page_ocr_reports: list[dict] = []
+            if kind in ("note", "notes-index"):
+                from .notes_ocr import full_page_markdown as _full_md
+                from .notes_ocr import notes_ocr_mode as _pmode
+                if _pmode() != "off" and (notes_ocr_fn is not None or not ocr_off):
+                    page_notes_md, page_notes_html = _full_md(
+                        doc[idx], ocr_fn=notes_ocr_fn,
+                        reports=page_ocr_reports, context=kind)
+            # Dated index entry: the note page email carries the
+            # all-day ICS too (undated notes never get an ICS).
+            if (kind == "note" and index_date
+                    and meta.get("note_number") is not None
+                    and not entry_paths):
+                entry_date = date.fromisoformat(index_date)
+                entry_state = state.data.setdefault("note_entries", {})
+                key = f"{meta['note_number']}:{index_date}"
+                seq = entry_state.get(key, {}).get("sequence", 0)
+                if key not in entry_state:
+                    entry_state[key] = {"sequence": seq, "page": idx + 1}
+                ics_rel = claim(root / "ics" / f"note-{meta['note_number']}-{index_date}.ics")
+                entry_path = out_dir / ics_rel
+                entry_path.parent.mkdir(parents=True, exist_ok=True)
+                entry_path.write_text(build_note_ics(
+                    entry_date, meta["note_number"], seq,
+                    extract_rel.name, title=index_title,
+                    provenance=dated(entry_date, "index-entry-date",
+                                     page=idx, kind=kind)))
+                entry_paths.append(entry_path)
+                entry_events.append({
+                    "note_number": meta["note_number"],
+                    "date": index_date, "sequence": seq,
+                    "provenance": dated(entry_date, "index-entry-date",
+                                        page=idx, kind=kind).record()})
             page_routing = resolve_routes(
                 routing_glyph_kinds(stroke_rects(doc[idx]), stroke_polylines(doc[idx])),
                 [kind],
@@ -2005,6 +2065,11 @@ def process(
                     entry_ics_paths=entry_paths,
                     entry_events=entry_events,
                     index_records=idx_records,
+                    notes_markdown=page_notes_md,
+                    notes_html=page_notes_html,
+                    ocr_reports=page_ocr_reports,
+                    index_title=index_title,
+                    index_date=index_date,
                     provenance=prov.record(),
                     routes=page_routing["routes"],
                     route_reason=page_routing["reason"],
@@ -2103,6 +2168,9 @@ def _write_manifest(out_dir: Path, result: RunResult) -> None:
                 "entry_events": p.entry_events,
                 "entry_ics": [x.name for x in p.entry_ics_paths],
                 "index_records": p.index_records,
+                "index_title": p.index_title,
+                "index_date": p.index_date,
+                "notes_ocr": bool(p.notes_markdown),
                 "provenance": p.provenance,
                 "extract": p.extract_path.name if p.extract_path else None,
             }

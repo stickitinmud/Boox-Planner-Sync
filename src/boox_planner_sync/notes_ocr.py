@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 
 import pymupdf
 
-from .glyphs import stroke_polylines, stroke_rects
+from .glyphs import ink_centre_y, stroke_polylines, stroke_rects
 from .ocr import OcrFn, ocr_disabled, ocr_rect_result
 from .zones import PageZones, derive_zones
 
@@ -167,6 +167,14 @@ class NoteLine:
 @dataclass
 class _Line:
     rects: list = field(default_factory=list)
+    # Ink-density centre per rect (parallel to rects) when stroke
+    # polylines are available; rect centre otherwise. A word
+    # stroke's rect spans ascender to descender, but most of its
+    # ink length sits in the x-height band -- the rect centre
+    # jitters with whichever tall letter the word happens to
+    # contain, the ink centre does not (Jan 22 line 3 fragmented
+    # into ascender / x-height / descender clusters).
+    centres: list = field(default_factory=list)
     underline: bool = False
 
     @property
@@ -199,7 +207,8 @@ class _Line:
         Small marks (i-dots, bullets) do not move the band.
         """
         typical = self.typical_height
-        cores = [_core(r) for r in self.rects
+        centres = self.centres or [None] * len(self.rects)
+        cores = [_core(r, c) for r, c in zip(self.rects, centres, strict=True)
                  if r.height >= 0.5 * typical]
         return (statistics.median(c[0] for c in cores),
                 statistics.median(c[1] for c in cores))
@@ -223,9 +232,14 @@ def _is_bullet_mark(r: pymupdf.Rect, line: _Line) -> bool:
     )
 
 
-def _core(r: pymupdf.Rect) -> tuple[float, float]:
-    """Middle 40% of a stroke rect vertically (asc/desc trimmed)."""
-    return (r.y0 + 0.3 * r.height, r.y1 - 0.3 * r.height)
+def _core(r: pymupdf.Rect, centre: float | None = None) -> tuple[float, float]:
+    """Middle 40% vertically, centred on the ink-density centre
+    when known (asc/desc trimmed either way)."""
+    cy = centre if centre is not None else (r.y0 + r.y1) / 2
+    half = 0.2 * r.height
+    return (cy - half, cy + half)
+
+
 
 
 def _overlap_ratio(a: tuple[float, float], b: tuple[float, float]) -> float:
@@ -235,7 +249,8 @@ def _overlap_ratio(a: tuple[float, float], b: tuple[float, float]) -> float:
     return overlap / max(min(a[1] - a[0], b[1] - b[0]), 0.5)
 
 
-def _assign(r: pymupdf.Rect, lines: list[_Line]) -> _Line | None:
+def _assign(r: pymupdf.Rect, lines: list[_Line],
+            centre: float | None = None) -> _Line | None:
     """Best line for a stroke, by core-band overlap.
 
     Ruled lines are not consulted: tall handwriting spans two of
@@ -245,8 +260,8 @@ def _assign(r: pymupdf.Rect, lines: list[_Line]) -> _Line | None:
     falls inside tolerance and merges, and TrOCR (single-line)
     silently drops the merged-away text. Core bands stay put.
     """
-    core = _core(r)
-    cy = (r.y0 + r.y1) / 2
+    core = _core(r, centre)
+    cy = centre if centre is not None else (r.y0 + r.y1) / 2
     scored = []
     for line in lines:
         ratio = _overlap_ratio(core, line.core_band)
@@ -285,43 +300,64 @@ def _assign(r: pymupdf.Rect, lines: list[_Line]) -> _Line | None:
     return None
 
 
-def cluster_lines(rects: list[pymupdf.Rect]) -> list[_Line]:
-    """Group stroke rects into text lines; underlines flag headings."""
-    underlines = [r for r in rects if _is_underline(r)]
-    ink = [r for r in rects if not _is_underline(r)]
+def cluster_lines(rects: list[pymupdf.Rect],
+                  polylines: list | None = None) -> list[_Line]:
+    """Group stroke rects into text lines; underlines flag headings.
+
+    *polylines*, when given, parallels *rects* and supplies
+    ink-density centres (see ink_centre_y); rect-only clustering
+    is the fallback for flattened ink.
+    """
+    pairs = [(r, ink_centre_y(polylines[i], r)
+              if polylines and i < len(polylines) else None)
+             for i, r in enumerate(rects)]
+    underlines = [r for r, _c in pairs if _is_underline(r)]
+    ink = [(r, c) for r, c in pairs if not _is_underline(r)]
     lines: list[_Line] = []
     # Substantial strokes first, small detached marks (i-dots,
     # bullets) after: a dot's centre sorts before its own line's
     # words, and attaching it to the only line that exists yet
     # would give it to the line above.
-    for r in sorted(ink, key=lambda r: (r.height <= 8,
-                                        (r.y0 + r.y1) / 2, r.x0)):
-        best = _assign(r, lines)
+    for r, c in sorted(ink, key=lambda rc: (
+            rc[0].height <= 8,
+            rc[1] if rc[1] is not None else (rc[0].y0 + rc[0].y1) / 2,
+            rc[0].x0)):
+        best = _assign(r, lines, c)
         if best is None:
-            lines.append(_Line(rects=[r]))
+            lines.append(_Line(rects=[r], centres=[c]))
         else:
             best.rects.append(r)
-    lines.sort(key=lambda line: line.core_center_y)
+            best.centres.append(c)
     # Merge fragments of one text line split by ascender/x-height
     # centre jitter (Jan 18: 4 written lines became 10 OCR
-    # fragments, out of order). Two clusters whose core centres
-    # sit much closer than a line height are one line; genuinely
-    # distinct tall lines sit ~24-28 pt apart at 36-44 pt stroke
-    # height (ratio >= ~0.6), fragments sit at ratio < ~0.45.
-    merged: list[_Line] = []
-    for line in lines:
-        if merged:
-            prev = merged[-1]
-            gap = line.core_center_y - prev.core_center_y
-            scale = max(prev.typical_height, line.typical_height)
-            x_overlap = min(prev.rect.x1, line.rect.x1) \
-                - max(prev.rect.x0, line.rect.x0)
-            if gap < 0.45 * scale and x_overlap > -20:
-                prev.rects.extend(line.rects)
-                prev.underline = prev.underline or line.underline
-                continue
-        merged.append(line)
-    lines = merged
+    # fragments; Jan 22 line 3, "It's just one of hundreds",
+    # split into ascender / x-height / descender fragments).
+    # Best pair first, iteratively: fragments of one line sit
+    # closer than the line pitch, and merging the closest pair
+    # first stops a fragment being swallowed by the neighbouring
+    # line before its own line claims it. Genuinely distinct
+    # tall lines sit ~24-28 pt apart, so the absolute cap keeps
+    # them distinct however tall the strokes are; small writing
+    # (15 pt pitch, ~11 pt strokes) is protected by the ratio.
+    while len(lines) > 1:
+        lines.sort(key=lambda line: line.core_center_y)
+        best = None
+        for a, b in zip(lines, lines[1:], strict=False):
+            gap = b.core_center_y - a.core_center_y
+            scale = max(a.typical_height, b.typical_height)
+            x_overlap = min(a.rect.x1, b.rect.x1) \
+                - max(a.rect.x0, b.rect.x0)
+            if gap < min(19.0, 0.65 * scale) and x_overlap > -20:
+                if best is None or gap < best[0]:
+                    best = (gap, a, b)
+        if best is None:
+            break
+        _gap, a, b = best
+        a.rects.extend(b.rects)
+        a.centres.extend(b.centres or [None] * len(b.rects))
+        a.underline = a.underline or b.underline
+        lines.remove(b)
+    lines.sort(key=lambda line: line.core_center_y)
     for u in underlines:
         # Heading underline sits just below its text line, spanning
         # it. Descenders may cross it, so a small negative gap
@@ -461,10 +497,12 @@ def structure_lines(
         return []
     if use_markers is None:
         use_markers = markers_enabled()
-    ink = [r for r in stroke_rects(page)
-           if rect.x0 <= (r.x0 + r.x1) / 2 <= rect.x1
-           and rect.y0 <= (r.y0 + r.y1) / 2 <= rect.y1]
-    raw = cluster_lines(ink)
+    ink_pairs = [(r, pts) for r, pts in zip(
+        stroke_rects(page), stroke_polylines(page))
+        if rect.x0 <= (r.x0 + r.x1) / 2 <= rect.x1
+        and rect.y0 <= (r.y0 + r.y1) / 2 <= rect.y1]
+    raw = cluster_lines([r for r, _p in ink_pairs],
+                        [p for _r, p in ink_pairs])
     if not raw:
         return []
     # Indent baseline = leftmost text start (bullet marks excluded).
@@ -641,6 +679,45 @@ def reflect_markdown(
             if line.confidence is not None or line.weakest_token:
                 reports.append({
                     "context": "reflect", "text": line.text,
+                    "confidence": line.confidence,
+                    "alternatives": line.alternatives,
+                    "tokens": line.tokens,
+                    "weakest_token": line.weakest_token,
+                    "low_confidence": is_low_confidence(
+                        line.confidence, line.weakest_token)})
+    return render_markdown(lines), render_html(lines)
+
+
+def full_page_markdown(
+    page: pymupdf.Page,
+    ocr_fn: OcrFn | None = None,
+    reports: list | None = None,
+    context: str = "note",
+) -> tuple[str, str]:
+    """(markdown, html) OCR of a full indexed/general notes page.
+
+    Same line segmentation + long-line word-gap chunking as the
+    day notes section (structure_lines), over the whole page below
+    the printed header. OCR+X at the top-left excludes the page.
+    Best-effort: ("", "") when OCR is off/unavailable/no ink lines.
+    """
+    if ocr_fn is None and ocr_disabled():
+        return "", ""
+    rect = pymupdf.Rect(8, 40, page.rect.x1 - 4, page.rect.y1 - 4)
+    if ocr_excluded(page, rect):
+        return "", ""
+    try:
+        lines = structure_lines(page, rect, ocr_fn=ocr_fn)
+    except Exception:  # OCR is best-effort, never crash the poll
+        return "", ""
+    if not lines:
+        return "", ""
+    if reports is not None:
+        from .ocr import is_low_confidence
+        for line in lines:
+            if line.confidence is not None or line.weakest_token:
+                reports.append({
+                    "context": context, "text": line.text,
                     "confidence": line.confidence,
                     "alternatives": line.alternatives,
                     "tokens": line.tokens,

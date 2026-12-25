@@ -23,7 +23,8 @@ import pymupdf
 from .checklist import (ChecklistConfig, apply_leading_glyph,
                         checkbox_report, classify_slots, is_own_annotation,
                         leading_plus_or_t, normalize_task_title,
-                        planner_slots, plus_on_checkbox, todo_slots)
+                        planner_slots, plus_on_checkbox, row_ink_indices,
+                        todo_slots)
 from .glyphs import stroke_polylines, stroke_rects
 from .ocr import ocr_ink_rect_result, render_ink_png
 from .pagemap import derive_page_map
@@ -146,8 +147,10 @@ def read_planner_checklist(doc, config: ChecklistConfig, ocr_fn=None,
                     min(slot.checkbox.x0, union.x0),
                     min(slot.checkbox.y0, union.y0),
                     union.x1 + 1, max(slot.checkbox.y1, union.y1))
-            res = (ocr_ink_rect_result(page, slot.row, ocr_fn,
-                                       exclude=exclude)
+            res = (ocr_ink_rect_result(
+                       page, slot.row, ocr_fn, exclude=exclude,
+                       only=[rects[i] for i in row_ink_indices(
+                           slot, rects, lines, slots)])
                    if st != "ambiguous" else None)
             text = res.text if res else None
             text = apply_leading_glyph(text, leading)
@@ -179,8 +182,10 @@ def read_todo_checklist(doc, file_stem: str, config, ocr_fn=None) -> list[dict]:
             st = states[slot.task_uid]
             if st == "empty":
                 continue
-            res = ocr_ink_rect_result(page, slot.row, ocr_fn,
-                                      exclude=slot.checkbox)
+            res = ocr_ink_rect_result(
+                page, slot.row, ocr_fn, exclude=slot.checkbox,
+                only=[rects[i] for i in row_ink_indices(
+                    slot, rects, lines, slots)])
             observations.append({
                 "slot": slot, "state": st,
                 "ocr_text": res.text if res else None,

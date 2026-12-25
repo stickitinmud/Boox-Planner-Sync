@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- **Ink-density centres: no descender phantom row, notes lines
+  stop fragmenting by letter height, plus below the list is
+  not a tick.** Jan 22 test (checked 2026-12-25): Top
+  Priorities "Top priorities / State elections / US Congress /
+  +123" (plus below the last printed box) came back with a
+  phantom "spr" row from the descenders of "Top priorities"
+  and "123" marked done/tick; notes line 3 ("It's just one of
+  hundreds") fragmented into ascender/x-height/descender
+  clusters while line 1 read perfectly. Root cause in both:
+  stroke rect centres track the tallest letter, not the
+  writing. Row membership and notes line clustering now use
+  the length-weighted ink centre of each stroke polyline
+  (most ink length sits in the x-height band), strokes assign
+  to their nearest row centre, row OCR crops render only
+  row-assigned ink, and notes fragment merging is best-pair
+  first with an absolute 19 pt cap (distinct tall lines at
+  24-28 pt pitch stay distinct). A plus in the checkbox
+  column below the last printed box is title text "+123",
+  open -- never a tick in the box above, never force-add.
+  Synthetic Jan 22 geometry tests; real-ink verification
+  pending Pull+Poll and a retest page.
+
 - **Long notes lines chunk at word gaps; reflect OCR; outbox
   reasons.** Jan 18 (2026-12-24 22:12 email, extract cross-
   referenced visually): 4 full-width notes lines (~265x30 pt,

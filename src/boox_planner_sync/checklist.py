@@ -235,11 +235,38 @@ def detect_hand_drawn_boxes(rects, polylines, zone_rect, printed=()):
 
 
 def classify_mark(checkbox, stroke_rects, polylines=None) -> str:
-    """Mark inside a box: x | tick | filled | mark | none."""
+    """Mark inside a box: x | tick | plus | filled | mark | none."""
     inner = [(r, (polylines[i] if polylines and i < len(polylines) else None))
              for i, r in enumerate(stroke_rects)
              if not (r & checkbox).is_empty
              and not _is_frame_stroke(r, checkbox)]
+    # A plus in the checkbox column -- on the box, or below the
+    # last printed box where the next box would be (Jan 22
+    # "+123") -- is a plus, never a tick: its vertical arm
+    # reaching into the padded box is not a done mark. The
+    # horizontal arm may sit wholly below the box, so look in a
+    # padded column, not just inside the box.
+    column = pymupdf.Rect(checkbox.x0 - 5, checkbox.y0 - 5,
+                          checkbox.x1 + 5, checkbox.y1 + 14)
+    # No frame-stroke exclusion here: plus arms hug the box
+    # column and read as frame edges, while real frame edges
+    # only cross at corners (crossbar frac ~0 or ~1, rejected).
+    near_idx = [i for i, r in enumerate(stroke_rects)
+                if not (r & column).is_empty
+                and checkbox.x0 - 6 <= (r.x0 + r.x1) / 2 <= checkbox.x1 + 6]
+    pair = _cross_pair(stroke_rects, near_idx)
+    if pair:
+        v, h = pair
+        frac = ((h.y0 + h.y1) / 2 - v.y0) / max(v.height, 0.5)
+        if 0.25 <= frac <= 0.75 and v.height >= 0.5 * checkbox.height \
+                and h.width >= 0.5 * checkbox.width:
+            return "plus"
+    if polylines:
+        for i in near_idx:
+            cross = _single_stroke_cross(
+                polylines[i] if i < len(polylines) else None)
+            if cross and 0.25 <= cross[1] <= 0.75:
+                return "plus"
     if not inner:
         return "none"
     diagonals = []
@@ -322,7 +349,7 @@ def _single_stroke_cross(points):
     return union, frac
 
 
-def plus_on_checkbox(slot, stroke_rects) -> bool:
+def plus_on_checkbox(slot, stroke_rects, polylines=None, slots=None) -> bool:
     """Plus drawn ON the printed checkbox (2026-12-24).
 
     Placement is semantic: a plus in the checkbox column means
@@ -332,9 +359,8 @@ def plus_on_checkbox(slot, stroke_rects) -> bool:
     instead (see leading_plus_or_t).
     """
     box = slot.checkbox
-    idx = [i for i in _row_ink(slot, stroke_rects)
-           if not _is_frame_stroke(stroke_rects[i], box)
-           and not (stroke_rects[i] & pymupdf.Rect(
+    idx = [i for i in _row_ink(slot, stroke_rects, polylines, slots)
+           if not (stroke_rects[i] & pymupdf.Rect(
                box.x0 - 3, box.y0 - 3, box.x1 + 3, box.y1 + 3)).is_empty
            and box.x0 - 4 <= (stroke_rects[i].x0 + stroke_rects[i].x1) / 2
            <= box.x1 + 4]
@@ -363,6 +389,36 @@ def leading_plus_or_t(slot, stroke_rects, polylines=None):
     (see _cross_pair), a plus overlapping the checkbox's right
     edge, and a plus/t drawn as one continuous stroke."""
     box = slot.checkbox
+    # Plus below the (last) printed box, in the checkbox column,
+    # left of the writing (Jan 22 "+123" under the list): there
+    # is no box for it to be on, so it is title text "+123",
+    # open -- not a tick in the box above and not force-add.
+    below_idx = [i for i in range(len(stroke_rects))
+                 if box.x0 - 6 <= (stroke_rects[i].x0
+                                   + stroke_rects[i].x1) / 2 <= box.x1 + 6
+                 and box.y0 <= stroke_rects[i].y0
+                 and stroke_rects[i].y1 <= slot.row.y1 + slot.row.height]
+    pair = _cross_pair(stroke_rects, below_idx)
+    union = None
+    if pair:
+        v, h = pair
+        frac = ((h.y0 + h.y1) / 2 - v.y0) / max(v.height, 0.5)
+        if 0.25 <= frac <= 0.75:
+            union = pymupdf.Rect(v) | h
+    elif polylines:
+        for i in below_idx:
+            cross = _single_stroke_cross(
+                polylines[i] if i < len(polylines) else None)
+            if cross and 0.25 <= cross[1] <= 0.75:
+                union = cross[0]
+                break
+    if union is not None and (union.y0 + union.y1) / 2 > box.y1 - 1 \
+            and (union.y0 + union.y1) / 2 <= slot.row.y1 + 0.35 * slot.row.height:
+        rest = [r for r in stroke_rects
+                if r.x0 >= union.x1 - 2
+                and union.y0 - 6 <= (r.y0 + r.y1) / 2 <= union.y1 + 6]
+        if rest:
+            return "plus", union
     idx = [i for i in range(len(stroke_rects))
            if stroke_rects[i].x0 >= box.x1 - 4
            and stroke_rects[i].x1 > box.x1
@@ -474,14 +530,50 @@ def planner_slots(day: date, page, page_number: int, zones,
     return slots
 
 
-def _row_ink(slot, stroke_rects) -> list[int]:
-    """Strokes belonging to a row: centre inside the row band.
-    Rect-intersection alone let tall writing ("Jan 11", Jan 11
-    extract) bleed into rows above/below, minting phantom
-    open items in email + Tasks."""
+def _row_ink(slot, stroke_rects, polylines=None, slots=None) -> list[int]:
+    """Strokes belonging to a row, by ink-density centre.
+
+    Rect-intersection alone let tall writing ("Jan 11") bleed
+    into rows above/below, minting phantom items; rect-centre
+    membership still did when a descender-heavy word's centre
+    landed in the row below (Jan 22 phantom "spr" from the
+    descenders of "Top priorities"). The ink-density centre
+    sits in the x-height body, so the stroke belongs to the
+    row its writing is in. With *slots* given, each stroke
+    goes to its nearest row centre (within a pitch and a
+    quarter), which also claims a plus written below the last
+    printed box for that last row instead of dropping it.
+    """
+    from .glyphs import ink_centre_y
+
+    def centre(i):
+        pts = polylines[i] if polylines and i < len(polylines) else None
+        return ink_centre_y(pts, stroke_rects[i])
+
+    if slots:
+        centres = [(sl.row.y0 + sl.row.y1) / 2 for sl in slots]
+        diffs = [b - a for a, b in zip(sorted(centres), sorted(centres)[1:], strict=False)
+                 if b > a]
+        pitch = sorted(diffs)[len(diffs) // 2] if diffs else slot.row.height
+        own = (slot.row.y0 + slot.row.y1) / 2
+        out = []
+        for i, r in enumerate(stroke_rects):
+            if r.x1 < slot.row.x0 - 6 or r.x0 > slot.row.x1 + 6:
+                continue
+            cy = centre(i)
+            if abs(cy - own) > 1.25 * pitch:
+                continue
+            if min(centres, key=lambda c: abs(c - cy)) != own:
+                continue
+            out.append(i)
+        return out
     return [i for i, r in enumerate(stroke_rects)
             if not (r & slot.row).is_empty
-            and slot.row.y0 <= (r.y0 + r.y1) / 2 <= slot.row.y1]
+            and slot.row.y0 <= centre(i) <= slot.row.y1]
+
+
+# Public name for OCR callers restricting crops to assigned ink.
+row_ink_indices = _row_ink
 
 
 def checkbox_report(slots, states, stroke_rects, polylines=None) -> list[dict]:
@@ -491,11 +583,11 @@ def checkbox_report(slots, states, stroke_rects, polylines=None) -> list[dict]:
         st = states.get(slot.task_uid, "empty")
         if st == "empty" and slot.box_source == "printed":
             continue  # untouched printed slot: nothing to evaluate
-        idx = _row_ink(slot, stroke_rects)
+        idx = _row_ink(slot, stroke_rects, polylines, slots)
         mark = classify_mark(
             slot.checkbox, [stroke_rects[i] for i in idx],
             [polylines[i] for i in idx] if polylines else None)
-        force = plus_on_checkbox(slot, stroke_rects)
+        force = plus_on_checkbox(slot, stroke_rects, polylines, slots)
         if force and mark not in ("x", "tick"):
             mark = "plus"
         report.append({
@@ -543,7 +635,7 @@ def classify_slots(slots, stroke_rects, box_margin=0.15, min_ink=4.0,
                    polylines=None) -> dict[str, str]:
     result = {}
     for slot in slots:
-        idx = _row_ink(slot, stroke_rects)
+        idx = _row_ink(slot, stroke_rects, polylines, slots)
         if slot.box_source == "hand-drawn":
             # The box outline itself is not a mark / row content.
             idx = [i for i in idx
@@ -556,12 +648,14 @@ def classify_slots(slots, stroke_rects, box_margin=0.15, min_ink=4.0,
         if not idx:
             result[slot.task_uid] = "empty"
             continue
-        if plus_on_checkbox(slot, stroke_rects):
-            # Plus on the box = force-add, never a done mark
-            # (unless a real x/tick is also in the box).
-            mark = classify_mark(
-                slot.checkbox, [stroke_rects[i] for i in idx],
-                [polylines[i] for i in idx] if polylines else None)
+        mark = classify_mark(
+            slot.checkbox, [stroke_rects[i] for i in idx],
+            [polylines[i] for i in idx] if polylines else None)
+        if mark == "plus" or plus_on_checkbox(
+                slot, stroke_rects, polylines, slots):
+            # Plus on the box = force-add, plus below the last
+            # box = title text; neither is a done mark (unless a
+            # real x/tick is also in the box).
             if mark not in ("x", "tick"):
                 result[slot.task_uid] = "open"
                 continue

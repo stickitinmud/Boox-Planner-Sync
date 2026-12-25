@@ -94,6 +94,60 @@ work-routed (per-section policy is an open question).
 - Changed index/note/overview pages emit a flattened extract under
   `extracts/pages/<kind>-<page>.pdf` and a manifest `pages` record.
 
+## Weekly/monthly planning reminders
+
+Ink on a weekly view is planning for that week (e.g. Monday
+"test incoming invoice", Tuesday "test outgoing invoice",
+Wednesday "test France adapter" in calendar week 13): OCR per
+day cell, then one reminder email Monday 8:30 AM of that week
+showing the week ahead with each item slotted to its day,
+extract attached. Ink on a monthly view subdivides into
+week-sized packages, one per calendar-week row touched (up to
+4-6), each scheduling the same Monday 8:30 AM email; a month in
+one email would not be remembered. Future weeks hold in state
+(`planning_reminders`); the ordinary 2-minute poll is the
+scheduler and sends when due (`BPS_TIMEZONE`, default
+Europe/Berlin), no extra daemon. Current ongoing week with
+Monday 8:30 passed sends on the next poll (documented choice).
+A week already finished gets no reminder email at all -- jury
+still out (Sean, 2026-12-25); the planner extract/calendar
+record is probably enough, so past-week ink is extract/record
+only, never scheduled and never immediate. Re-touching before
+Monday revises the scheduled reminder (latest OCR/extract per
+source page wins; weekly + monthly ink for the same week merge
+into one reminder) instead of duplicating it. Baseline/flood
+guard apply upstream: historical ink on registration/template
+swap schedules nothing.
+
+Geometry is measured from the page, never hardcoded: day-cell
+dates come from hyperlink targets into the page map, header
+words give weekly column/row starts, printed grid lines give
+monthly boundaries. Measured on the blank dailycal 2027:
+weekly is 3 columns x 3 rows (Mon-Wed / Thu-Sat / Sun + Notes
+spanning columns 2-3), cells about 125x185 pt; monthly is
+7 columns x 4-6 week rows, cells about 54x57 pt, Notes columns
+below the grid. Boundaries are hard: each day cell is OCR'd
+separately, never a full-width crop of a week/month page, and
+no sentence is read across Mon-Fri cells; a computed cell wider
+than 60% of the page is refused as a geometry bug. Monthly
+writing space per day is much smaller, so handwriting there is
+smaller and TrOCR (384x384 squash, single-line model) will read
+it worse than weekly cells; per-cell crops are the mitigation
+available without swapping engines. Synthetic/blank-planner
+tests only; real-ink verification pending.
+
+Absolutes softened: a sentence may span the entire week. A box
+or circle drawn around a time period in weekly/monthly/quarterly
+(and year) views schedules that period as an all-day multi-day
+event (potentially multi-week/multi-month on coarser views),
+DTEND exclusive; the enclosed sentence/grouping of words is the
+event title (OCR of enclosed ink, outline excluded). Cell OCR is
+the default; an enclosing stroke overrides the span, so covered
+cells produce no per-cell fragments. The Monday 8:30 AM reminder
+for the week the range starts in attaches the multi-day ICS.
+Range identity is start/end (deterministic UID, SEQUENCE bumps
+on revision); re-touch revises title/reminder, no duplicates.
+
 ## Future: envelope recipient (planned, Phase 1)
 
 Planned only, not implemented. `@` identifies the recipient

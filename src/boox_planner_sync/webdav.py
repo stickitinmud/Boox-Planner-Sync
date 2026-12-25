@@ -612,6 +612,7 @@ class Poller:
         graph_client=None,
         caldav_client=None,
         notes_job_runner=None,
+        now_fn=None,
     ):
         self.config = config
         self.state = state
@@ -628,6 +629,8 @@ class Poller:
         # inject a synchronous runner.
         self.notes_job_runner = notes_job_runner
         self._pending_notes_jobs: list = []
+        # Injectable clock (planning reminders Monday 8:30 AM).
+        self.now_fn = now_fn
 
     def _status(self, message: str, level: str = "info") -> None:
         self.log(status_line(message, self.config.log_format, level=level))
@@ -715,6 +718,28 @@ class Poller:
         except Exception as exc:
             print(f"sent-object log mirror failed: {exc}", file=sys.stderr)
 
+    def _send_due_planning_reminders(self) -> None:
+        """Monday 8:30 AM weekly/monthly planning reminders.
+
+        The 2-minute poll is the scheduler (no extra daemon):
+        future weeks hold in state until due, current ongoing
+        week sends on the next poll, finished weeks never email. Runs even on no-change polls.
+        """
+        try:
+            from .planning import send_due_reminders
+            now = self.now_fn() if self.now_fn else None
+            sent = send_due_reminders(
+                self.state, self.config.email,
+                smtp_factory=self.smtp_factory, now=now)
+            if sent:
+                _stats.record_emails(sent)
+                self._status(
+                    f"planning reminders: sent {sent} week-ahead email(s)")
+                self.state.save()
+        except Exception as exc:
+            print(f"planning reminder send failed: {exc}",
+                  file=sys.stderr)
+
     def poll_once(self) -> RunResult | None:
         """One poll, timed and counted (stats for nerds).
 
@@ -762,6 +787,7 @@ class Poller:
         """
         # Queued deliveries retry even when the planners are unchanged.
         retention = self.config.retention or RetentionConfig()
+        self._send_due_planning_reminders()
         try:
             _stats.record_emails(retry_pending_deliveries(
                 self.config.email, self.state, self.smtp_factory) or 0)
@@ -861,6 +887,9 @@ class Poller:
                 emitted += len([d for d in result.days if not d.skipped_erasure]) + len(
                     result.pages
                 )
+        # Newly scheduled past/current-week reminders send this
+        # same poll, not the next one.
+        self._send_due_planning_reminders()
         if not results:
             if errors and len(errors) == len(paths):
                 raise errors[0]

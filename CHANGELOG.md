@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Weekly/monthly planning reminders, Monday 8:30 AM.** Weekly
+  ink OCRs per day cell and schedules one week-ahead email for
+  Monday 8:30 AM of that week (items slotted by day, extract
+  attached); monthly ink splits into week-sized packages, one
+  Monday email per touched week row. Future weeks hold in state,
+  the 2-minute poll sends when due (`BPS_TIMEZONE`, default
+  Europe/Berlin), current ongoing week sends next poll, finished
+  weeks never email (extract/record only, undecided). Re-touch
+  before Monday revises, weekly+monthly merge, baseline/flood
+  guard unchanged. Hard cell boundaries, never full-width OCR;
+  monthly cells much smaller, OCR expected worse. Synthetic/
+  blank-planner tests only, real-ink verification pending.
+
 - **Indexed/general notes: one aggregate email per poll, async.**
   Sean wrote on Note 3 (2026-12-25) and nothing arrived: non-day
   pages were uploaded to Extracts and delivered to Google/Graph

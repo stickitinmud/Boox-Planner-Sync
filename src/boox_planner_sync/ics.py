@@ -491,6 +491,7 @@ def build_range_ics(
     page_kind: str,
     now: datetime | None = None,
     provenance: Provenance | dict | None = None,
+    title: str = "",
 ) -> str:
     """Multi-day all-day event from a boxed/circled date range.
 
@@ -508,7 +509,7 @@ def build_range_ics(
         f"DTSTAMP:{now.strftime('%Y%m%dT%H%M%SZ')}",
         f"DTSTART;VALUE=DATE:{start.strftime('%Y%m%d')}",
         f"DTEND;VALUE=DATE:{(end + timedelta(days=1)).strftime('%Y%m%d')}",
-        f"SUMMARY:{_escape(f'Planner block - {start.isoformat()} to {end.isoformat()}')}",
+        f"SUMMARY:{_escape(title.strip() or f'Planner block - {start.isoformat()} to {end.isoformat()}')}",
         "DESCRIPTION:"
         + _escape(
             f"Boxed/circled date range on {page_kind} page. Extract: {extract_name}\n"

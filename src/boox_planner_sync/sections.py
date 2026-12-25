@@ -179,6 +179,11 @@ class DateRange:
     end: date  # inclusive
     dates: list[date] = field(default_factory=list)
     contiguous: bool = True
+    # Enclosed handwriting OCR'd as the event title (Sean,
+    # 2026-12-25: box/circle around a period, sentence inside
+    # e.g. "vacation Aruba scuba" spanning the week).
+    title: str = ""
+    rect: pymupdf.Rect | None = None
 
     def record(self, page: int, kind: str) -> dict:
         return {
@@ -188,10 +193,47 @@ class DateRange:
             "end": self.end.isoformat(),
             "dates": [d.isoformat() for d in self.dates],
             "contiguous": self.contiguous,
+            "title": self.title,
         }
 
 
-def detect_date_ranges(page: pymupdf.Page, page_map) -> list[DateRange]:
+def _enclosed_title(page, box: pymupdf.Rect, ocr_fn) -> str:
+    """OCR handwriting inside a box/circle, excluding the outline.
+
+    Lines are clustered from enclosed strokes only; the enclosing
+    stroke itself (near box-sized) never reaches the engine.
+    """
+    if ocr_fn is None:
+        return ""
+    try:
+        from .glyphs import stroke_polylines
+        from .notes_ocr import cluster_lines
+        from .ocr import ocr_ink_rect_result
+        pairs = [(r, pts) for r, pts in zip(
+            stroke_rects(page), stroke_polylines(page))
+            if box.x0 <= (r.x0 + r.x1) / 2 <= box.x1
+            and box.y0 <= (r.y0 + r.y1) / 2 <= box.y1
+            and not (r.width > box.width * 0.75
+                     and r.height > box.height * 0.75)]
+        if not pairs:
+            return ""
+        texts = []
+        for line in cluster_lines([r for r, _ in pairs],
+                                  [pts for _, pts in pairs]):
+            crop = pymupdf.Rect(line.rects[0])
+            for r in line.rects[1:]:
+                crop |= r
+            result = ocr_ink_rect_result(
+                page, crop, ocr_fn=ocr_fn, only=list(line.rects))
+            if result and result.text.strip():
+                texts.append(result.text.strip())
+        return " ".join(texts)
+    except Exception:
+        return ""
+
+
+def detect_date_ranges(page: pymupdf.Page, page_map,
+                       ocr_fn=None) -> list[DateRange]:
     """Box/circle strokes enclosing >=2 date cells -> multi-day ranges.
 
     A qualifying stroke is large relative to a cell and encloses cell
@@ -220,7 +262,9 @@ def detect_date_ranges(page: pymupdf.Page, page_map) -> list[DateRange]:
             continue
         start, end = inside[0], inside[-1]
         contiguous = inside == [start + timedelta(days=i) for i in range((end - start).days + 1)]
-        ranges[(start, end)] = DateRange(start, end, inside, contiguous)
+        ranges[(start, end)] = DateRange(
+            start, end, inside, contiguous,
+            title=_enclosed_title(page, rect, ocr_fn), rect=rect)
     return [ranges[k] for k in sorted(ranges)]
 
 

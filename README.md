@@ -117,6 +117,23 @@ only, real-ink verification pending Pull+Poll. Breadcrumb and months-on-side (MO
 layouts are both mapped. See [DESIGN.md](DESIGN.md) for the full
 model.
 
+Weekly/monthly planning ink schedules Monday 8:30 AM
+week-ahead reminder emails: weekly view OCR per day cell into
+one email for that week, monthly view split into week-sized
+packages (one Monday email per touched week row), extract
+attached, held in state until due and sent by the ordinary
+2-minute poll (`BPS_TIMEZONE`, default Europe/Berlin). Current
+ongoing week sends next poll; a finished week gets no reminder
+email (extract/record only, undecided). Cell boundaries are
+hard -- each day cell OCR'd separately, never full page width.
+Monthly cells (~54x57 pt) are much smaller writing space than
+weekly cells (~125x185 pt), so OCR there will be worse.
+Implemented 2026-12-25, synthetic/blank-planner tests only,
+real-ink verification pending Pull+Poll. A box/circle around a
+period in weekly/monthly/quarterly views is a multi-day all-day
+event with the enclosed sentence as title; the Monday reminder
+attaches its ICS. See DESIGN.md.
+
 Erasing part of a day's ink reprocesses the day; erasing **all** ink
 never deletes the existing entry. Extracts live on the WebDAV
 server, not Google Drive. Duplicate output names are allowed:

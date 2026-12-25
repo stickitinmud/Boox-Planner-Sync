@@ -233,6 +233,9 @@ class PageResult:
     ocr_reports: list[dict] = field(default_factory=list)
     index_title: str | None = None
     index_date: str | None = None
+    # Weekly/monthly planning packages (planning.py): week-sized
+    # OCR packages scheduled as Monday 8:30 AM reminders.
+    planning_weeks: list[dict] = field(default_factory=list)
     provenance: dict = field(default_factory=dict)
     routes: list[str] = field(default_factory=lambda: ["personal"])
     route_reason: str = "default-personal (no circle glyph)"
@@ -1858,7 +1861,7 @@ def process(
             meta = dict(info.meta) if info else {}
             if not _page_has_ink(doc[idx], new_sigs[idx]):
                 continue  # blank touched/erased: no new entry, keep prior outputs
-            detected = detect_date_ranges(doc[idx], page_map) if kind in CALENDAR_KINDS else []
+            detected = detect_date_ranges(doc[idx], page_map, ocr_fn=notes_ocr_fn) if kind in CALENDAR_KINDS else []
             # Indexed notes: a written date beside an index entry
             # (read via OCR when enabled) dates that entry; undated
             # entries stay undated with today only as flagged
@@ -1949,7 +1952,8 @@ def process(
                     ics_path.parent.mkdir(parents=True, exist_ok=True)
                     ics_path.write_text(
                         build_range_ics(
-                            rng.start, rng.end, seq, extract_rel.name, kind, provenance=rng_prov
+                            rng.start, rng.end, seq, extract_rel.name, kind,
+                            provenance=rng_prov, title=rng.title
                         )
                     )
                     range_paths.append(ics_path)
@@ -2058,6 +2062,26 @@ def process(
                 routing_glyph_kinds(stroke_rects(doc[idx]), stroke_polylines(doc[idx])),
                 [kind],
             )
+            # Weekly/monthly planning ink (Sean, 2026-12-25): OCR
+            # per day cell, week-sized packages, Monday 8:30 AM
+            # reminder scheduled in state (past/current week sends
+            # next poll; poller checks due every poll). Baseline/
+            # flood guard above already suppress historical ink.
+            planning_weeks: list[dict] = []
+            if kind in ("week", "month"):
+                from .planning import read_planning_page, schedule_reminders
+                planning_weeks = read_planning_page(
+                    doc[idx], kind, page_map=page_map,
+                    ocr_fn=notes_ocr_fn)
+                if planning_weeks:
+                    schedule_reminders(
+                        state, planning_weeks,
+                        extract_path=extract_path,
+                        routes=page_routing["routes"],
+                        source_page=idx + 1,
+                        output_prefix=prefix,
+                        store_dir=out_dir / "planning-reminders",
+                        range_ics_paths=range_paths)
             result.pages.append(
                 PageResult(
                     page=idx,
@@ -2074,6 +2098,7 @@ def process(
                     ocr_reports=page_ocr_reports,
                     index_title=index_title,
                     index_date=index_date,
+                    planning_weeks=planning_weeks,
                     provenance=prov.record(),
                     routes=page_routing["routes"],
                     route_reason=page_routing["reason"],

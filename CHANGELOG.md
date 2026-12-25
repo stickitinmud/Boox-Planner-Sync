@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- **Indexed/general notes: one aggregate email per poll, async.**
+  Sean wrote on Note 3 (2026-12-25) and nothing arrived: non-day
+  pages were uploaded to Extracts and delivered to Google/Graph
+  only -- email delivery only ever received days. Day-associated
+  material stays one day email; ALL indexed pages touched in
+  one poll/session (a 3-hour meeting across many pages) dump
+  into ONE aggregate email with full-page OCR per page (line
+  segmentation + long-line word-gap chunking, `BPS_NOTES_OCR`
+  gate, OCR+X exclusion), every extract PDF attached,
+  provenance page/note number,
+  undated flagged, stroke timestamp when available, index
+  title/date when readable, and no ICS unless a dated index
+  entry exists (then that entry's all-day ICS rides along).
+  Produced by a separate async processor job (detached
+  `notes-job` subprocess spawned after day delivery; snapshot of
+  touched pages with ink, since extracts are flattened) so long
+  OCR never blocks the day job. Timing kept as is: same poll
+  triggers it when indexed ink is there, no separate schedule
+  yet (daily / 2-3x-week cadence is a future optimisation from
+  measured volume/runtime). Failures queue in pending
+  deliveries and retry like day mail;
+  baseline/flood guard unchanged. Synthetic tests only;
+  real-ink verification pending Pull+Poll (rewrite/touch Note 3).
+
 - **Ink-density centres: no descender phantom row, notes lines
   stop fragmenting by letter height, plus below the list is
   not a tick.** Jan 22 test (checked 2026-12-25): Top

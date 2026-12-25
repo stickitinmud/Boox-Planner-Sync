@@ -184,6 +184,11 @@ def main(argv: list[str] | None = None) -> int:
         "--ocr", action="store_true",
         help="allow configured OCR engine (default off: deterministic)",
     )
+    p_notes_job = sub.add_parser(
+        "notes-job",
+        help="async indexed-notes processor: OCR snapshotted pages, "
+             "send one aggregate email (spawned by the poller)")
+    p_notes_job.add_argument("job", help="job.json written by the poller")
     sub.add_parser("google-status", help="resolve Google calendar/tasks target (env config)")
     p_cleanup = sub.add_parser(
         "google-cleanup",
@@ -193,6 +198,16 @@ def main(argv: list[str] | None = None) -> int:
     p_cleanup.add_argument("--yes", action="store_true", help="confirm deletion")
 
     args = parser.parse_args(argv)
+
+    if args.command == "notes-job":
+        from .envfile import load_env_file
+        from .notes_job import run_job
+
+        load_env_file()
+        detail = run_job(Path(args.job))
+        print(f"indexed notes job: {detail}")
+        return 0 if detail.get("notes") and all(
+            detail["notes"].values()) else 1
 
     if args.command == "map":
         planner_path = Path(args.planner)

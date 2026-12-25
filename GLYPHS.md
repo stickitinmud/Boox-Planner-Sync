@@ -53,6 +53,16 @@ Real-ink verification pending (synthetic geometry tests only).
 
 ## OCR exclude marker
 
+Indexed/general notes pages (and the notes index itself) are not
+glyph-gated: all touched indexed pages in one poll produce ONE
+aggregate email (full-page OCR + extract PDFs, undated flagged,
+no ICS unless a
+dated index entry exists), never merged into a day email, and
+produced by a separate async processor job so long OCR does not
+block the day job. The
+OCR+X exclusion below applies to those pages too. Synthetic
+tests only; real-ink verification pending (2026-12-25).
+
 Writing `OCR` at the top-left of the day page's notes section and
 drawing a big X over the letters excludes that notes block from
 OCR: no notes OCR section in the email, engine never invoked for

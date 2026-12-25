@@ -1093,14 +1093,14 @@ def _queue_pending(state, record: dict) -> None:
     # a flood of revisions of the same UID must not queue a flood
     # of retry emails for the same event.
     key = (
-        record["date"],
+        record.get("page_key") or record["date"],
         record.get("route", "personal"),
         bool(record.get("cancellation")),
     )
     queue[:] = [
         r
         for r in queue
-        if (r.get("date"), r.get("route", "personal"), bool(r.get("cancellation"))) != key
+        if (r.get("page_key") or r.get("date"), r.get("route", "personal"), bool(r.get("cancellation"))) != key
     ]
     record = {**record, "attempts": record.get("attempts", 0) + 1}
     queue.append(record)
@@ -1124,7 +1124,7 @@ def retry_pending_deliveries(
     collapsed: dict = {}
     for record in pending:
         key = (
-            record.get("date"),
+            record.get("page_key") or record.get("date"),
             record.get("route", "personal"),
             bool(record.get("cancellation")),
         )
@@ -1135,6 +1135,45 @@ def retry_pending_deliveries(
     state.data["pending_deliveries"] = []
     sent = 0
     for record in pending:
+        if record.get("notes_email"):
+            retry_config = config
+            if record.get("email_to_work"):
+                from dataclasses import replace as _replace
+                retry_config = _replace(
+                    config, email_to_work=record["email_to_work"])
+            try:
+                pages = [_page_from_record(r) for r in record["pages"]]
+                msg = build_notes_message(
+                    retry_config, pages,
+                    route=record.get("route", "personal"))
+                send_message(retry_config, msg,
+                             smtp_factory=smtp_factory,
+                             route=record.get("route", "personal"))
+                sent += 1
+            except Exception as exc:
+                print(f"indexed notes email retry failed: {exc}",
+                      file=sys.stderr)
+                _queue_pending(state, record)
+            continue
+        if record.get("page_email"):
+            retry_config = config
+            if record.get("email_to_work"):
+                from dataclasses import replace as _replace
+                retry_config = _replace(
+                    config, email_to_work=record["email_to_work"])
+            try:
+                if deliver_page(
+                        retry_config, _page_from_record(record),
+                        smtp_factory=smtp_factory,
+                        route=record.get("route", "personal"),
+                        imap_factory=imap_factory,
+                        graph_sender=graph_sender):
+                    sent += 1
+            except Exception as exc:
+                print(f"note page email retry failed for "
+                      f"{record.get('page_key')}: {exc}", file=sys.stderr)
+                _queue_pending(state, record)
+            continue
         # Re-send is a new revision: SEQUENCE increments so a client
         # that already processed the first attempt applies this copy
         # instead of ignoring it as a duplicate. The bump is written
@@ -1273,6 +1312,426 @@ def _resend_targets(state, day, objects):
         if matched:
             sightings.append(rec.get("sighting"))
     return targets, sightings
+
+# -- indexed/general notes: ONE aggregate email per poll ----------
+# Sean, 2026-12-25: day-associated material (schedule ICS, Top
+# Priorities/tasks, day notes, reflect, More) stays one day email.
+# Indexed/general notes are not attached to a date; ALL indexed
+# pages touched in one poll/session (a 3-hour meeting across many
+# pages) dump into ONE email: full-page OCR + extract PDFs,
+# provenance page/note number, undated flagged, stroke timestamp
+# when available, index title/date when readable. No ICS unless a
+# dated index entry exists (entry_ics_paths). Previously these
+# pages were uploaded to Extracts and delivered to Google/Graph
+# only -- no email ever left, which is why Note 3 "was not picked
+# up".
+
+def page_email_key(page) -> str:
+    return f"page-{page.page + 1}"
+
+
+def _page_label(page) -> str:
+    meta = getattr(page, "meta", None) or {}
+    if page.kind == "notes-index":
+        return f"Notes index (page {page.page + 1})"
+    if meta.get("note_number") is not None:
+        return f"Note {meta['note_number']}"
+    return f"Notes page {page.page + 1}"
+
+
+def _page_subject(page) -> str:
+    return _notes_subject([page])
+
+
+def _notes_subject(pages) -> str:
+    # One aggregate email for every indexed page touched in a
+    # poll/session (Sean, 2026-12-25): a 3-hour meeting across
+    # many indexed pages is ONE email, not one per page.
+    labels = [_page_label(p) for p in pages]
+    label = "Notes - " + ", ".join(labels) if len(pages) > 1 else labels[0]
+    if len(pages) == 1:
+        title = (getattr(pages[0], "index_title", None) or "").strip()
+        if title:
+            label += f" - {title}"
+    if all(getattr(p, "index_date", None) for p in pages):
+        label += " (" + ", ".join(p.index_date for p in pages) + ")"
+    elif any((getattr(p, "provenance", None) or {}).get("undated", True)
+             for p in pages):
+        label += " (undated)"
+    return f"{PROJECT_TAG} {label}"
+
+
+def _build_notes_aggregate(config, pages, route):
+    recipients = config.recipients_for(route)
+    body = [f"Indexed notes from {len(pages)} page(s) touched in one "
+            f"sync. Route: {route}.", ""]
+    html_sections = []
+    _work_dest = route == "work" or config.work_only
+    taken: set[str] = set()
+    attachments = []
+    for page in pages:
+        meta = getattr(page, "meta", None) or {}
+        prov = getattr(page, "provenance", None) or {}
+        heading = _page_label(page)
+        if meta.get("note_number") is not None:
+            heading += f" (planner page {page.page + 1})"
+        body += [f"== {heading} ==", ""]
+        if getattr(page, "index_title", None):
+            body += [f"Index title: {page.index_title}", ""]
+        if getattr(page, "index_date", None):
+            body += [f"Index entry date: {page.index_date}", ""]
+        elif prov.get("undated", True):
+            body += ["Undated note: no calendar invite; provenance "
+                     "date is stroke timestamp when available, else "
+                     "sync-day fallback, never a page date.", ""]
+        for rec in getattr(page, "index_records", None) or []:
+            bits = [f"Note {rec.get('note_number')}"]
+            if rec.get("title"):
+                bits.append(str(rec["title"]))
+            bits.append(rec.get("date") or "undated")
+            body.append("- " + " - ".join(bits))
+        if getattr(page, "index_records", None):
+            body.append("")
+        md = getattr(page, "notes_markdown", "") or ""
+        include_ocr = bool(md) and (
+            config.notes_ocr == "on"
+            or (config.notes_ocr == "work" and _work_dest))
+        if include_ocr:
+            plain = (md if config.email_format in ("markdown", "both")
+                     and not config.email_body_fallback
+                     else markdown_to_plain(md))
+            body += ["Notes (OCR):", "", plain, ""]
+            if getattr(page, "notes_html", ""):
+                html_sections.append(
+                    f"<h3>{heading} (OCR)</h3>" + page.notes_html)
+        elif md:
+            body += ["Notes OCR withheld by BPS_NOTES_OCR route "
+                     "gate; extract PDF attached.", ""]
+        else:
+            body += ["No OCR text (OCR off or nothing read); "
+                     "extract PDF attached.", ""]
+        for rec in getattr(page, "ocr_reports", None) or []:
+            if rec.get("low_confidence"):
+                conf = rec.get("confidence")
+                pct = f"{round(conf * 100)}%" if conf is not None else "?"
+                body.append(f"- OCR low confidence ({pct}) "
+                            f"[{rec.get('context')}]: {rec.get('text')!r}")
+        from datetime import date as _date
+        from .provenance import as_provenance
+        fallback = (_date.fromisoformat(prov["date"])
+                    if prov.get("date") else _date.today())
+        body += [as_provenance(prov or None, fallback).line(), ""]
+        for ics in getattr(page, "entry_ics_paths", None) or []:
+            attachments.append((Path(ics), windows_unique_name(
+                Path(ics).name, taken), "text", "calendar"))
+        if getattr(page, "extract_path", None):
+            attachments.append((Path(page.extract_path),
+                                windows_unique_name(
+                                    Path(page.extract_path).name, taken),
+                                "application", "pdf"))
+    body.append("Attached: " + ", ".join(
+        name + (" (calendar invite)" if main == "text" else "")
+        for _path, name, main, _sub in attachments) + ".")
+    uid = "planner-notes-" + "-".join(
+        str((getattr(p, "meta", None) or {}).get("note_number")
+            or p.page + 1) for p in pages) + "@boox-planner-sync"
+    body.append(tag_line(uid))
+    msg = EmailMessage()
+    msg["From"] = config.sender_for(route)
+    msg["To"] = ", ".join(recipients)
+    msg["Subject"] = _notes_subject(pages)
+    msg["X-Boox-Planner-Sync"] = "1"
+    msg["X-Planner-UID"] = uid
+    msg["X-Planner-Route"] = route
+    if config.email_folder and not config.work_only:
+        msg["X-Planner-Folder"] = config.email_folder
+    html_body = None
+    if config.email_html:
+        import html as _html
+        html_body = ('<html><body style="user-select:text;'
+                     '-webkit-user-select:text"><pre>') + _html.escape(
+            "\n".join(body)) + "</pre>" + "".join(html_sections) \
+            + "</body></html>"
+    if config.email_plain:
+        msg.set_content("\n".join(body) + "\n")
+        if html_body is not None:
+            msg.add_alternative(html_body, subtype="html")
+    else:
+        msg.set_content(html_body, subtype="html")
+    for path, name, main, sub in attachments:
+        try:
+            payload = path.read_bytes()
+        except OSError:
+            continue
+        if main == "text":
+            payload = _timed_ics_for_email(
+                path, _bare_address(config.sender_for(route)),
+                [_bare_address(a) for a in recipients]) or payload
+            msg.add_attachment(payload, maintype=main, subtype=sub,
+                               filename=name,
+                               params={"method": "REQUEST",
+                                       "charset": "utf-8"})
+        else:
+            msg.add_attachment(payload, maintype=main, subtype=sub,
+                               filename=name)
+    return msg
+
+def build_page_message(config: SmtpConfig, page, route: str = "personal") -> EmailMessage:
+    """Email for one indexed/general notes page (aggregate of one)."""
+    return build_notes_message(config, [page], route=route)
+
+
+def build_notes_message(config: SmtpConfig, pages, route: str = "personal") -> EmailMessage:
+    """ONE aggregate email for all indexed pages touched in a poll.
+
+    Sections in page order, every extract PDF attached, dated
+    entry ICS attached, undated flagged per page.
+    """
+    pages = sorted(pages, key=lambda p: p.page)
+    if len(pages) != 1:
+        return _build_notes_aggregate(config, pages, route)
+    page = pages[0]
+    recipients = config.recipients_for(route)
+    meta = getattr(page, "meta", None) or {}
+    prov = getattr(page, "provenance", None) or {}
+    if page.kind == "notes-index":
+        what = f"Notes index page {page.page + 1}"
+    elif meta.get("note_number") is not None:
+        what = f"Indexed Note {meta['note_number']} (planner page {page.page + 1})"
+    else:
+        what = f"Notes page {page.page + 1}"
+    body = [f"{what}. Route: {route}.", ""]
+    if getattr(page, "index_title", None):
+        body += [f"Index title: {page.index_title}", ""]
+    if getattr(page, "index_date", None):
+        body += [f"Index entry date: {page.index_date}", ""]
+    elif prov.get("undated", True):
+        body += ["Undated note: not attached to a planner day, so no "
+                 "calendar invite. Date below is provenance only "
+                 "(stroke timestamp when available, else sync-day "
+                 "fallback), never a page date.", ""]
+    records = getattr(page, "index_records", None) or []
+    if records:
+        body.append("Index entries with ink:")
+        for rec in records:
+            bits = [f"Note {rec.get('note_number')}"]
+            if rec.get("title"):
+                bits.append(str(rec["title"]))
+            bits.append(rec.get("date") or "undated")
+            body.append("- " + " - ".join(bits))
+        body.append("")
+    md = getattr(page, "notes_markdown", "") or ""
+    html_notes = getattr(page, "notes_html", "") or ""
+    _work_dest = route == "work" or config.work_only
+    include_ocr = bool(md) and (
+        config.notes_ocr == "on"
+        or (config.notes_ocr == "work" and _work_dest))
+    if include_ocr:
+        plain = (md if config.email_format in ("markdown", "both")
+                 and not config.email_body_fallback
+                 else markdown_to_plain(md))
+        body += ["Notes (OCR):", "", plain, ""]
+    elif md:
+        body += ["Notes OCR withheld by BPS_NOTES_OCR route gate; "
+                 "extract PDF attached.", ""]
+    else:
+        body += ["No OCR text (OCR off or nothing read); extract "
+                 "PDF attached.", ""]
+    for rec in getattr(page, "ocr_reports", None) or []:
+        if rec.get("low_confidence"):
+            conf = rec.get("confidence")
+            pct = f"{round(conf * 100)}%" if conf is not None else "?"
+            body.append(
+                f"- OCR low confidence ({pct}) [{rec.get('context')}]: "
+                f"{rec.get('text')!r}")
+    if any(r.get("low_confidence")
+           for r in getattr(page, "ocr_reports", None) or []):
+        body.append("")
+    taken: set[str] = set()
+    attachments: list[tuple[Path, str, str, str]] = []
+    for ics in getattr(page, "entry_ics_paths", None) or []:
+        attachments.append((Path(ics), windows_unique_name(
+            Path(ics).name, taken), "text", "calendar"))
+    extract_path = getattr(page, "extract_path", None)
+    extract_name = None
+    if extract_path:
+        extract_name = windows_unique_name(Path(extract_path).name, taken)
+        attachments.append((Path(extract_path), extract_name,
+                            "application", "pdf"))
+    body.append("Attached: " + ", ".join(
+        name + (" (calendar invite)" if main == "text" else "")
+        for _path, name, main, _sub in attachments) + ".")
+    from datetime import date as _date
+
+    from .provenance import as_provenance
+    fallback = _date.fromisoformat(prov["date"]) if prov.get("date") else _date.today()
+    body += ["", as_provenance(prov or None, fallback).line()]
+    uid = (f"planner-note-{meta['note_number']}@boox-planner-sync"
+           if meta.get("note_number") is not None
+           else f"planner-page-{page.page + 1}@boox-planner-sync")
+    body.append(tag_line(uid))
+    msg = EmailMessage()
+    msg["From"] = config.sender_for(route)
+    msg["To"] = ", ".join(recipients)
+    msg["Subject"] = _page_subject(page)
+    msg["X-Boox-Planner-Sync"] = "1"
+    msg["X-Planner-UID"] = uid
+    msg["X-Planner-Route"] = route
+    if config.email_folder and not config.work_only:
+        msg["X-Planner-Folder"] = config.email_folder
+    html_body = None
+    if config.email_html:
+        import html as _html
+        html_body = ('<html><body style="user-select:text;'
+                     '-webkit-user-select:text"><pre>') + _html.escape(
+            "\n".join(body)) + "</pre>"
+        if include_ocr and html_notes:
+            html_body += "<h3>Notes (OCR)</h3>" + html_notes
+        html_body += "</body></html>"
+    if config.email_plain:
+        msg.set_content("\n".join(body) + "\n")
+        if html_body is not None:
+            msg.add_alternative(html_body, subtype="html")
+    else:
+        msg.set_content(html_body, subtype="html")
+    for path, name, main, sub in attachments:
+        try:
+            payload = path.read_bytes()
+        except OSError:
+            continue
+        if main == "text":
+            payload = _timed_ics_for_email(
+                path, _bare_address(config.sender_for(route)),
+                [_bare_address(a) for a in recipients]) or payload
+            msg.add_attachment(payload, maintype=main, subtype=sub,
+                               filename=name,
+                               params={"method": "REQUEST",
+                                       "charset": "utf-8"})
+        else:
+            msg.add_attachment(payload, maintype=main, subtype=sub,
+                               filename=name)
+    return msg
+
+
+def deliver_page(config, page, smtp_factory=None, route="personal",
+                 imap_factory=None, graph_sender=None) -> bool:
+    if not config.enabled or not config.recipients_for(route):
+        return False
+    msg = build_page_message(config, page, route=route)
+    if route == "work" and config.graph_token_file:
+        if graph_sender is not None:
+            graph_sender(msg)
+        else:
+            from .graph_adapter import GraphClient, GraphConfig
+            GraphClient(GraphConfig(
+                token_file=config.graph_token_file,
+                tenant=config.graph_tenant)).send_mail(msg)
+    else:
+        send_message(config, msg, smtp_factory=smtp_factory, route=route)
+    if route == "personal" and not config.work_only:
+        _append_folder_copy(config, msg, imap_factory)
+    return True
+
+
+def _pending_page_record(page, route="personal", config=None) -> dict:
+    prov = getattr(page, "provenance", None) or {}
+    return {
+        "page_email": True,
+        "page_key": page_email_key(page),
+        "date": prov.get("date") or "",
+        "route": route,
+        "page": page.page, "kind": page.kind,
+        "meta": dict(getattr(page, "meta", None) or {}),
+        "extract_path": str(page.extract_path) if page.extract_path else None,
+        "entry_ics_paths": [str(x) for x in page.entry_ics_paths or []],
+        "index_records": list(page.index_records or []),
+        "notes_markdown": page.notes_markdown or "",
+        "notes_html": page.notes_html or "",
+        "ocr_reports": list(page.ocr_reports or []),
+        "index_title": page.index_title,
+        "index_date": page.index_date,
+        "provenance": prov,
+        "routes": list(page.routes or ["personal"]),
+        "output_prefix": getattr(page, "output_prefix", "") or "",
+        "email_to_work": getattr(config, "email_to_work", None),
+        "attempts": 0,
+    }
+
+
+def _pending_notes_record(pages, route="personal", config=None) -> dict:
+    records = [_pending_page_record(p, route, config=config) for p in pages]
+    return {
+        "notes_email": True,
+        "page_key": "notes-" + "-".join(r["page_key"] for r in records),
+        "date": records[0]["date"] if records else "",
+        "route": route,
+        "pages": records,
+        "email_to_work": getattr(config, "email_to_work", None),
+        "attempts": 0,
+    }
+
+
+def _page_from_record(record: dict):
+    from .pipeline import PageResult
+    return PageResult(
+        page=record["page"], kind=record["kind"],
+        meta=record.get("meta") or {},
+        extract_path=Path(record["extract_path"]) if record.get("extract_path") else None,
+        entry_ics_paths=[Path(x) for x in record.get("entry_ics_paths") or []],
+        index_records=record.get("index_records") or [],
+        notes_markdown=record.get("notes_markdown") or "",
+        notes_html=record.get("notes_html") or "",
+        ocr_reports=record.get("ocr_reports") or [],
+        index_title=record.get("index_title"),
+        index_date=record.get("index_date"),
+        provenance=record.get("provenance") or {},
+        routes=record.get("routes") or ["personal"],
+        output_prefix=record.get("output_prefix") or "")
+
+
+def deliver_pages_detailed(config, pages, smtp_factory=None,
+                           imap_factory=None, state=None,
+                           graph_sender=None) -> dict:
+    """ONE aggregate email per route for all indexed pages touched.
+
+    Returns {"notes": {route: sent_bool}, "page_keys": [...]}.
+    Best-effort; failures queue one aggregate pending record.
+    Non-note pages ignored (overviews/ranges keep existing paths).
+    """
+    detail: dict = {"notes": {}, "page_keys": []}
+    if config is None or not config.enabled:
+        return detail
+    note_pages = [p for p in pages if p.kind in ("note", "notes-index")]
+    detail["page_keys"] = [page_email_key(p) for p in note_pages]
+    routes = sorted({r for p in note_pages for r in (p.routes or ["personal"])})
+    for route in routes:
+        if not config.recipients_for(route):
+            continue
+        route_pages = [p for p in note_pages
+                       if route in (p.routes or ["personal"])]
+        try:
+            msg = build_notes_message(config, route_pages, route=route)
+            if route == "work" and config.graph_token_file:
+                if graph_sender is not None:
+                    graph_sender(msg)
+                else:
+                    from .graph_adapter import GraphClient, GraphConfig
+                    GraphClient(GraphConfig(
+                        token_file=config.graph_token_file,
+                        tenant=config.graph_tenant)).send_mail(msg)
+            else:
+                send_message(config, msg, smtp_factory=smtp_factory,
+                             route=route)
+            if route == "personal" and not config.work_only:
+                _append_folder_copy(config, msg, imap_factory)
+            detail["notes"][route] = True
+        except Exception as exc:
+            print(f"indexed notes email failed ({route}): {exc}",
+                  file=sys.stderr)
+            detail["notes"][route] = False
+            _queue_pending(state, _pending_notes_record(
+                route_pages, route, config=config))
+    return detail
 
 def deliver_days_detailed(
     config: SmtpConfig | None,

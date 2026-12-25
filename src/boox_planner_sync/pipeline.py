@@ -223,8 +223,9 @@ class PageResult:
     entry_ics_paths: list[Path] = field(default_factory=list)
     entry_events: list[dict] = field(default_factory=list)
     index_records: list[dict] = field(default_factory=list)
-    # Indexed/general notes (Sean, 2026-12-25): separate email per
-    # note page, full-page OCR + extract; never merged into a day
+    # Indexed/general notes (Sean, 2026-12-25): one aggregate
+    # email per poll, async job, full-page OCR + extracts; never
+    # merged into a day
     # email. index_title/index_date come from the notes-index entry
     # when readable; undated notes carry no ICS.
     notes_markdown: str = ""
@@ -783,6 +784,7 @@ def process(
     planner_name: str | None = None,
     allow_backfill: bool = False,
     max_days_per_run: int = DEFAULT_MAX_DAYS_PER_RUN,
+    defer_note_ocr: bool = False,
 ) -> RunResult:
     """Process *new_pdf* against the stored baseline (or *baseline_pdf*).
 
@@ -2018,7 +2020,9 @@ def process(
             # off); email layer applies the route gate.
             page_notes_md = page_notes_html = ""
             page_ocr_reports: list[dict] = []
-            if kind in ("note", "notes-index"):
+            if kind in ("note", "notes-index") and not defer_note_ocr:
+                # Poller defers this to the async notes job so long
+                # full-page OCR never blocks the day job.
                 from .notes_ocr import full_page_markdown as _full_md
                 from .notes_ocr import notes_ocr_mode as _pmode
                 if _pmode() != "off" and (notes_ocr_fn is not None or not ocr_off):

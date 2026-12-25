@@ -611,6 +611,7 @@ class Poller:
         google_client=None,
         graph_client=None,
         caldav_client=None,
+        notes_job_runner=None,
     ):
         self.config = config
         self.state = state
@@ -622,6 +623,11 @@ class Poller:
         self.google_client = google_client
         self.graph_client = graph_client
         self.caldav_client = caldav_client
+        # Async indexed-notes processor (notes_job.py): callable
+        # (job_path) -> handle; default detached subprocess. Tests
+        # inject a synchronous runner.
+        self.notes_job_runner = notes_job_runner
+        self._pending_notes_jobs: list = []
 
     def _status(self, message: str, level: str = "info") -> None:
         self.log(status_line(message, self.config.log_format, level=level))
@@ -1063,6 +1069,7 @@ class Poller:
                 output_prefix=output_prefix,
                 planner_name=planner_path,
                 allow_backfill=self.config.allow_backfill,
+                defer_note_ocr=True,
                 max_days_per_run=max_days or self.config.max_days_per_poll,
             )
         except FloodGuardError:
@@ -1229,6 +1236,30 @@ class Poller:
             _stats.record_emails(sum(
                 1 for routes_sent in detail.values()
                 for ok in routes_sent.values() if ok))
+            # Indexed/general notes (Sean, 2026-12-25): ALL pages
+            # touched in this poll dump into ONE aggregate email,
+            # produced by a separate async processor job so long
+            # full-page OCR never blocks the day job above. The
+            # job is spawned after the final state save below
+            # (detached subprocess; a thread would die with this
+            # oneshot poll). Previously pages never emailed at all.
+            if email_config is not None and email_config.enabled:
+                from .notes_job import create_job
+                try:
+                    job_path = create_job(
+                        staging, deliver_pages, self.state.path,
+                        self.work_dir / "notes-jobs",
+                        output_prefix=output_prefix or "")
+                except Exception as exc:
+                    job_path = None
+                    print(f"indexed notes job creation failed: {exc}",
+                          file=sys.stderr)
+                if job_path is not None:
+                    self._pending_notes_jobs.append(job_path)
+                    self._status(
+                        f"indexed notes: {len([p for p in deliver_pages if p.kind in ('note', 'notes-index')])} "
+                        "page(s) queued to async notes job "
+                        "(one aggregate email)")
             for iso, routes_sent in detail.items():
                 # Invite + cancellation to the same route are one
                 # adapter: delivered only when every job for it sent.
@@ -1360,6 +1391,29 @@ class Poller:
         # Advance the trigger only after everything above succeeded.
         pstate.data["webdav_etag"] = etag
         self.state.save()
+        # Spawn async indexed-notes jobs only now: the job loads
+        # state itself to mark outbox delivery, so it must not
+        # race this poll's final save.
+        while self._pending_notes_jobs:
+            job_path = self._pending_notes_jobs.pop(0)
+            try:
+                if self.notes_job_runner is not None:
+                    self.notes_job_runner(job_path)
+                else:
+                    from .notes_job import spawn_job
+                    spawn_job(job_path)
+            except Exception as exc:
+                # Spawn failure must not lose the notes: run inline
+                # (slow, but correct) rather than dropping the job.
+                print(f"notes job spawn failed, running inline: {exc}",
+                      file=sys.stderr)
+                try:
+                    from .notes_job import run_job
+                    run_job(job_path, smtp_factory=self.smtp_factory,
+                            email_config=email_config)
+                except Exception as inline_exc:
+                    print(f"indexed notes job failed: {inline_exc}",
+                          file=sys.stderr)
         return result
 
     def run_forever(self) -> None:

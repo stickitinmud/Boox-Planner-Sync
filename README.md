@@ -89,7 +89,31 @@ All planner page types are recognised - year/quarter/month/week
 overviews (box/circle dates there for a multi-day event), day,
 reflect (grateful-for / best-thing / daily-log sections), notes,
 and the numbered notes index (a title beside number N links to the
-`Note N` page). Breadcrumb and months-on-side (MOS, incl. dailycal)
+`Note N` page). Day-associated material (schedule ICS, Top
+Priorities/tasks, day notes, reflect, More) arrives as one day
+email; indexed/general notes are not attached to a date, so each
+indexed page touched in one poll/session (a 3-hour meeting across
+many pages) dumps into **one aggregate email** with full-page
+OCR per page (same line segmentation and long-line chunking as
+day notes, gated by `BPS_NOTES_OCR`) and every extract PDF
+attached, provenance
+page/note number, undated flagged, stroke timestamp when available,
+index title/date when readable. No ICS unless a dated index entry
+exists, in which case that entry's all-day ICS is attached.
+Baseline/flood guard applies as for days. The aggregate is
+produced by a **separate async processor job** (detached
+`boox-planner-sync notes-job` subprocess spawned after day
+delivery and the poll's final state save; a thread would die
+with the oneshot poll), so long full-page OCR never blocks the
+day ICS/Top Priorities/reflect/More job. Timing (Sean,
+2026-12-25): keep as is for now -- indexed notes are picked up
+along with the daily stuff, triggered by the same poll when
+something is there; separate processor and email aggregation,
+but no separate schedule yet. A daily or 2-3x/week cadence is a
+future optimisation to decide from measured volume/runtime. Implemented
+2026-12-25 after Note 3 ink produced no email at all (non-day
+pages previously never reached email delivery); synthetic tests
+only, real-ink verification pending Pull+Poll. Breadcrumb and months-on-side (MOS, incl. dailycal)
 layouts are both mapped. See [DESIGN.md](DESIGN.md) for the full
 model.
 

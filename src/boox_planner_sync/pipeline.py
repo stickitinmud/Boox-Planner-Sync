@@ -898,9 +898,7 @@ def process(
             # the ink-carrying pages. Ink is annotation ink (the
             # BOOX model); flattened ink cannot be told from the
             # printed template without a same-template baseline.
-            ink_pages = {
-                i for i, sig in enumerate(new_sigs) if _page_has_ink(doc[i], sig)
-            }
+            ink_pages = {i for i, sig in enumerate(new_sigs) if _page_has_ink(doc[i], sig)}
             if not allow_backfill:
                 suppressed_dates = {
                     page_map.pages[i].date
@@ -1083,9 +1081,7 @@ def process(
                 # Only ink-carrying pages: a blank touched sibling
                 # page is not extract material. has_ink_now above
                 # guarantees this is non-empty.
-                include = [
-                    p for p in day_pages if _page_has_ink(doc[p.page], new_sigs[p.page])
-                ]
+                include = [p for p in day_pages if _page_has_ink(doc[p.page], new_sigs[p.page])]
             kinds = [p.kind for p in include]
             page_numbers = [p.page for p in include]
 
@@ -1120,9 +1116,68 @@ def process(
                         if not any(r.intersects(c) for r in g.rects for c in claimed)
                     ] + draft_glyphs
                 glyph_records = glyph_action_records(glyphs, actions_map)
+                page_zones = derive_zones(page, "day")
                 tasks = task_records(
-                    stroke_rects(page), glyphs, derive_zones(page, "day"), actions_map
+                    stroke_rects(page),
+                    glyphs,
+                    page_zones,
+                    actions_map,
+                    page=page,
+                    ocr_fn=ocr_fn,
                 )
+                if os.environ.get("BPS_CHECKLIST", "off").strip().lower() in {
+                    "on",
+                    "true",
+                    "yes",
+                    "1",
+                    "enabled",
+                }:
+                    from .checklist import planner_task_uid
+                    from .tasklist import task_record
+
+                    for task in tasks:
+                        uid = planner_task_uid(d, int(task["item"]))
+                        raw_title = task.get("text")
+                        record = task_record(
+                            uid,
+                            raw_title,
+                            state="done" if task.get("checked") else "open",
+                            source="planner-top-priorities",
+                            provenance={
+                                "date": d.isoformat(),
+                                "source": "printed-date",
+                                "undated": False,
+                                "page": day_page.page + 1,
+                                "kind": "day",
+                                "slot": task["item"],
+                            },
+                            ocr_text=raw_title,
+                            title_source="ocr" if raw_title else "generic-fallback",
+                        )
+                        existing = state.checklist_task(uid)
+                        if existing:
+                            record["first_seen"] = (
+                                existing.get("first_seen") or record["first_seen"]
+                            )
+                            record["carryover_weeks"] = existing.get("carryover_weeks") or []
+                            record["google_task_id"] = existing.get("google_task_id")
+                            record["caldav_uid"] = uid
+                            if not raw_title:
+                                record["title"] = existing.get("title") or record["title"]
+                                record["ocr_text"] = existing.get("ocr_text")
+                                record["title_source"] = (
+                                    existing.get("title_source") or record["title_source"]
+                                )
+                            if existing.get("state") == "done":
+                                record["state"] = "done"
+                                record["completed_at"] = existing.get("completed_at")
+                        if task.get("checked"):
+                            record["completed_at"] = record["completed_at"] or (
+                                datetime.now(UTC)
+                                .isoformat(timespec="seconds")
+                                .replace("+00:00", "Z")
+                            )
+                        state.upsert_checklist_task(record)
                 # Action-keyed, kind-agnostic: any glyph mapped to
                 # attach-existing / email-draft behaves the same.
                 attach_glyphs = [
@@ -1642,10 +1697,7 @@ def process(
                 else:
                     prov = undated_fallback(today, page=idx, kind=kind)
                 extract_rel = claim(
-                    root
-                    / "extracts"
-                    / "undated"
-                    / f"{prov.date}-{kind}-{idx + 1:04d}-undated.pdf"
+                    root / "extracts" / "undated" / f"{prov.date}-{kind}-{idx + 1:04d}-undated.pdf"
                 )
             extract_path = build_extract(doc, [idx], out_dir / extract_rel)
             ranges: list[dict] = []
@@ -1727,9 +1779,7 @@ def process(
                             undated=True,
                         ).record()
                     else:
-                        rec["provenance"] = undated_fallback(
-                            today, page=idx, kind=kind
-                        ).record()
+                        rec["provenance"] = undated_fallback(today, page=idx, kind=kind).record()
             if idx_records:
                 state.data.setdefault("notes_index", {})[str(idx + 1)] = idx_records
             page_routing = resolve_routes(

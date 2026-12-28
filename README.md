@@ -619,7 +619,8 @@ ICS, email/Google/CalDAV delivery, bracket timed events, routing.
 **Planned / TODO, not working yet:** minus attaching ink to an
 existing meeting (currently an ICS stub), square/triangle/envelope
 actions, OCR titles fuzzy-matched against Outlook, a bullet-journal
-symbol layer, and scheduled-send email drafts.
+symbol layer, scheduled-send email drafts, and end-to-end checklist
+running-list/carry-over verification on a real planner.
 
 ## Open questions
 

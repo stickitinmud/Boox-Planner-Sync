@@ -60,6 +60,7 @@ class GoogleConfig:
     calendar_id: str | None = None
     calendar_name: str = "ONYX Calendar"
     tasks_list: str | None = None  # name or id; None = @default
+    checklist_tasks_list: str | None = None
     timezone: str = "UTC"
 
     @property
@@ -74,6 +75,7 @@ class GoogleConfig:
             calendar_id=env.get("BPS_GOOGLE_CALENDAR_ID") or None,
             calendar_name=env.get("BPS_GOOGLE_CALENDAR_NAME") or "ONYX Calendar",
             tasks_list=env.get("BPS_GOOGLE_TASKS_LIST") or None,
+            checklist_tasks_list=env.get("BPS_GOOGLE_CHECKLIST_LIST") or None,
             timezone=env.get("BPS_GOOGLE_TIMEZONE") or "UTC",
         )
 
@@ -382,6 +384,16 @@ class GoogleClient:
                 return self._tasks_list_id
         raise GoogleError(f"task list {wanted!r} not found")
 
+    def checklist_tasks_list_id(self) -> str:
+        wanted = self.config.checklist_tasks_list
+        if not wanted:
+            return self.tasks_list_id()
+        data = self._call("GET", f"{TASKS_BASE}/users/@me/lists?maxResults=100")
+        for item in data.get("items", []):
+            if wanted in (item.get("id"), item.get("title")):
+                return str(item["id"])
+        raise GoogleError(f"checklist task list {wanted!r} not found")
+
     def upsert_task(self, day: date, task: dict) -> str:
         item = task.get("item", "?")
         marker = f"{PROJECT_TAG} UID: planner-{day.isoformat()}-task-{item}@boox-planner-sync"
@@ -409,6 +421,42 @@ class GoogleClient:
         """Delete the marker-tagged task for *day*/*item*; absent is success."""
         marker = f"{PROJECT_TAG} UID: planner-{day.isoformat()}-task-{item}@boox-planner-sync"
         lst = urllib.parse.quote(self.tasks_list_id(), safe="")
+        existing = self._call(
+            "GET", f"{TASKS_BASE}/lists/{lst}/tasks?showCompleted=true&showHidden=true"
+        )
+        for found in existing.get("items", []):
+            if marker in (found.get("notes") or ""):
+                self._call("DELETE", f"{TASKS_BASE}/lists/{lst}/tasks/{found['id']}")
+                return True
+        return False
+
+    def upsert_checklist_task(self, task: dict) -> str:
+        """Upsert a checklist task by task_uid into the configured task list."""
+        uid = str(task["task_uid"])
+        title = str(task.get("title") or "Generic task")
+        marker = f"{PROJECT_TAG} UID: {uid}"
+        provenance = task.get("provenance") or {}
+        body = {
+            "title": title,
+            "notes": marker
+            + "\nProvenance: "
+            + " ".join(f"{key}={value}" for key, value in provenance.items()),
+            "status": "completed" if task.get("state") == "done" else "needsAction",
+        }
+        lst = urllib.parse.quote(self.checklist_tasks_list_id(), safe="")
+        existing = self._call(
+            "GET", f"{TASKS_BASE}/lists/{lst}/tasks?showCompleted=true&showHidden=true"
+        )
+        for found in existing.get("items", []):
+            if marker in (found.get("notes") or ""):
+                self._call("PATCH", f"{TASKS_BASE}/lists/{lst}/tasks/{found['id']}", body)
+                return str(found["id"])
+        created = self._call("POST", f"{TASKS_BASE}/lists/{lst}/tasks", body)
+        return str(created.get("id", ""))
+
+    def delete_checklist_task(self, task_uid: str) -> bool:
+        marker = f"{PROJECT_TAG} UID: {task_uid}"
+        lst = urllib.parse.quote(self.checklist_tasks_list_id(), safe="")
         existing = self._call(
             "GET", f"{TASKS_BASE}/lists/{lst}/tasks?showCompleted=true&showHidden=true"
         )

@@ -13,3 +13,6 @@ htmlcov/
 !examples/planners/*.pdf
 fixtures/
 *-replay-out/
+.env.*
+!.env.example
+pymupdf
